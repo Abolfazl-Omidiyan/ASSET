@@ -1,0 +1,79 @@
+"""Typed application settings — the single source of truth for configuration.
+
+Replaces the previous ad-hoc ``.env`` file parser in the old ``main.py``.
+Values come from (in priority order): process environment, then ``apps/api/.env``.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# apps/api directory (app/core/config.py -> parents[2])
+BASE_DIR = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=BASE_DIR / ".env",
+        env_file_encoding="utf-8-sig",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # --- App metadata ---
+    app_name: str = "ASSET AI"
+    version: str = "2.1.0"
+    debug: bool = False
+    api_v1_prefix: str = "/api/v1"
+
+    # --- Database ---
+    database_url: str = "sqlite:///./asset.db"
+
+    # --- Security ---
+    secret_key: str = "dev-insecure-change-me"
+    algorithm: str = "HS256"
+    access_token_ttl_min: int = 30
+    refresh_token_ttl_days: int = 14
+
+    # --- CORS (comma-separated in .env) ---
+    cors_origins: list[str] = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
+
+    # --- LLM provider (OpenAI-compatible) ---
+    ai_base_url: str = "https://api.openai.com/v1"
+    ai_api_key: str = ""
+    ai_model_name: str = "gpt-4o"
+    ai_request_timeout_s: int = 60
+
+    # --- Guardrails ---
+    max_chat_history: int = 12
+    max_prompt_len: int = 4000
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _split_cors_origins(cls, value: object) -> object:
+        """Accept either a JSON list or a comma-separated string."""
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped.startswith("["):
+                return value  # let pydantic parse JSON
+            return [item.strip() for item in stripped.split(",") if item.strip()]
+        return value
+
+    @property
+    def is_sqlite(self) -> bool:
+        return self.database_url.startswith("sqlite")
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

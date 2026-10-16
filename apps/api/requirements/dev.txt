@@ -1,0 +1,8 @@
+# Development / test dependencies.
+# Install:  pip install -r requirements/dev.txt
+
+-r base.txt
+
+pytest>=8
+anyio>=4
+httpx==0.28.1

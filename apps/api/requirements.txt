@@ -1,0 +1,2 @@
+# Kept for backwards compatibility — see requirements/ for the split manifests.
+-r requirements/base.txt

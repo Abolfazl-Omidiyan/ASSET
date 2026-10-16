@@ -1,0 +1,512 @@
+# ASSET — Architecture Review & Improvement Plan
+
+> **ASSET** = *Autonomous System for Student & Educator Transformation*
+> Transform English education with autonomous AI agents: teachers generate customized
+> lessons, games and exams in seconds; students get a fully adaptive learning loop.
+>
+> Status: **v2 — audit + target architecture + phased delivery (Phases 0–3 implemented)**
+> Scope: `apps/web` (Next.js 16 / React 19) and `apps/api` (FastAPI / SQLAlchemy).
+
+---
+
+## Status — progress log
+
+_Updated as work lands._
+
+**Decisions locked:** monorepo · local dev now, Linux VPS later · PostgreSQL for
+production (SQLite for dev) · drive the whole roadmap.
+
+| Phase | Status | Notes |
+|---|---|---|
+| 0 — Hygiene & monorepo | ✅ Done | `apps/web` + `apps/api`; root `.gitignore`, `README.md`, `.env.example` files; stray zero-byte artifacts removed. |
+| 1 — Security & auth | ✅ Done | JWT access/refresh, `get_current_user` / `require_role`, IDOR fixed, CORS allow-list, `/health` sanitized, real error mapping (no masked failures), tests. |
+| 2 — Backend restructure | ✅ Done | `app/` package: routers → services → models/schemas; typed settings; Alembic baseline; API versioned under `/api/v1`. |
+| 3 — Frontend integration | ✅ Done | Typed `lib/api.ts`, session helpers + auth cookie, `proxy.ts` route gating (Next 16 `middleware`→`proxy`), login/signup/teacher-studio/dashboard rewired, logout, real progress & library data, attempts recorded server-side. |
+| 4 — Agent platform | ⏳ Next | Planner→Generator→Verifier pipeline, server-side grading storage, SSE streaming, surface agent memory. |
+| 5 — Classroom loop & analytics | ⏳ Planned | Class/Enrollment/Assignment models + teacher/student UIs. |
+| 6 — DevOps, DB & performance | ⏳ Planned | Docker compose, CI, Postgres + Redis, observability. |
+| 7 — Scale & polish | ⏳ Planned | i18n, a11y audit, admin tooling, GDPR/data-export. |
+
+**Verification so far:** backend `pytest` → 12/12 green; `next build` succeeds
+(Proxy registered); live smoke test confirmed `/health`, signup, login,
+authorized `/users/me`, and `401` on a protected route. New backend entrypoint:
+`uvicorn app.main:app --reload --port 8000` (run from `apps/api`).
+
+### Deliberate follow-ups (tracked, not yet done)
+
+- Full decomposition of `dashboard/page.tsx` into `components/` (still one file, now wired to real data).
+- Move refresh token from localStorage to an httpOnly cookie.
+- `POST /progress/attempts` is a bridge: chat-quiz answers are evaluated in the
+  browser for instant feedback, then recorded. Phase 4 stores question IDs and
+  grades fully server-side.
+
+---
+
+## 0. How to use this document
+
+- Sections 1–4 describe **where the project is today** and the **risks/gaps** (with file + line evidence).
+- Sections 5–9 describe the **target architecture** (repo layout, backend, frontend, agents, data).
+- Section 10 is the **phased execution plan** with checkboxes, estimates and acceptance criteria.
+- Section 11 is a **"do it today" quick-win list**.
+- Section 12 lists **decisions I need from you** before we build.
+
+Nothing here is destructive. Every change is additive or a clearly-scoped refactor.
+
+---
+
+## 1. Current state — what exists today
+
+### 1.1 Stack
+
+| Layer | Technology | Notes |
+|---|---|---|
+| Frontend | Next.js **16.4** (App Router), React **19.3**, TypeScript 5 | Newer than most public docs — `AGENTS.md` warns APIs differ. Consult `node_modules/next/dist/docs/`. |
+| Styling | Tailwind CSS **v4** (`@import "tailwindcss"`), `globals.css` | Single-line global CSS; design tokens not centralized. |
+| UI/UX libs | `framer-motion` 14, `lucide-react`, `react-markdown` | Fine. |
+| Backend | FastAPI, SQLAlchemy 2.0, Pydantic 2, passlib/bcrypt, `python-jose` | JWT lib installed but **never used**. |
+| DB | SQLite (`asset.db`) via `DATABASE_URL`, MySQL optional (`pymysql`) | Schema auto-created by `create_all`; **no migrations**. |
+| LLM | `openai` SDK pointed at a configurable `AI_BASE_URL`/`AI_MODEL_NAME` | Provider-agnostic (works with OpenRouter/Groq/etc.). Good. |
+| Proxy | `next.config.ts` rewrites `/api/:path*` → `http://127.0.0.1:8000/api/:path*` | **Plus** a hand-written `app/api/hermes/generate/route.ts` that does the same thing for one path. |
+| External | `cloudflared` binaries at repo root | For tunneling the dev server. |
+
+### 1.2 Routes / components present
+
+```
+app/
+  page.tsx                 Landing page (marketing, ~289 lines, client)
+  login/page.tsx           Login (client, localStorage session)
+  signup/page.tsx          Signup (client)
+  dashboard/page.tsx       *** 802-line monolithic client component, 6 inline tabs ***
+  teacher-studio/page.tsx  Prompt → generate → "approve" (alerts only)
+  about|privacy|terms      Static legal/marketing pages
+  api/hermes/generate/     Redundant proxy route (duplicates next.config rewrite)
+```
+
+### 1.3 Backend endpoints present (`main.py`, one file, 365 lines)
+
+```
+GET  /health
+POST /api/auth/signup
+POST /api/auth/login
+GET  /api/chat/sessions/{user_id}
+GET  /api/chat/history/{user_id}?session_id=
+POST /api/chat/history
+POST /api/hermes/generate          # single "agent" = one LLM call + hardcoded fallback quiz
+```
+
+### 1.4 Data models (`models.py`)
+
+`User`, `Content`, `Task`, `TaskSubmission`, `ProgressRecord`, `LearnerAgentMemory`, `ChatHistory`.
+
+**Only `User` + `ChatHistory` are actually used.** `Content`, `Task`, `TaskSubmission`,
+`ProgressRecord`, `LearnerAgentMemory` are declared but never read/written — the
+"teacher publishes content" and "adaptive analytics" features are UI mock only.
+`models.AgentMemory` (line 62) is malformed dead code.
+
+---
+
+## 2. Risk register (found during audit)
+
+Severity: 🔴 critical · 🟠 high · 🟡 medium · 🟢 low
+
+| # | Sev | Issue | Evidence |
+|---|---|---|---|
+| S1 | 🔴 | **No authentication/authorization anywhere.** Login returns a user object but no token. `python-jose`/`Token` schema exist but are unused. Every data endpoint trusts a client-supplied `user_id`. | `main.py:182-199`, `schemas.py:27` |
+| S2 | 🔴 | **IDOR / horizontal privilege escalation.** Any caller can read any user's chat history & sessions by changing the path ID. | `main.py:202-223` |
+| S3 | 🔴 | **CORS misconfiguration**: `allow_origins=["*"]` **with** `allow_credentials=True` (invalid + insecure). | `main.py:56-62` |
+| S4 | 🔴 | **Errors are masked as success.** `/api/hermes/generate` returns `status:"success"` in the `except` branch, so the client cannot detect failures and monitoring is blind. | `main.py:357-364` |
+| S5 | 🟠 | **Secret leakage via `/health`.** Returns `key_preview` (first 6 + last 4 chars of the API key) and provider base URL to any caller. | `main.py:146-159` |
+| S6 | 🟠 | **Secrets committed near source.** `asset-backend/.env` (DB URL, `SECRET_KEY`, `AI_API_KEY`) lives in the project tree; backend has **no `.gitignore`** (backend isn't a git repo at all). A leaked `AI_API_KEY` costs money. | `.env`, repo tree |
+| S7 | 🟠 | **Quiz answers are evaluated client-side** and the correct answer is shipped to the browser — trivially cheatable; no attempt persistence. | `dashboard/page.tsx:169-218, 559-619` |
+| S8 | 🟠 | **No input validation / rate limiting / prompt-injection guard.** `POST /api/chat/history` accepts a raw `dict`; `chat_history` is unbounded; user text goes straight into the system prompt. | `main.py:225-236, 285-290` |
+| S9 | 🟠 | **Hardcoded `http://localhost:8000`** in Teacher Studio → bypasses the proxy and breaks in any non-local deploy. | `teacher-studio/page.tsx:23` |
+| S10 | 🟡 | **Duplicated API surface**: `next.config.ts` rewrite **and** `app/api/hermes/generate/route.ts` both proxy the same endpoint; two places to keep in sync. | `next.config.ts:9-16`, `route.ts` |
+| S11 | 🟡 | **No DB migrations.** `create_all` runs on import; schema drift between dev/prod is unmanaged. | `main.py:52` |
+| S12 | 🟡 | **No route protection.** `/dashboard` and `/teacher-studio` are reachable without logging in; role gating is UI-only. | route tree |
+| S13 | 🟡 | **Session in `localStorage`** (XSS-exfiltratable), no refresh/expiry, no logout. | `login/page.tsx:29` |
+| S14 | 🟡 | **No tests, no CI, no type-check/lint gate.** | repo tree |
+| S15 | 🟡 | **SQLite in the runtime path**; concurrency and prod scaling unaddressed. | `database.py:11-12` |
+| S16 | 🟢 | **Repo hygiene**: zero-byte stray files `cd`, `next`, `npm`, `asset-frontend@0.1.0`, and a stray `app/package.json` (only pins `framer-motion`). | repo tree |
+| S17 | 🟢 | **`.env.local` only defines `NEXT_PUBLIC_API_URL`**, which nothing reads (config inconsistent with code). | `.env.local` |
+
+---
+
+## 3. Product gap analysis vs. the stated vision
+
+The marketing promises "autonomous AI agents" and "fully adaptive" learning. Today:
+
+| Promise | Reality |
+|---|---|
+| Autonomous **agent** pipeline | One prompt template (`main.py:266-283`) + a hardcoded fallback quiz. No planning, no tool use, no verification loop. |
+| **Adaptive** difficulty | Difficulty is a static string from the profile. `LearnerAgentMemory` is never written; no mastery model. |
+| Teachers **generate & publish** | Generation works; "Approve & Publish" only calls `alert()` (`teacher-studio:148`). `Content`/`Task` tables unused → nothing reaches students. |
+| **Deep progress analytics** | Hardcoded mock arrays (`dashboard:711-716`); `ProgressRecord`/`TaskSubmission` unused. |
+| Gamification (XP/streak) | Hardcoded `"5 Days"`, `"1,250 XP"` (`dashboard:388-393`). |
+| Teacher ↔ student loop | No class/roster/assignment model at all. |
+
+**Conclusion:** the frontend is a strong, polished *demo*; the backend is a working *prototype*.
+The plan below turns the prototype into a real platform without discarding what works.
+
+---
+
+## 4. What is already good (keep this)
+
+- ✅ Clean visual language; consistent Tailwind dark theme; framer-motion polish.
+- ✅ Provider-agnostic LLM setup via `AI_BASE_URL` + OpenAI-compatible client.
+- ✅ Output **normalization engine** (`normalize_agent_payload`) tolerating many model JSON shapes — genuinely useful, keep and unit-test it.
+- ✅ Chat session multi-threading already modeled in `ChatHistory` and surfaced in the UI.
+- ✅ bcrypt password hashing (correct choice) and MySQL-ready `DATABASE_URL` switch.
+- ✅ Graceful degradation when no API key is configured.
+
+---
+
+## 5. Target architecture (overview)
+
+```
+                         ┌───────────────────────────────────────────────┐
+   Browser ─────────────▶│  Next.js (apps/web)                           │
+                         │  • Route groups (marketing)/(auth)/(app)      │
+                         │  • middleware.ts → auth + role gating         │
+                         │  • TanStack Query + typed API client          │
+                         │  • SSE streaming chat                         │
+                         └───────────────┬───────────────────────────────┘
+                                         │  /api/v1/* (typed, versioned)
+                         ┌───────────────▼───────────────────────────────┐
+                         │  FastAPI (apps/api)                           │
+                         │  api/v1/routers → services → repositories      │
+                         │  core/security (JWT) · core/config            │
+                         │  agents/  (multi-agent orchestrator)          │
+                         └───────┬───────────────────────┬───────────────┘
+                                 │                       │
+                     ┌───────────▼─────────┐   ┌─────────▼──────────────┐
+                     │ PostgreSQL + Alembic │   │ LLM provider (OpenAI-  │
+                     │ (+ pgvector for RAG) │   │ compatible, configurable)│
+                     └──────────────────────┘   └────────────────────────┘
+                                 │
+                     ┌───────────▼──────────────┐
+                     │ Redis (cache, rate limit, │
+                     │ queues, session state)    │
+                     └──────────────────────────┘
+```
+
+**Guiding principles**
+1. **Security first** — identity is server-authoritative; the client never asserts who it is.
+2. **Thin routers, fat services** — HTTP layer does validation only; business logic lives in `services/`.
+3. **The database is the source of truth** for content, attempts, mastery and analytics (no more mock arrays).
+4. **Streaming + structured output** for LLM calls; every agent call has timeout, retry and a typed schema.
+5. **Every claim in the UI is backed by a query.** If we show a number, it comes from the DB.
+6. **Additive & reversible** — refactors keep the app running at each step.
+
+---
+
+## 6. Target repository structure (monorepo)
+
+Rename the two apps and add shared infra. (Keeps git history via `git mv`.)
+
+```
+ASSET/
+├─ apps/
+│  ├─ web/                     # ← asset-frontend (Next.js)
+│  └─ api/                     # ← asset-backend (FastAPI)
+│     ├─ app/
+│     │  ├─ main.py            # app factory: middleware + router registration ONLY
+│     │  ├─ core/
+│     │  │  ├─ config.py       # pydantic-settings Settings (single source of env)
+│     │  │  ├─ security.py     # JWT create/verify, password hash/verify
+│     │  │  ├─ deps.py         # get_db, get_current_user, require_role
+│     │  │  └─ logging.py      # structured logging + request id
+│     │  ├─ db/
+│     │  │  ├─ base.py         # Base + model imports (for Alembic autogenerate)
+│     │  │  └─ session.py      # engine, SessionLocal, get_db
+│     │  ├─ models/            # user.py, chat.py, content.py, progress.py, classroom.py
+│     │  ├─ schemas/           # request/response pydantic v2 models
+│     │  ├─ api/v1/routers/    # auth, users, chat, content, classroom, progress, agents
+│     │  ├─ services/          # auth_service, chat_service, content_service, grading_service
+│     │  └─ agents/
+│     │     ├─ orchestrator.py
+│     │     ├─ memory.py
+│     │     ├─ prompts/
+│     │     └─ tools/
+│     ├─ alembic/
+│     ├─ tests/
+│     ├─ requirements/{base,dev}.txt
+│     └─ .env.example
+├─ packages/
+│  └─ shared-types/            # TS types generated from OpenAPI (openapi-typescript)
+├─ infra/
+│  ├─ docker-compose.yml       # postgres + redis + api + web
+│  └─ Dockerfile.{api,web}
+├─ docs/
+│  └─ ARCHITECTURE_AND_IMPROVEMENT_PLAN.md   # this file
+├─ .github/workflows/ci.yml
+├─ .gitignore                  # root: .env*, *.db, venv, node_modules, .next
+├─ .env.example
+└─ README.md
+```
+
+Why a monorepo: one PR can change API + UI + types together; shared CI; one `docker compose up`.
+The `packages/shared-types` package keeps the frontend typed against the real API contract.
+
+---
+
+## 7. Backend target design
+
+### 7.1 Configuration — one source of truth
+Replace the ad-hoc `get_dynamic_env()` file parser (`main.py:19-46`) with typed settings.
+
+```python
+# app/core/config.py
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    database_url: str = "sqlite:///./asset.db"
+    secret_key: str                      # no default → fail fast if missing
+    debug: bool = False
+    access_token_ttl_min: int = 30
+    refresh_token_ttl_days: int = 14
+    cors_origins: list[str] = ["http://localhost:3000"]
+
+    # LLM
+    ai_base_url: str = "https://api.openai.com/v1"
+    ai_api_key: str = ""
+    ai_model_name: str = "gpt-4o"
+    ai_request_timeout_s: int = 60
+
+settings = Settings()
+```
+
+### 7.2 Authentication & authorization (fixes S1, S2, S3, S5, S13)
+- **JWT** access token (short-lived, ~30 min) + refresh token (httpOnly, `SameSite=Lax` cookie or secure store).
+- Dependencies: `get_current_user()` and `require_role("teacher"|"admin")`.
+- **Every** user-scoped route derives identity from the token, **never** from a path/body `user_id`.
+- Password policy (min length, zxcvbn-style entropy optional) + login rate limiting (Redis or `slowapi`).
+- `/health` returns only `{status, db, version}` — **never** key material. Move provider diagnostics behind an admin auth check.
+- Fix CORS to an explicit allow-list from `settings.cors_origins`.
+
+```python
+# app/core/security.py (sketch)
+def create_access_token(sub: str, role: str) -> str: ...
+def decode_token(token: str) -> TokenPayload: ...
+
+# app/core/deps.py
+def get_current_user(token = Depends(oauth2_scheme), db = Depends(get_db)) -> models.User: ...
+def require_role(*roles: str):
+    def _dep(user = Depends(get_current_user)) -> models.User:
+        if user.role not in roles: raise HTTPException(403)
+        return user
+    return _dep
+```
+
+### 7.3 Router split (fixes S10; kills the 365-line `main.py`)
+| Router | Endpoints |
+|---|---|
+| `auth.py` | `POST /auth/signup`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `GET /auth/me` |
+| `users.py` | `GET/PATCH /users/me` (goals, interests, level) |
+| `chat.py` | `GET /chat/sessions`, `GET /chat/sessions/{id}`, `POST /chat/messages` |
+| `content.py` | `POST /content/generate`, `GET /content`, `POST /content/{id}/publish` |
+| `classroom.py` | classes, enrollment, assignments (new) |
+| `progress.py` | `GET /progress/me`, mastery, attempts (new) |
+| `agents.py` | streaming tutor endpoint (SSE) |
+
+Every handler: validate → call a **service** → return a **schema**. No business logic in the router.
+
+### 7.4 Migrations (fixes S11)
+- Add **Alembic**; `alembic revision --autogenerate`; remove `create_all` from import time.
+- CI gate: `alembic upgrade head` must succeed on a fresh DB.
+- Provide `sqlite → postgres` guidance and move prod to Postgres (+ `pgvector` if we add RAG).
+
+### 7.5 Error handling (fixes S4)
+- Global exception handlers returning RFC-7807-style problem JSON.
+- **Never** swallow exceptions as `status:"success"`. Return proper 4xx/5xx codes.
+- Wrap LLM calls with explicit timeout + single retry + circuit-breaker logging.
+
+### 7.6 Input validation (fixes S8)
+- Pydantic v2 schemas for *every* body (no raw `dict`).
+- Bounds on `chat_history` length, `prompt` length; strip/deny known injection markers in system-bound fields.
+- Per-user rate limit on `/agents/*` and `/content/generate`.
+
+### 7.7 Testing (fixes S14)
+- `pytest` + `httpx.AsyncClient` + a test DB fixture.
+- Priority tests: password hashing, JWT round-trip, **IDOR regression** (user A cannot read B), `normalize_agent_payload` matrix, grading correctness.
+
+---
+
+## 8. Frontend target design
+
+### 8.1 Structure (fixes S12 and the 802-line dashboard)
+```
+apps/web/
+  app/
+    (marketing)/            # layout.tsx + page.tsx, about, privacy, terms
+    (auth)/login|signup/    # centered layout
+    (app)/
+      layout.tsx            # authed shell: sidebar + header (server-checked session)
+      dashboard/page.tsx
+      studio/page.tsx       # teacher studio
+      library|progress|profile/...
+    api/                    # thin BFF only if needed (prefer direct /api/v1 via proxy)
+  components/
+    ui/                     # Button, Card, Badge, Input, Modal, Tabs (design system)
+    chat/                   # ChatFeed, MessageBubble, QuizCard, Composer
+    dashboard/              # HubTab, LibraryTab, ProgressTab, ProfileTab
+    studio/                 # PromptForm, ReviewSandbox, PublishDialog
+  lib/
+    api.ts                  # typed fetch client (uses shared-types)
+    query.ts                # TanStack Query provider + keys
+    auth.ts                 # session helpers
+  middleware.ts             # redirect unauthenticated → /login; role gate /studio
+```
+
+### 8.2 Concrete refactors
+- **Break up `dashboard/page.tsx`** into the tab components above; keep a `<Tabs>` shell. Target < 120 lines per file.
+- **Single API client** (`lib/api.ts`) — removes the hardcoded `http://localhost:8000` (S9) and the duplicated proxy (S10). Prefer: keep the `next.config.ts` rewrite for `/api/v1/*`, delete `app/api/hermes/generate/route.ts`.
+- **Server-state via TanStack Query** — caching, retries, loading/error states standard; replaces scattered `fetch` + `useState`.
+- **Real data everywhere** — replace mock arrays in Library/Progress/Hub with API queries.
+- **Streaming chat** — consume SSE from `/agents/tutor`; keep optimistic user message + typing indicator.
+- **Auth** — store tokens per `core/security` guidance; `middleware.ts` protects `(app)` routes; add logout.
+- **Design system** — extract the repeated Tailwind card/badge/button patterns into `components/ui` to stop copy-paste drift.
+- **a11y + SEO** — per-route `metadata`, focus states, `aria-*` on tabs/modals, `robots.ts`/`sitemap.ts`, error boundaries, loading skeletons.
+
+### 8.3 Next.js 16 caution
+`AGENTS.md` states this Next version has breaking changes vs. training data. **Before writing
+frontend code, read the relevant guide in `node_modules/next/dist/docs/`.** Treat this as a
+required step in every frontend task.
+
+---
+
+## 9. Agent platform target design (the actual "autonomous agents")
+
+Replace the single prompt with a **verifiable multi-agent pipeline**.
+
+```
+   Teacher prompt
+        │
+        ▼
+ ┌──────────────┐   spec    ┌──────────────────┐  draft   ┌───────────────┐
+ │ Curriculum   ├──────────▶│ Content Generator ├─────────▶│ Quality/Verifier│
+ │ Planner      │           │ (lesson/quiz/game)│          │ (CEFR + answer  │
+ └──────────────┘           └──────────────────┘          │  checks, conf.) │
+                                                          └───────┬─────────┘
+                                       confidence ≥ threshold ────┘
+                                                   │ yes → published (Module)
+                                                   │ no  → auto-revise (1 retry) → teacher review
+   Student turn
+        │
+        ▼
+ ┌──────────────┐   context   ┌──────────────┐  graded   ┌──────────────────┐
+ │ Tutor/Companion◀───────────│ Adaptive     ├──────────▶│ Mastery + Memory  │
+ │ (SSE stream)  │            │ Assessor     │           │ (skills, level,   │
+ └──────────────┘            └──────────────┘           │  weaknesses)      │
+                                                          └──────────────────┘
+```
+
+**Implementation notes**
+- **Structured output**: define Pydantic schemas per agent; use provider JSON-schema/tool-calling; validate on receipt; retry once on invalid.
+- **Grading moves server-side** (fixes S7): store each attempt; return feedback + next difficulty, not the answer key.
+- **Memory**: write `LearnerAgentMemory` (weakness, effective strategy) and a per-skill mastery vector on every graded interaction; feed both back into the Tutor prompt.
+- **Adaptive difficulty**: deterministic policy over mastery (e.g., 2 correct in a row → level up; 2 wrong → scaffold) rather than hoping the LLM guesses.
+- **RAG (phase 2)**: embed published Modules into `pgvector`; retrieve relevant items for the Tutor.
+- **Observability**: log every agent step (prompt hash, model, latency, tokens, validation pass/fail) — essential for cost control and for the "research" claim.
+- **Safety**: moderation pass on generated + user content; cost ceilings per user/day.
+
+---
+
+## 10. Phased delivery plan
+
+Estimates assume ~1 focused engineer. Each phase ends **green** (app runs, CI passes).
+
+### Phase 0 — Hygiene & guardrails (0.5–1 day)
+- [ ] Add root `.gitignore` (`.env*`, `*.db`, `venv/`, `node_modules/`, `.next/`, `__pycache__/`).
+- [ ] Add `.env.example` for both apps; **rotate** the exposed `AI_API_KEY` and `SECRET_KEY`.
+- [ ] Delete stray zero-byte files: `asset-frontend/{cd,next,npm,asset-frontend@0.1.0}` and stray `app/package.json`/`app/package-lock.json`. *(confirm before deleting)*
+- [ ] Add `backend/.gitignore`; `git init` the backend or fold into the monorepo.
+- [ ] Add root `README.md` with setup/dev/run instructions.
+- **Accept:** fresh clone + `npm i` + `uvicorn` runs; no secrets tracked.
+
+### Phase 1 — Security & auth foundation (3–5 days) — *do this first*
+- [ ] `core/config.py` typed settings; remove `get_dynamic_env` file parsing.
+- [ ] JWT access+refresh, `core/security.py`, `core/deps.py` (`get_current_user`, `require_role`).
+- [ ] Move all identity from path/body → token; add ownership checks (kills IDOR).
+- [ ] Tighten CORS to an allow-list; secure/shorten `/health`; real error handlers (no swallowed exceptions).
+- [ ] Login rate limiting; password policy; `/auth/me`, `/auth/logout`.
+- [ ] IDOR + auth regression tests.
+- **Accept:** user B gets 403/404 on user A's data; `/health` leaks nothing; login sets session; tests green.
+
+### Phase 2 — Backend restructuring (5–7 days)
+- [ ] Split `main.py` into routers + services + repositories; app factory.
+- [ ] Split `models.py` + `schemas/`; delete dead `AgentMemory`; separate `core/db`.
+- [ ] Alembic baseline; remove import-time `create_all`.
+- [ ] Keep `normalize_agent_payload` but move it to `services/` and unit-test it.
+- [ ] Version API under `/api/v1`.
+- **Accept:** same feature set, richer structure; `alembic upgrade head` on empty DB; service unit tests.
+
+### Phase 3 — Frontend restructuring (5–7 days)
+- [ ] Route groups + authed `(app)/layout.tsx` + `middleware.ts` route protection.
+- [ ] Typed `lib/api.ts` + TanStack Query; delete redundant proxy route; remove hardcoded localhost.
+- [ ] Decompose `dashboard/page.tsx` into components (<120 lines each); extract `components/ui`.
+- [ ] Replace mock Library/Progress/Hub data with API queries; add loading/error/empty states.
+- [ ] Add logout, error boundaries, per-route metadata, sitemap/robots, a11y pass.
+- [ ] **Read `node_modules/next/dist/docs/` before writing Next 16 code.**
+- **Accept:** no direct-fetch-in-page; dashboard files are small; protected routes redirect; Lighthouse a11y ≥ 90.
+
+### Phase 4 — Agent platform (2–3 weeks)
+- [ ] Orchestrator + Planner/Generator/Verifier agents with structured schemas + retries/timeouts.
+- [ ] Server-side grading + attempt persistence; remove answer key from client payloads.
+- [ ] Mastery model + `LearnerAgentMemory` write/read; adaptive difficulty policy.
+- [ ] SSE streaming tutor endpoint + frontend streaming UI.
+- [ ] Moderation + per-user cost ceilings; agent-step observability logs.
+- **Accept:** teacher prompt → verified published Module in DB; student attempt → grading + mastery + level change, all persisted.
+
+### Phase 5 — Classroom loop & real analytics (1–2 weeks)
+- [ ] `Class`, `Enrollment`, `Assignment` models + teacher UI to assign published Modules.
+- [ ] Student dashboard shows real assignments, XP/streak from events, mastery charts from data.
+- [ ] Teacher analytics: class mastery, item difficulty, at-risk students.
+- **Accept:** end-to-end teacher→student→analytics loop with zero mock data.
+
+### Phase 6 — DevOps, DB & performance (1 week)
+- [ ] `docker-compose.yml` (postgres + redis + api + web); Dockerfiles.
+- [ ] GitHub Actions: lint, typecheck, pytest, `next build`, `alembic upgrade`.
+- [ ] Move prod DB to Postgres (+ `pgvector` for Phase 4 RAG); Redis for cache/rate-limit.
+- [ ] Structured logging + request IDs; basic metrics/health probes.
+- **Accept:** CI green on PR; `docker compose up` boots the full stack; prod DB is Postgres.
+
+### Phase 7 — Scale & polish (ongoing)
+- [ ] i18n (UI strings + RTL), formal a11y audit, performance budget.
+- [ ] Admin role tools, audit log, data-export/GDPR endpoints.
+- [ ] Load testing; read replicas / caching strategy; cost dashboards.
+
+---
+
+## 11. Quick wins you can ship today
+
+1. **Rotate the `AI_API_KEY`** and move `.env` out of the repo tree (highest ROI, minutes).
+2. Lock down `POST /api/hermes/generate`'s `except` branch to return a real error status.
+3. Trim `/health` to remove `key_preview` / base URL.
+4. Replace Teacher Studio's `http://localhost:8000` with the proxied `/api/...` path.
+5. Add the root `.gitignore` + `.env.example`.
+6. Delete the stray empty files (`cd`, `next`, `npm`, `asset-frontend@0.1.0`).
+
+---
+
+## 12. Decisions I need from you
+
+**Resolved:**
+
+1. **Scope** — drive the whole roadmap (execute phase by phase).
+2. **Deployment** — local dev now; deploy to a Linux VPS when ready.
+3. **Database** — PostgreSQL for production, SQLite for local dev.
+4. **Repo strategy** — single monorepo.
+
+**Still open (will confirm as we reach the relevant phase):**
+
+5. **LLM provider** — which provider/model to optimize for (affects structured-output
+   and streaming implementation in Phase 4). Current default: OpenAI-compatible via
+   `AI_BASE_URL` + `AI_MODEL_NAME`.
+6. **Compliance** — any student-data regime (GDPR/KVKK/COPPA) to design for from day one?
+
+---
+
+*Prepared as an engineering + architecture review of the ASSET codebase. All file/line
+references reflect the repository state at the time of writing.*

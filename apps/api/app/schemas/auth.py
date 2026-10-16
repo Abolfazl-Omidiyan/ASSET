@@ -1,0 +1,46 @@
+"""Authentication schemas."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, EmailStr, Field
+
+Role = Literal["learner", "teacher", "admin"]
+
+
+class SignupRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+    role: Role = "learner"
+    level: Literal["Beginner", "Intermediate", "Advanced"] = "Beginner"
+    goals: str | None = Field(default=None, max_length=1000)
+    interests: str | None = Field(default=None, max_length=1000)
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str
+
+
+class TokenPair(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    expires_in: int  # access token lifetime in seconds
+
+
+class AuthResponse(BaseModel):
+    message: str = "Login successful"
+    tokens: TokenPair
+    user: "UserOut"
+
+
+from app.schemas.user import UserOut  # noqa: E402  (avoid circular import)
+
+AuthResponse.model_rebuild()
