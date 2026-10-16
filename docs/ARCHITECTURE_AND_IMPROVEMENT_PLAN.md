@@ -25,7 +25,7 @@ production (SQLite for dev) · drive the whole roadmap.
 | 4 — Agent platform | ✅ Done | Planner→Generator→Verifier pipeline (retries/timeouts, verifier repairs); **fully server-side grading** (answer keys never sent to learners); mastery + `LearnerAgentMemory` write/read; adaptive difficulty; SSE streaming tutor; moderation denylist; per-user daily LLM ceiling; agent-step observability (`agent_runs`). |
 | 5 — Classroom loop & analytics | ✅ Done | `classes`/`enrollments`/`assignments` models + join codes; teacher Classroom Control UI (create class, assign published modules); student assignments on the dashboard with inline server-graded practice; real class analytics (skill mastery, hardest items, at-risk learners, roster, completion). |
 | 6 — DevOps, DB & performance | ✅ Done | `docker-compose.yml` (postgres + redis + api + web) + production Dockerfiles; GitHub Actions CI (lint, typecheck, `next build`, `pytest`, `alembic upgrade` on Postgres, image builds); Postgres-ready engine (psycopg3, pooling, UTC sessions); optional Redis for cross-process rate limiting; structured JSON logging + request IDs + liveness/readiness probes. |
-| 7 — Scale & polish | 🚧 In progress | **7A done:** a11y pass (focus rings, reduced-motion, skip link, label association, `role="alert"`, `aria-*`) + i18n foundation (English + Persian/RTL, cookie-based, static-rendering-safe). **7B done:** admin role + `ADMIN_EMAILS`/CLI bootstrap, `/api/v1/admin/*` (stats, users, moderation, usage), append-only `audit_logs`, `/admin` console. **7C done:** `/users/me/export`, `DELETE /users/me` erasure, retention purge. Remaining: load testing, caching strategy. |
+| 7 — Scale & polish | ✅ Complete | **7A** a11y + i18n (English + Persian/RTL). **7B** admin role, audit log, moderation + usage dashboards. **7C** data export, account erasure, retention purge. Plus a load-test script and caching/scaling strategy. Remaining ideas are tracked under "Deliberate follow-ups". |
 
 **Verification so far:** backend `pytest` → 34/34 green (auth + grading + Phase 4
 agent-platform + Phase 5 classroom + Phase 6 infra suites); `next build` succeeds
@@ -573,7 +573,9 @@ Estimates assume ~1 focused engineer. Each phase ends **green** (app runs, CI pa
 - [x] **7A** i18n foundation (**English + Persian/RTL**) and an accessibility pass.
 - [x] **7B** Admin role tools, audit log, cost/usage dashboards.
 - [x] **7C** Data-export / account-erasure endpoints (generic compliance baseline).
-- [ ] Load testing; read replicas / caching strategy; cost dashboards.
+- [x] Cost dashboard (`/admin/usage`); load-test script (`scripts/loadtest.py`)
+      and caching/scaling strategy (`docs/PERFORMANCE_AND_SCALING.md`). Read
+      replicas are documented, not provisioned.
 
 ---
 
