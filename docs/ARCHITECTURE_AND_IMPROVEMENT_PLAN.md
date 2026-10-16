@@ -4,7 +4,7 @@
 > Transform English education with autonomous AI agents: teachers generate customized
 > lessons, games and exams in seconds; students get a fully adaptive learning loop.
 >
-> Status: **v2 — audit + target architecture + phased delivery (Phases 0–5 implemented)**
+> Status: **v2 — audit + target architecture + phased delivery (Phases 0–6 implemented)**
 > Scope: `apps/web` (Next.js 16 / React 19) and `apps/api` (FastAPI / SQLAlchemy).
 
 ---
@@ -24,13 +24,13 @@ production (SQLite for dev) · drive the whole roadmap.
 | 3 — Frontend integration | ✅ Done | Typed `lib/api.ts`, session helpers + auth cookie, `proxy.ts` route gating (Next 16 `middleware`→`proxy`), login/signup/teacher-studio/dashboard rewired, logout, real progress & library data, attempts recorded server-side. |
 | 4 — Agent platform | ✅ Done | Planner→Generator→Verifier pipeline (retries/timeouts, verifier repairs); **fully server-side grading** (answer keys never sent to learners); mastery + `LearnerAgentMemory` write/read; adaptive difficulty; SSE streaming tutor; moderation denylist; per-user daily LLM ceiling; agent-step observability (`agent_runs`). |
 | 5 — Classroom loop & analytics | ✅ Done | `classes`/`enrollments`/`assignments` models + join codes; teacher Classroom Control UI (create class, assign published modules); student assignments on the dashboard with inline server-graded practice; real class analytics (skill mastery, hardest items, at-risk learners, roster, completion). |
-| 6 — DevOps, DB & performance | ⏳ Next | Docker compose, CI, Postgres + Redis, observability. |
-| 7 — Scale & polish | ⏳ Planned | i18n, a11y audit, admin tooling, GDPR/data-export. |
+| 6 — DevOps, DB & performance | ✅ Done | `docker-compose.yml` (postgres + redis + api + web) + production Dockerfiles; GitHub Actions CI (lint, typecheck, `next build`, `pytest`, `alembic upgrade` on Postgres, image builds); Postgres-ready engine (psycopg3, pooling, UTC sessions); optional Redis for cross-process rate limiting; structured JSON logging + request IDs + liveness/readiness probes. |
+| 7 — Scale & polish | ⏳ Next | i18n, a11y audit, admin tooling, GDPR/data-export. |
 
-**Verification so far:** backend `pytest` → 28/28 green (auth + grading + Phase 4
-agent-platform + Phase 5 classroom suites); `next build` succeeds (Proxy
-registered; 12 routes incl. `/classroom`); ESLint clean (0 errors). Live smoke
-tests confirmed: real pipeline generation (`confidence 0.99`, `verified`), teacher
+**Verification so far:** backend `pytest` → 34/34 green (auth + grading + Phase 4
+agent-platform + Phase 5 classroom + Phase 6 infra suites); `next build` succeeds
+(Proxy registered; 12 routes incl. `/classroom`, standalone output; `tsc --noEmit`
+and ESLint clean). Live smoke tests confirmed: real pipeline generation (`confidence 0.99`, `verified`), teacher
 sees answer key / learner gets `null`, server-side grading (correct + incorrect +
 explanation), memory write, SSE streaming deltas, chat-quiz `quiz` event and
 practice-question grading, and the full teacher→class→assignment→learner→analytics
@@ -60,6 +60,31 @@ loop (completion 100%, avg accuracy 100%). New backend entrypoint:
   attempts), completion rate and roster.
 - Teacher UI lives at `/classroom`; students get an assignments panel on the
   dashboard hub with inline, server-graded practice.
+
+**Phase 6 notes / conventions:**
+- **Local dev is unchanged** (SQLite, single process, no Redis). Everything new
+  is additive and opt-in via env.
+- **Docker**: `docker-compose.yml` at the repo root boots Postgres 16 + Redis 7 +
+  the API + the web app. `apps/api/Dockerfile` runs `alembic upgrade head` then
+  `uvicorn`; `apps/web/Dockerfile` ships a Next.js `standalone` bundle (enabled in
+  `next.config.ts`). The web rewrite target (`API_BASE_URL`) is baked at image
+  build time (`http://api:8000`).
+- **Postgres**: `apps/api/requirements/base.txt` now installs `psycopg[binary]`;
+  `DATABASE_URL=postgresql+psycopg://…` switches the engine (SQLite stays the
+  default). The engine pins the PG session to UTC and enables pooling
+  (`DB_POOL_SIZE`/`DB_MAX_OVERFLOW`). Migrations are unchanged and run on both.
+- **Redis (optional)**: set `REDIS_URL` for cross-process state; otherwise an
+  in-process fallback is used (`app/core/cache.py`). Used for failed-login
+  throttling (`LOGIN_RATE_LIMIT` / `LOGIN_RATE_WINDOW_S`) keyed by email + client.
+- **Logging/observability**: `app/core/logging.py` (JSON or text; `LOG_JSON`),
+  `app/core/middleware.py` (pure-ASGI request-id + access logs — streaming-safe),
+  `GET /health` (liveness) and `GET /health/ready` (DB readiness). Correlate by
+  the `X-Request-ID` response header.
+- **CI** (`.github/workflows/ci.yml`): API job runs `alembic upgrade head` and
+  `pytest` against a real Postgres service; web job runs lint + `tsc` + build; a
+  third job builds both Docker images.
+- **Deferred**: `pgvector`/RAG is intentionally not added yet (no RAG in the
+  agent pipeline); add the extension when RAG lands in Phase 7.
 
 ### Deliberate follow-ups (tracked, not yet done)
 
@@ -487,18 +512,19 @@ Estimates assume ~1 focused engineer. Each phase ends **green** (app runs, CI pa
 - [x] Moderation + per-user cost ceilings; agent-step observability logs.
 - **Accept:** teacher prompt → verified published Module in DB; student attempt → grading + mastery + level change, all persisted.
 
-### Phase 5 — Classroom loop & real analytics (1–2 weeks)
-- [ ] `Class`, `Enrollment`, `Assignment` models + teacher UI to assign published Modules.
-- [ ] Student dashboard shows real assignments, XP/streak from events, mastery charts from data.
-- [ ] Teacher analytics: class mastery, item difficulty, at-risk students.
-- **Accept:** end-to-end teacher→student→analytics loop with zero mock data.
+### Phase 5 — Classroom loop & real analytics (1–2 weeks) — ✅ implemented
+- [x] `Class`, `Enrollment`, `Assignment` models + teacher UI to assign published Modules.
+- [x] Student dashboard shows real assignments, XP/streak from events, mastery charts from data.
+- [x] Teacher analytics: class mastery, item difficulty, at-risk students.
+- **Accept:** end-to-end teacher→student→analytics loop with zero mock data. ✅
 
-### Phase 6 — DevOps, DB & performance (1 week)
-- [ ] `docker-compose.yml` (postgres + redis + api + web); Dockerfiles.
-- [ ] GitHub Actions: lint, typecheck, pytest, `next build`, `alembic upgrade`.
-- [ ] Move prod DB to Postgres (+ `pgvector` for Phase 4 RAG); Redis for cache/rate-limit.
-- [ ] Structured logging + request IDs; basic metrics/health probes.
+### Phase 6 — DevOps, DB & performance (1 week) — ✅ implemented
+- [x] `docker-compose.yml` (postgres + redis + api + web); Dockerfiles.
+- [x] GitHub Actions: lint, typecheck, pytest, `next build`, `alembic upgrade`.
+- [x] Move prod DB to Postgres; Redis for cache/rate-limit (optional, in-process fallback).
+- [x] Structured logging + request IDs; liveness/readiness health probes.
 - **Accept:** CI green on PR; `docker compose up` boots the full stack; prod DB is Postgres.
+  *(pgvector deferred with RAG to Phase 7.)*
 
 ### Phase 7 — Scale & polish (ongoing)
 - [ ] i18n (UI strings + RTL), formal a11y audit, performance budget.

@@ -12,12 +12,17 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
 from app.agents.providers import AgentError, AgentNotConfigured, is_configured
 from app.api.v1.router import api_router
 from app.core.config import settings
+from app.core.logging import configure_logging
+from app.core.middleware import RequestContextMiddleware
 from app.db.base import Base
 from app.db.session import engine
+
+configure_logging()
 
 
 @asynccontextmanager
@@ -37,6 +42,8 @@ def create_app() -> FastAPI:
         openapi_url="/openapi.json",
     )
 
+    # Outermost middleware: assign a request id and log every request.
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
@@ -49,13 +56,29 @@ def create_app() -> FastAPI:
 
     @app.get("/health", tags=["system"])
     def health() -> dict[str, object]:
-        # Intentionally exposes no secrets (no key previews, no provider URLs).
+        """Liveness probe — intentionally exposes no secrets."""
         return {
             "status": "ok",
             "version": settings.version,
+            "environment": settings.environment,
             "database": "sqlite" if settings.is_sqlite else "server",
             "agent_configured": is_configured(),
         }
+
+    @app.get("/health/ready", tags=["system"])
+    def ready() -> JSONResponse:
+        """Readiness probe — verifies the database is reachable."""
+        try:
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+        except Exception as exc:  # pragma: no cover - exercised via integration
+            return JSONResponse(
+                status_code=503,
+                content={"status": "unavailable", "database": "down", "detail": str(exc)},
+            )
+        return JSONResponse(
+            status_code=200, content={"status": "ok", "database": "up"}
+        )
 
     @app.get("/", tags=["system"])
     def root() -> dict[str, str]:

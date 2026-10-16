@@ -1,8 +1,12 @@
 """SQLAlchemy engine / session factory.
 
-Supports SQLite for local development and PostgreSQL/MySQL for production by
-switching ``DATABASE_URL``. Schema creation is handled by Alembic migrations,
-not at import time.
+Supports SQLite for local development and PostgreSQL for production by switching
+``DATABASE_URL``. Schema creation is handled by Alembic migrations, not at import
+time.
+
+For server databases, PostgreSQL sessions are pinned to UTC so the app's
+timezone-aware datetimes and the (timezone-less) ``DateTime`` columns stay
+consistent regardless of the server's default timezone.
 """
 
 from __future__ import annotations
@@ -13,14 +17,23 @@ from sqlalchemy.orm import sessionmaker
 from app.core.config import settings
 
 _connect_args: dict = {}
+_engine_kwargs: dict = {"pool_pre_ping": True, "future": True}
+
 if settings.is_sqlite:
     _connect_args = {"check_same_thread": False}
+else:
+    _engine_kwargs.update(
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        pool_recycle=1800,  # recycle before typical proxy/idle timeouts
+    )
+    if settings.database_url.startswith("postgresql"):
+        _connect_args = {"options": "-c timezone=utc"}
 
 engine = create_engine(
     settings.database_url,
     connect_args=_connect_args,
-    pool_pre_ping=True,
-    future=True,
+    **_engine_kwargs,
 )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)

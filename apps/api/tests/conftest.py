@@ -17,7 +17,9 @@ import httpx
 import pytest
 
 _TEST_DB = Path(tempfile.gettempdir()) / "asset_test.db"
-os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB.as_posix()}"
+# Respect an externally provided DATABASE_URL (e.g. PostgreSQL in CI); otherwise
+# fall back to an isolated SQLite file for local runs.
+os.environ.setdefault("DATABASE_URL", f"sqlite:///{_TEST_DB.as_posix()}")
 os.environ["SECRET_KEY"] = "test-secret-key"
 os.environ["AI_API_KEY"] = ""  # keep agent calls disabled in tests
 

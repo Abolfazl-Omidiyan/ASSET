@@ -10,7 +10,10 @@ sqlalchemy==2.0.28
 alembic>=1.13
 # Drivers (install the one matching DATABASE_URL)
 pymysql==1.1.0
-# psycopg[binary]>=3.1   # uncomment for PostgreSQL
+psycopg[binary]>=3.1   # PostgreSQL (production)
+
+# --- Cache / rate limiting (optional) ---
+redis>=5.0
 
 # --- Validation / settings ---
 pydantic>=2.6,<3
