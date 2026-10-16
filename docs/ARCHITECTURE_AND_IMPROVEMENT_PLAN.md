@@ -28,6 +28,7 @@ production (SQLite for dev) · drive the whole roadmap.
 | 7 — Scale & polish | ✅ Complete | **7A** a11y + i18n (English + Persian/RTL). **7B** admin role, audit log, moderation + usage dashboards. **7C** data export, account erasure, retention purge. Plus a load-test script and caching/scaling strategy. Remaining ideas are tracked under "Deliberate follow-ups". |
 | 8A — Agent memory & skill substrate | ✅ Done | Append-only `agent_memories` store (episodic/semantic/preference/error) with recency × importance × relevance retrieval, plus SM-2-style spaced repetition on `skill_mastery` (`interval_days`/`ease`/`due_at`) — the agent can now ask "what is due today?". |
 | 8B — Skill registry | ✅ Done | Capabilities are declared data (`app/agents/skills.py`): `{name, subject, triggers, mode, kind, prompt, handler}`. The orchestrator routes through the registry instead of hardcoded regexes; adding a skill (even **outside English**) is a registry entry. Ships a deterministic non-English `math_drill` (`0.7s`, no model call). |
+| 9 — UI/UX system | 🚧 In progress | **9A ✅** design system (`components/ui/`) + light/dark theming (cookie-driven, no flash) + auth pages rebuilt; proficiency level is learner-only. **9B ✅** Teacher Studio rebuilt on the system. **9C** migrate the remaining pages (dashboard, classroom, admin, legal) — they still paint their own dark surfaces, so nothing is broken, but they ignore the theme until migrated. |
 
 **Verification so far:** backend `pytest` → 66/66 green (auth + grading + Phase 4
 agent-platform + Phase 5 classroom + Phase 6 infra + Phase 8 memory/skills suites);
@@ -172,7 +173,27 @@ loop (completion 100%, avg accuracy 100%). New backend entrypoint:
 
 ### Deliberate follow-ups (tracked, not yet done)
 
+**Phase 9 — UI/UX system (frontend).**
+- **Design system:** `components/ui/` holds `Button`, `Card`/`CardHeader`/`StatCard`,
+  `Badge`, `Alert`, `Field` (`TextField`/`TextAreaField`/`SelectField`),
+  `EmptyState`, `Spinner`, `PageHeader`. Pages compose these instead of hand-rolled
+  Tailwind, so styling has one source of truth.
+- **Theming:** class-based `dark:` (`@custom-variant`) driven by an `asset_theme`
+  cookie, not the OS setting. Semantic tokens live in `app/globals.css`
+  (`--background`/`--surface`/`--border`/`--foreground`/`--muted`, overridden under
+  `.dark`) and are exposed as `bg-surface`, `text-muted`, `border-border`, … .
+  `lib/theme` mirrors the i18n provider (`useSyncExternalStore` over the cookie) and
+  `THEME_INIT_SCRIPT` applies the class **before paint**, so there is no flash.
+  Default is dark; light is opt-in via `components/ThemeToggle`.
+- **Auth pages:** share `components/auth/AuthShell` (ambient gradient, desktop brand
+  panel, glass card). **Proficiency level is a learner-only attribute** — choosing
+  *Teacher* at signup hides the field and omits `level` from the request, so a
+  teacher is never assigned a learner value (`api.signup` types `level` optional).
+- **New pages must use the tokens, not raw `slate-*`/`white`** — otherwise they will
+  look correct in dark but ignore light mode.
+
 - Full decomposition of `dashboard/page.tsx` into `components/` (still one file, now wired to real data + streaming).
+- Migrate `dashboard`, `classroom`, `admin` and the legal pages onto the design system + tokens (they are dark-only today).
 - Move refresh token from localStorage to an httpOnly cookie.
 - `POST /progress/attempts` remains for backwards compatibility; the dashboard now
   grades through `/quiz/*` instead. Retire it once no client depends on it.
