@@ -15,16 +15,30 @@ from app.core.deps import get_current_user, get_db
 from app.db.session import SessionLocal
 from app.models.user import User
 from app.schemas.chat import ChatMessageIn, ChatMessageOut, SessionSummary, TutorReply
-from app.services import chat_service, observability, progress_service, quiz_service
+from app.services import (
+    chat_service,
+    memory_service,
+    observability,
+    progress_service,
+    quiz_service,
+)
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 
-def _memory_context(db: Session, user_id: int) -> str | None:
-    memory = progress_service.get_memory(db, user_id)
-    if not memory:
-        return None
-    parts = [p for p in (memory.weakness_identified, memory.successful_strategy) if p]
+def _memory_context(db: Session, user_id: int, query: str | None = None) -> str | None:
+    """Fold the learner profile and retrieved long-term memories into one block.
+
+    ``query`` is the learner's current message; it steers relevance ranking so the
+    most on-topic memories surface first.
+    """
+    parts: list[str] = []
+    profile = progress_service.get_memory(db, user_id)
+    if profile:
+        parts.extend(p for p in (profile.weakness_identified, profile.successful_strategy) if p)
+    recalled = memory_service.render_context(db, learner_id=user_id, query=query)
+    if recalled:
+        parts.append(recalled)
     return " | ".join(parts) or None
 
 
@@ -60,14 +74,13 @@ def send_message(
 
     chat_service.add_message(db, current_user.id, payload.session_id, "user", payload.text)
 
-    agent_payload, meta = orchestrator.tutor_turn(
+    agent_payload, meta = orchestrator.structured_turn(
         prompt=payload.text,
         level=current_user.level,
         name=current_user.name,
         goals=current_user.goals,
         interests=current_user.interests,
-        memory_context=_memory_context(db, current_user.id),
-        mode="game" if orchestrator.wants_game(payload.text) else "quiz",
+        memory_context=_memory_context(db, current_user.id, payload.text),
     )
 
     observability.record_run(
@@ -138,7 +151,7 @@ def stream_message(
         "interests": current_user.interests,
         "session_id": payload.session_id,
         "text": payload.text,
-        "memory_context": _memory_context(db, current_user.id),
+        "memory_context": _memory_context(db, current_user.id, payload.text),
     }
 
     def event_stream():
@@ -156,14 +169,13 @@ def stream_message(
                         else "Writing your quiz…"
                     },
                 )
-                agent_payload, meta = orchestrator.tutor_turn(
+                agent_payload, meta = orchestrator.structured_turn(
                     prompt=snapshot["text"],
                     level=snapshot["level"],
                     name=snapshot["name"],
                     goals=snapshot["goals"],
                     interests=snapshot["interests"],
                     memory_context=snapshot["memory_context"],
-                    mode="game" if orchestrator.wants_game(text) else "quiz",
                 )
                 observability.record_run(
                     session,

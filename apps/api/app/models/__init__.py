@@ -7,7 +7,7 @@ from app.models.classroom import Assignment, Classroom, Enrollment
 from app.models.content import ContentModule, ModuleQuestion
 from app.models.observability import AgentRun
 from app.models.practice import PracticeQuestion
-from app.models.progress import Attempt, LearnerAgentMemory, SkillMastery
+from app.models.progress import AgentMemory, Attempt, LearnerAgentMemory, SkillMastery
 from app.models.user import User
 
 __all__ = [
@@ -20,6 +20,7 @@ __all__ = [
     "AgentRun",
     "Attempt",
     "LearnerAgentMemory",
+    "AgentMemory",
     "SkillMastery",
     "Classroom",
     "Enrollment",

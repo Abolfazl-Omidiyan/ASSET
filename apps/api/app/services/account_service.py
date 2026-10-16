@@ -21,7 +21,7 @@ from app.models.classroom import Assignment, Classroom, Enrollment
 from app.models.content import ContentModule, ModuleQuestion
 from app.models.observability import AgentRun
 from app.models.practice import PracticeQuestion
-from app.models.progress import Attempt, LearnerAgentMemory, SkillMastery
+from app.models.progress import AgentMemory, Attempt, LearnerAgentMemory, SkillMastery
 from app.models.user import User
 from app.services import audit
 
@@ -52,6 +52,9 @@ def export_user(db: Session, user: User) -> dict[str, Any]:
     ).all()
     memory = db.scalars(
         select(LearnerAgentMemory).where(LearnerAgentMemory.learner_id == user.id)
+    ).all()
+    agent_memories = db.scalars(
+        select(AgentMemory).where(AgentMemory.learner_id == user.id).order_by(AgentMemory.id)
     ).all()
     chat = db.scalars(
         select(ChatHistory)
@@ -104,6 +107,10 @@ def export_user(db: Session, user: User) -> dict[str, Any]:
                 "score": m.score,
                 "attempts": m.attempts,
                 "correct": m.correct,
+                "interval_days": m.interval_days,
+                "ease": m.ease,
+                "last_practiced_at": _dt(m.last_practiced_at),
+                "due_at": _dt(m.due_at),
                 "updated_at": _dt(m.updated_at),
             }
             for m in mastery
@@ -117,6 +124,21 @@ def export_user(db: Session, user: User) -> dict[str, Any]:
                 "updated_at": _dt(mem.updated_at),
             }
             for mem in memory
+        ],
+        "agent_memories": [
+            {
+                "id": mem.id,
+                "kind": mem.kind,
+                "content": mem.content,
+                "skill": mem.skill,
+                "importance": mem.importance,
+                "source_ref": mem.source_ref,
+                "tags": mem.tags,
+                "uses": mem.uses,
+                "last_used_at": _dt(mem.last_used_at),
+                "created_at": _dt(mem.created_at),
+            }
+            for mem in agent_memories
         ],
         "chat_history": [
             {
@@ -274,6 +296,9 @@ def erase_user(db: Session, user: User) -> dict[str, int]:
             delete(LearnerAgentMemory).where(LearnerAgentMemory.learner_id == uid)
         ).rowcount
         or 0
+    )
+    counts["agent_memories"] = int(
+        db.execute(delete(AgentMemory).where(AgentMemory.learner_id == uid)).rowcount or 0
     )
     counts["skill_mastery"] = int(
         db.execute(delete(SkillMastery).where(SkillMastery.learner_id == uid)).rowcount or 0

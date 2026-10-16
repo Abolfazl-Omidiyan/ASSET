@@ -26,9 +26,12 @@ production (SQLite for dev) · drive the whole roadmap.
 | 5 — Classroom loop & analytics | ✅ Done | `classes`/`enrollments`/`assignments` models + join codes; teacher Classroom Control UI (create class, assign published modules); student assignments on the dashboard with inline server-graded practice; real class analytics (skill mastery, hardest items, at-risk learners, roster, completion). |
 | 6 — DevOps, DB & performance | ✅ Done | `docker-compose.yml` (postgres + redis + api + web) + production Dockerfiles; GitHub Actions CI (lint, typecheck, `next build`, `pytest`, `alembic upgrade` on Postgres, image builds); Postgres-ready engine (psycopg3, pooling, UTC sessions); optional Redis for cross-process rate limiting; structured JSON logging + request IDs + liveness/readiness probes. |
 | 7 — Scale & polish | ✅ Complete | **7A** a11y + i18n (English + Persian/RTL). **7B** admin role, audit log, moderation + usage dashboards. **7C** data export, account erasure, retention purge. Plus a load-test script and caching/scaling strategy. Remaining ideas are tracked under "Deliberate follow-ups". |
+| 8A — Agent memory & skill substrate | ✅ Done | Append-only `agent_memories` store (episodic/semantic/preference/error) with recency × importance × relevance retrieval, plus SM-2-style spaced repetition on `skill_mastery` (`interval_days`/`ease`/`due_at`) — the agent can now ask "what is due today?". |
+| 8B — Skill registry | ✅ Done | Capabilities are declared data (`app/agents/skills.py`): `{name, subject, triggers, mode, kind, prompt, handler}`. The orchestrator routes through the registry instead of hardcoded regexes; adding a skill (even **outside English**) is a registry entry. Ships a deterministic non-English `math_drill` (`0.7s`, no model call). |
 
-**Verification so far:** backend `pytest` → 34/34 green (auth + grading + Phase 4
-agent-platform + Phase 5 classroom + Phase 6 infra suites); `next build` succeeds
+**Verification so far:** backend `pytest` → 66/66 green (auth + grading + Phase 4
+agent-platform + Phase 5 classroom + Phase 6 infra + Phase 8 memory/skills suites);
+`next build` succeeds
 (Proxy registered; 12 routes incl. `/classroom`, standalone output; `tsc --noEmit`
 and ESLint clean). Live smoke tests confirmed: real pipeline generation (`confidence 0.99`, `verified`), teacher
 sees answer key / learner gets `null`, server-side grading (correct + incorrect +
@@ -128,6 +131,44 @@ loop (completion 100%, avg accuracy 100%). New backend entrypoint:
   `RETENTION_CHAT_DAYS` / `RETENTION_AGENT_RUN_DAYS`.
 - **UI**: Settings → *Data & privacy* has "Download my data" and a confirmed
   "Delete my account".
+
+**Phase 8A notes (agent memory & spaced repetition):**
+- New table `agent_memories` = an append-only store of what the agent learns about
+  a learner: `kind` (`episodic`/`semantic`/`preference`/`error`), `content`,
+  `skill`, `importance` (1–5), `source_ref`, `tags`, `uses`, `created_at`. It is
+  distinct from `learner_agent_memories`, which stays the one-row *profile*
+  (current weakness + strategy).
+- Retrieval lives in `app/services/memory_service.py` and is deterministic (no LLM):
+  `score = relevance(0.35–1.0) × importance(0.6–1.0) × recency` (exponential decay,
+  14-day half-life). `retrieve()` returns the top-k; `render_context()` folds the
+  top memories **and** the skills due for review into one prompt block the tutor
+  reads (wired into `_memory_context` in the chat router).
+- `consolidate()` folds ≥3 repeated `error` memories for one skill into a single
+  `semantic` fact, so memory stays bounded as a learner keeps practising.
+- `skill_mastery` gained `interval_days`, `ease`, `last_practiced_at`, `due_at`.
+  `progress_service.schedule_review()` widens the interval on a correct answer
+  (1 → 3 → interval × ease) and resets it on a mistake; `record_attempt()` records
+  an `error` memory whenever a graded answer is wrong. `due_skills()` answers
+  "what should this learner review today?".
+- New data is included in the compliance surface: `GET /users/me/export` gains
+  `agent_memories`, and `DELETE /users/me` erases the table.
+
+**Phase 8B notes (skill registry):**
+- `app/agents/skills.py` declares every capability as a `Skill` dataclass
+  (`name`, `subject`, `title`, `description`, `mode`, `triggers`, `kind`, `prompt`,
+  `handler`). `match()`/`structured()` reproduce the previous intent regexes
+  exactly, so `wants_quiz` / `wants_game` semantics are unchanged.
+- The orchestrator no longer holds prompt branches: `_tutor_system_prompt` appends
+  the matched skill's own `prompt`, and `structured_turn()` prefers a skill's
+  deterministic `handler` over the model. **Adding a capability = registering a
+  `Skill`**, with no change to the orchestrator.
+- Built-ins: `quiz`, `word_order` (generative, English) and `math_drill`
+  (deterministic handler, **non-English**) plus the conversational `tutor` default.
+  The math drill answers in ~0.7s with **zero** tokens — proof that the platform is
+  no longer limited to English-learning features.
+- Registering a skill is enough: `orchestrator.wants_quiz("give me a conjugation
+  drill")` flips from `False` to `True` the moment such a skill is registered
+  (covered by a test).
 
 ### Deliberate follow-ups (tracked, not yet done)
 
@@ -588,6 +629,54 @@ Estimates assume ~1 focused engineer. Each phase ends **green** (app runs, CI pa
 - [x] Cost dashboard (`/admin/usage`); load-test script (`scripts/loadtest.py`)
       and caching/scaling strategy (`docs/PERFORMANCE_AND_SCALING.md`). Read
       replicas are documented, not provisioned.
+
+### Phase 8 — Self-improving agent: memory, skills & the daily loop (8A/8B done)
+
+> **Status:** **8A (memory & spaced repetition)** and **8B (skill registry)** are
+> implemented — see the Phase 8A/8B notes above. **8C (self-improvement loop)** and
+> **8D (feedback capture)** remain planned.
+
+The Phase 4 agent works, but it is **closed**. Its capabilities live in hardcoded
+regexes (`_QUIZ_INTENT`, `_GAME_INTENT`) plus fixed prompt strings, and its
+"memory" is a **single row per learner** with one `weakness_identified` and one
+`successful_strategy`. So today the agent cannot acquire a new skill, cannot grow
+beyond English-learning activities, and does not get measurably better over time —
+all of which we want.
+
+Phase 8 makes it a system that **accumulates skill and improves itself** without
+hand-editing code each time. Four pillars:
+
+**8A — Memory & skill substrate**
+- `AgentMemory` (kind: *episodic | semantic | preference | error*; content,
+  importance, source ref, created/last-used, use-count) supersedes the single
+  `LearnerAgentMemory` row. Retrieval = recency × importance × relevance.
+- Mastery upgrade: time-decay + spaced-repetition scheduling (`due_at`) so the
+  agent knows **what to review today**, not just a running 0–100 score.
+- Consolidation job rolls old episodes into stable facts → bounded memory.
+
+**8B — Skill registry (not limited to English)**
+- Declarative capability registry: `{name, subject, description, prompt,
+  params-schema, handler}`. The orchestrator **routes to capabilities** instead of
+  regexes; adding a skill = registering an entry, no orchestrator edits.
+- Prove generality by shipping at least one non-English skill.
+
+**8C — Self-improvement loop (improve every day)**
+- `PromptVersion` / `PolicyVersion`: prompts and policy parameters become versioned
+  data, not hardcoded strings.
+- `EvalCase` + `EvalRun`: golden scenarios scored by deterministic checks **and**
+  an LLM judge; scores stored over time → a trend, not a vibe.
+- Reflection job: mine production failures (low eval, thumbs-down, retries,
+  repeated errors) → `ImprovementProposal`.
+- **Safe autonomy**: auto-apply low-risk changes (retrieval weights, difficulty
+  policy, memory summaries); prompt rewrites need review or an A/B run; **code is
+  never self-modified**. Every applied change is versioned and reversible.
+
+**8D — Feedback capture**
+- Explicit (👍/👎, "explain again") and implicit (retry, abandonment, quiz
+  correctness, time-to-answer) signals feed 8C.
+
+Bounded by the existing per-user cost ceilings; no unbounded/recursive
+self-modification.
 
 ---
 
