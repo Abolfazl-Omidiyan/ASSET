@@ -15,6 +15,9 @@ ASSET/
 │  └─ api/          # FastAPI + SQLAlchemy + Alembic
 │     └─ Dockerfile                      # runs migrations, then uvicorn
 ├─ .github/workflows/ci.yml              # lint · typecheck · build · pytest · docker
+├─ scripts/
+│  ├─ start-asset.ps1                    # start API + web (+ ngrok tunnel) in one command
+│  └─ stop-asset.ps1                     # free ports 3000/8000 and stop ngrok
 ├─ docker-compose.yml                    # postgres + redis + api + web
 ├─ docs/
 │  ├─ ARCHITECTURE_AND_IMPROVEMENT_PLAN.md   # audit + roadmap
@@ -62,6 +65,120 @@ npm run dev
 
 Open <http://localhost:3000>. The frontend proxies `/api/*` to the backend
 (see `next.config.ts`), so no CORS setup is needed in the browser.
+
+## Everyday startup (Windows)
+
+This is the "I just turned on my PC" routine. Open **three** PowerShell windows and
+run one command in each; leave them open while you use the app.
+
+**1) Backend API — port 8000**
+
+```powershell
+cd C:\ASSET\apps\api
+$env:ADMIN_EMAILS="admin@asset.local"      # optional: auto-grants the admin role
+python -m uvicorn app.main:app --port 8000
+```
+
+**2) Web app — port 3000**
+
+```powershell
+cd C:\ASSET\apps\web
+npm run dev
+```
+
+**3) Public link (optional)** — see [Sharing publicly](#sharing-publicly-with-a-permanent-url-ngrok)
+
+```powershell
+ngrok http --domain=YOUR-DOMAIN.ngrok-free.app 3000
+```
+
+Then open <http://localhost:3000> — or your public URL to test from another device.
+
+> **Don't use `--reload`** for normal running/sharing. A stale reloader can serve
+> missing routes; add it only while you're actively editing backend code.
+
+### Or start everything with one command
+
+```powershell
+powershell -ExecutionPolicy Bypass -File C:\ASSET\scripts\start-asset.ps1 -Domain YOUR-DOMAIN.ngrok-free.app
+```
+
+Useful flags:
+
+| Flag | Effect |
+|---|---|
+| `-Clean` | free ports 3000/8000 from a previous run first |
+| `-NoTunnel` | skip the public link (localhost only) |
+| `-AdminEmail ""` | don't auto-grant admin (recommended when sharing publicly) |
+
+### Stopping
+
+Close the three windows, or:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File C:\ASSET\scripts\stop-asset.ps1
+```
+
+## Sharing publicly with a permanent URL (ngrok)
+
+Cloudflare's free *quick* tunnels hand out a random `*.trycloudflare.com` address
+that **changes on every restart** — not what you want for a link you send a friend.
+ngrok's free tier gives you **one permanent domain** instead, so the URL you share
+stays the same forever.
+
+### One-time setup
+
+```powershell
+# 1. Install ngrok (already done on this machine)
+winget install --id Ngrok.Ngrok -e
+
+# 2. Connect your account — copy the token from
+#    https://dashboard.ngrok.com/get-started/your-authtoken
+ngrok config add-authtoken YOUR_TOKEN_HERE
+```
+
+3. Claim your free permanent domain: <https://dashboard.ngrok.com/domains> →
+   **New Domain**. You'll get something like `asset-demo.ngrok-free.app` — that is
+   the part that never changes.
+4. No config needed for that domain: `next.config.ts` already trusts
+   `*.ngrok-free.app`. For any *other* hostname, list it in
+   `apps/web/.env.local` as `DEV_ALLOWED_ORIGINS=your.host` and restart `npm run dev`.
+
+### Every day
+
+```powershell
+ngrok http --domain=asset-demo.ngrok-free.app 3000
+```
+
+Send your friend: **https://asset-demo.ngrok-free.app**
+
+Only **port 3000** is exposed on purpose — the web app proxies `/api/*` to the API
+on port 8000, so a single tunnel covers everything (including the streaming AI
+replies). Free ngrok shows a one-time "You are about to visit…" page; your friend
+clicks **Visit Site** once and never sees it again.
+
+### ⚠️ Before you share an open link
+
+The link you chose is open to anyone who has it. Protect yourself:
+
+- **Do not set `ADMIN_EMAILS`** while sharing publicly. Anyone who signs up with
+  that email is auto-promoted to admin. Start with
+  `scripts\start-asset.ps1 -AdminEmail ""` (or just omit the `ADMIN_EMAILS` line).
+- Set a long, random `SECRET_KEY` in `apps/api/.env` — it signs login tokens.
+- Lower `MAX_DAILY_AGENT_CALLS` in `apps/api/.env` to cap AI spend per user/day.
+- The dev database (`apps/api/asset.db`) holds your test data; delete it if you'd
+  rather friends start clean.
+
+### Lock it down later (one flag)
+
+If you change your mind and want *only* your friend to get in, ngrok can gate the
+URL with a Google login — no code changes:
+
+```powershell
+ngrok http --domain=asset-demo.ngrok-free.app --oauth=google `
+    --oauth-allow-email=friend@gmail.com 3000
+```
+
 
 ## Run the full stack with Docker
 

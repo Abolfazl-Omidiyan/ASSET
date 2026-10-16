@@ -1,12 +1,25 @@
 import type { NextConfig } from "next";
 
+// Extra hostnames the dev server should accept requests from (e.g. a tunnel used
+// to share the app). Comma-separated, hostnames only — no scheme, no port, e.g.
+// DEV_ALLOWED_ORIGINS=my-app.ngrok-free.app
+const extraDevOrigins = (process.env.DEV_ALLOWED_ORIGINS ?? "")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
 const nextConfig: NextConfig = {
   // Emit a self-contained server bundle for a minimal production Docker image.
   output: "standalone",
+  // Next.js blocks cross-origin requests to dev assets unless the request's
+  // Origin hostname is listed here. `*` matches exactly one hostname label, so
+  // `*.ngrok-free.app` covers the free static domain you get from ngrok.
   allowedDevOrigins: [
     "*.trycloudflare.com",
-    "localhost:3000",
-    "127.0.0.1:3000",
+    "*.ngrok-free.app",
+    ...extraDevOrigins,
+    "localhost",
+    "127.0.0.1",
   ],
   async rewrites() {
     // Single proxy for all API traffic. In dev this forwards to the local
