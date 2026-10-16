@@ -47,9 +47,20 @@ import LocaleSwitcher from '@/components/LocaleSwitcher';
 type Tab = 'hub' | 'library' | 'companion' | 'progress' | 'profile' | 'settings';
 
 interface ChatMessage {
+  id: string;
   sender: string;
   text: string;
   quiz?: PublicQuiz;
+}
+
+/** Stable client-side id for a chat message (used to stream into the right bubble). */
+let messageSeq = 0;
+function makeMessageId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  messageSeq += 1;
+  return `msg-${Date.now()}-${messageSeq}`;
 }
 
 interface QuizState {
@@ -115,7 +126,7 @@ export default function DashboardPage() {
   const [pastSessions, setPastSessions] = useState<SessionSummary[]>([]);
 
   const chatFeedRef = useRef<HTMLDivElement>(null);
-  const streamingIndexRef = useRef<number | null>(null);
+  const streamingIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const el = chatFeedRef.current;
@@ -153,11 +164,11 @@ export default function DashboardPage() {
       const history = await api.chat.messages(sessionId);
       setMessages(
         history.length > 0
-          ? history.map((h) => ({ sender: h.sender, text: h.text }))
-          : [{ sender: 'ai', text: 'Welcome back! What would you like to practice?' }],
+          ? history.map((h) => ({ id: makeMessageId(), sender: h.sender, text: h.text }))
+          : [{ id: makeMessageId(), sender: 'ai', text: 'Welcome back! What would you like to practice?' }],
       );
     } catch {
-      setMessages([{ sender: 'ai', text: "Let's continue practicing!" }]);
+      setMessages([{ id: makeMessageId(), sender: 'ai', text: "Let's continue practicing!" }]);
     }
   }, []);
 
@@ -196,6 +207,7 @@ export default function DashboardPage() {
     setCurrentSessionId(newId);
     setMessages([
       {
+        id: makeMessageId(),
         sender: 'ai',
         text: `Hello **${user.name}**! 👋 I'm your Personal Learning Guide. Ask a question or tap a quick action below to practice.`,
       },
@@ -259,41 +271,47 @@ export default function DashboardPage() {
     if (!text) return;
 
     if (!textToSend) setInputMessage('');
-    setMessages((prev) => [...prev, { sender: 'user', text }]);
+    setMessages((prev) => [...prev, { id: makeMessageId(), sender: 'user', text }]);
     setIsTyping(true);
-    streamingIndexRef.current = null;
+    // The AI reply accumulates into a single bubble identified by this id.
+    streamingIdRef.current = makeMessageId();
 
     await api.chat.stream(text, currentSessionId, {
       onDelta: (delta) => {
+        const streamId = streamingIdRef.current;
+        if (!streamId) return;
         setMessages((prev) => {
-          const idx = streamingIndexRef.current;
-          if (idx === null) {
-            streamingIndexRef.current = prev.length;
-            return [...prev, { sender: 'ai', text: delta }];
+          if (!prev.some((m) => m.id === streamId)) {
+            return [...prev, { id: streamId, sender: 'ai', text: delta }];
           }
-          const next = [...prev];
-          next[idx] = { ...next[idx], text: next[idx].text + delta };
-          return next;
+          return prev.map((m) => (m.id === streamId ? { ...m, text: m.text + delta } : m));
         });
       },
       onQuiz: (quiz) => {
+        const streamId = streamingIdRef.current;
+        if (!streamId) return;
         setMessages((prev) => {
-          const idx = streamingIndexRef.current;
-          if (idx === null) {
-            streamingIndexRef.current = prev.length;
-            return [...prev, { sender: 'ai', text: quiz.description || 'Here is your quiz.', quiz }];
+          if (!prev.some((m) => m.id === streamId)) {
+            return [
+              ...prev,
+              { id: streamId, sender: 'ai', text: quiz.description || 'Here is your quiz.', quiz },
+            ];
           }
-          const next = [...prev];
-          next[idx] = { ...next[idx], quiz: { ...quiz, questions: [...quiz.questions] } };
-          return next;
+          return prev.map((m) =>
+            m.id === streamId ? { ...m, quiz: { ...quiz, questions: [...quiz.questions] } } : m,
+          );
         });
       },
       onError: (message) => {
-        setMessages((prev) => [...prev, { sender: 'ai', text: `⚠️ ${message}` }]);
+        setMessages((prev) => [
+          ...prev,
+          { id: makeMessageId(), sender: 'ai', text: `⚠️ ${message}` },
+        ]);
         setIsTyping(false);
       },
       onDone: () => {
         setIsTyping(false);
+        streamingIdRef.current = null;
         void api.chat.sessions().then(setPastSessions).catch(() => {});
         void loadProgress();
       },
@@ -862,8 +880,8 @@ export default function DashboardPage() {
               <div className="flex-1 min-h-0 flex gap-4 overflow-hidden relative">
                 <div className="flex-1 min-h-0 bg-slate-900/50 border border-white/10 rounded-2xl flex flex-col justify-between p-4 overflow-hidden shadow-2xl">
                   <div ref={chatFeedRef} className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-2 overscroll-contain">
-                    {messages.map((msg, idx) => (
-                      <div key={idx} className={`flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
+                    {messages.map((msg) => (
+                      <div key={msg.id} className={`flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
                         <div
                           className={`max-w-[85%] rounded-2xl px-4 py-3.5 text-xs leading-relaxed ${
                             msg.sender === 'user'
@@ -885,7 +903,7 @@ export default function DashboardPage() {
                               )}
 
                               {msg.quiz.questions.map((q, qIdx) => {
-                                const qKey = `${idx}_${q.id}`;
+                                const qKey = `${msg.id}_${q.id}`;
                                 const state = quizState[qKey];
 
                                 return (
