@@ -19,8 +19,14 @@ from app.models.user import User
 from app.schemas.agent import AgentPayload
 from app.schemas.progress import MasteryOut
 from app.schemas.quiz import GradeResult, PublicQuestion, PublicQuiz
+from app.agents.judge import judge_word_order
 from app.services import adaptive, progress_service
-from app.services.grading import answers_match
+from app.services.grading import (
+    answers_match,
+    is_word_order_attempt,
+    same_word_order,
+    sentence_tokens,
+)
 
 
 # --- Persistence -------------------------------------------------------------
@@ -79,6 +85,26 @@ def _mastery_for(progress, skill: str | None) -> MasteryOut | None:
     return next((s for s in progress.skills if s.skill == skill), None)
 
 
+def _grade(selected: str, answer: str) -> tuple[bool, bool]:
+    """Grade one answer, returning ``(is_correct, accepted_alternative)``.
+
+    Exact match first (free). Punctuation-insensitive but same-order matches are
+    also free — a word-order sentence assembled without its final full stop is
+    still the right sentence. Only a genuine reordering reaches the adjudicator,
+    because multiple valid orders are common in word-order exercises and that is
+    what keeps correct sentences from grading as wrong.
+    """
+    if answers_match(selected, answer) or same_word_order(selected, answer):
+        return True, False
+    if is_word_order_attempt(selected, answer):
+        accepted, _reason = judge_word_order(
+            sentence=selected, reference=answer, tokens=sentence_tokens(answer)
+        )
+        if accepted:
+            return True, True
+    return False, False
+
+
 def _finalize(
     db: Session,
     learner: User,
@@ -101,8 +127,11 @@ def _finalize(
         module_question_id=module_question_id,
     )
 
-    # Long-term agent memory: remember what helps and what hurts.
-    if skill:
+    # Long-term agent memory: remember what helps and what hurts. Teachers are not
+    # learners — recording "Needs work on Word order" against a teacher's profile
+    # is what made the tutor treat a teacher account like a student.
+    is_learner = getattr(learner, "role", "learner") == "learner"
+    if skill and is_learner:
         if is_correct:
             progress_service.upsert_memory(
                 db, learner_id=learner.id, strategy=f"Responds well to {skill} practice"
@@ -118,7 +147,7 @@ def _finalize(
         total_attempts=progress.total_attempts,
         accuracy=progress.accuracy,
     )
-    if changed:
+    if changed and is_learner:
         learner.level = new_level
         db.commit()
 
@@ -143,7 +172,7 @@ def grade_practice(
     if question is None or question.learner_id != learner.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
 
-    is_correct = answers_match(selected, question.answer)
+    is_correct, accepted_alternative = _grade(selected, question.answer)
     skill = question.skill or "General"
     result = _finalize(
         db,
@@ -158,6 +187,7 @@ def grade_practice(
             "question_id": question.id,
             "source": "practice",
             "correct_answer": question.answer,
+            "accepted_alternative": accepted_alternative,
             "explanation": question.explanation,
         }
     )
@@ -177,7 +207,7 @@ def grade_module(
             detail="Question is not available for practice",
         )
 
-    is_correct = answers_match(selected, question.answer)
+    is_correct, accepted_alternative = _grade(selected, question.answer)
     skill = question.skill or module.topic or module.module_type.title()
     result = _finalize(
         db,
@@ -193,6 +223,7 @@ def grade_module(
             "question_id": question.id,
             "source": "module",
             "correct_answer": question.answer,
+            "accepted_alternative": accepted_alternative,
             "explanation": question.explanation,
         }
     )

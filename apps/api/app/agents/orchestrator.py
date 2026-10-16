@@ -53,6 +53,27 @@ def wants_game(text: str) -> bool:
 # --- Tutor -------------------------------------------------------------------
 
 
+# Rules that keep the tutor a *conversation partner* rather than a drill machine.
+# These are deliberately blunt: an earlier version injected the learner's goals,
+# interests and stored weaknesses on every single turn, which caused the model to
+# drag every conversation back to word order and to business/law topics.
+_CONVERSATION_RULES = (
+    "\nHOW TO TUTOR — these rules outrank any background notes below:\n"
+    "- Follow the learner's lead. If they want to talk about a story, a film, an "
+    "idea, their work or their day, do exactly that — in English — and let the "
+    "language work happen naturally inside the conversation.\n"
+    "- Never steer the conversation back to word order, to a previous exercise, or "
+    "to an earlier topic. Never ask whether they have 'a sentence to analyse'.\n"
+    "- Never claim you can only produce word-order or grammar exercises. You can "
+    "discuss literature, culture, science, business, or anything else the learner "
+    "raises — at length if they want to.\n"
+    "- Only offer or produce an exercise when the learner asks for one. If a "
+    "requested activity is described below, that is them asking — follow it.\n"
+    "- Answer the learner's actual message. Do not pad replies with unsolicited "
+    "grammar tips or repeated example sentences.\n"
+)
+
+
 def _tutor_system_prompt(
     *,
     level: str,
@@ -61,15 +82,37 @@ def _tutor_system_prompt(
     interests: str | None,
     memory_context: str | None,
     skill: Skill | None = None,
+    role: str = "learner",
 ) -> str:
-    system_prompt = (
-        f"You are ASSET's AI Language Guide tutoring {name}.\n"
-        f"Learner benchmark: {CEFR_GUIDE.get(level, 'CEFR B1')}\n"
-        f"Learner goals: '{goals or 'Professional English mastery'}'\n"
-        f"Learner interests: '{interests or 'General technology & business'}'\n"
-    )
+    if role in ("teacher", "admin"):
+        system_prompt = (
+            f"You are ASSET's AI teaching assistant working with {name}, a teacher.\n"
+            "Help with lesson planning, classroom materials, rubrics, adapting "
+            "content to a level, and giving feedback on student work. You are a "
+            "colleague: do not quiz the teacher and do not track their 'level'.\n"
+        )
+    else:
+        system_prompt = (
+            f"You are ASSET's AI Language Guide tutoring {name}.\n"
+            f"Learner benchmark: {CEFR_GUIDE.get(level, 'CEFR B1')}\n"
+        )
+        # Only state goals/interests the learner actually set. Hardcoded defaults
+        # ("Professional English mastery", "General technology & business") were
+        # being fed in every turn and hijacked unrelated conversations.
+        if goals:
+            system_prompt += f"Learner goals: '{goals}'\n"
+        if interests:
+            system_prompt += f"Learner interests: '{interests}'\n"
+
+    system_prompt += _CONVERSATION_RULES
+
     if memory_context:
-        system_prompt += f"Prior tutoring memory: {memory_context}\n"
+        system_prompt += (
+            "\nBackground notes about this learner (reference only — use them if "
+            "directly relevant to the current message; never mention them "
+            f"unprompted and never steer the conversation towards them): {memory_context}\n"
+        )
+
     # The matched skill owns its own instructions, so a new capability is a
     # registry entry rather than a change to this function.
     if skill is not None and skill.prompt:
@@ -86,6 +129,7 @@ def tutor_turn(
     interests: str | None,
     memory_context: str | None = None,
     skill: Skill | None = None,
+    role: str = "learner",
 ) -> tuple[AgentPayload, dict]:
     """Student-facing tutor reply (conversational turns + on-demand activities)."""
     system_prompt = _tutor_system_prompt(
@@ -95,6 +139,7 @@ def tutor_turn(
         interests=interests,
         memory_context=memory_context,
         skill=skill,
+        role=role,
     )
     result = complete_json(
         system_prompt,
@@ -124,6 +169,7 @@ def structured_turn(
     interests: str | None,
     memory_context: str | None = None,
     skill: Skill | None = None,
+    role: str = "learner",
 ) -> tuple[AgentPayload, dict]:
     """Produce a structured activity, preferring a skill's deterministic handler.
 
@@ -149,6 +195,7 @@ def structured_turn(
         interests=interests,
         memory_context=memory_context,
         skill=skill,
+        role=role,
     )
 
 
@@ -160,20 +207,23 @@ def stream_tutor_reply(
     goals: str | None,
     interests: str | None,
     memory_context: str | None = None,
+    role: str = "learner",
 ) -> Iterator[str]:
     """Yield a plain-text conversational reply (no quiz JSON) for streaming."""
-    system_prompt = (
-        f"You are ASSET's AI Language Guide tutoring {name}. "
-        f"Learner benchmark: {CEFR_GUIDE.get(level, 'CEFR B1')}. "
-        f"Goals: '{goals or 'Professional English mastery'}'. "
-        f"Interests: '{interests or 'General technology & business'}'. "
+    system_prompt = _tutor_system_prompt(
+        level=level,
+        name=name,
+        goals=goals,
+        interests=interests,
+        memory_context=memory_context,
+        role=role,
     )
-    if memory_context:
-        system_prompt += f"Prior tutoring memory: {memory_context}. "
     system_prompt += (
-        "Reply conversationally in markdown. Be warm, concise (2-4 sentences), and "
-        "teaching-focused. Do not output JSON. If the learner wants a graded quiz or "
-        "game, invite them to tap a practice button."
+        "Reply conversationally in markdown, as a person would. Adapt your length to "
+        "the question: normally 2-4 sentences, but go longer when the learner is "
+        "genuinely interested in a topic, tells a story, or asks for depth. Do not "
+        "output JSON. If the learner explicitly asks for a quiz or a game, tell them "
+        "to tap the practice button — but never push one unprompted."
     )
     from app.agents.llm import stream as _stream
 

@@ -203,6 +203,47 @@ loop (completion 100%, avg accuracy 100%). New backend entrypoint:
 - `POST /progress/attempts` remains for backwards compatibility; the dashboard now
   grades through `/quiz/*` instead. Retire it once no client depends on it.
 
+### Phase 9 — agent quality & fairness (backend + companion)
+
+Fixes for four real defects reported from use, all covered by
+`tests/test_phase9_agent_quality.py`.
+
+- **Fair word-order grading.** A word-order exercise frequently has more than one
+  grammatical answer ("The CEO outlined the strategic vision for sustainable
+  growth." vs "…the vision for sustainable strategic growth."). Grading compared a
+  single exact string, so valid sentences were marked wrong. Now
+  `grading.is_word_order_attempt` detects an arrangement that uses *exactly the same
+  words*, and `app/agents/judge.py` runs one narrow LLM call to decide
+  grammaticality, accepting swapped adjectives, a moved adverb and a **fronted time
+  adverbial** ("Yesterday she finished the report."). `GradeResult.accepted_alternative`
+  reports the outcome and the key is always returned, so the UI can distinguish "your
+  order also works" from "wrong". The judge is never sent the reference order
+  (anchoring on it made it reject valid swaps) and runs only on a genuine
+  reordering — an exact hit, or a match that differs only in punctuation, is free
+  (`grading.same_word_order`). Sentence-final punctuation is also detached from the
+  last tile so a fronted phrase can actually be built.
+- **The fixation had a concrete cause.** `_tutor_system_prompt` injected
+  `Goals: 'Professional English mastery'` / `Interests: 'General technology &
+  business'` plus `Needs work on Word order` on *every* turn, regardless of what the
+  learner said. That is why the agent dragged Chekhov back to word order. Goals and
+  interests are now stated only when the learner actually set them, the memory block
+  is labelled reference-only, and `_CONVERSATION_RULES` explicitly order the model to
+  follow the learner's topic, never steer to word order, and never claim it can only
+  produce grammar drills.
+- **Teachers are not learners.** The companion becomes a *teaching assistant* for
+  `teacher`/`admin` (planning, materials, feedback) instead of a tutor; teachers get
+  no learner memory block, and their attempts no longer write learner weaknesses or
+  move their level.
+- **Broader skills.** `vocab`, `reading` and `transform` are registered, and the
+  mis-scoped `fill in the blank` / `hangman` / `anagram` triggers were removed from
+  the word-order skill.
+- **Real voice input.** `lib/speech.ts` wraps the browser Web Speech API: a mic
+  button for speech-to-text and a toggle for spoken replies. No server cost, no API
+  key; unsupported browsers degrade to typing with a note.
+- **Grading UI.** The client used to optimistically render "❌ Incorrect. Correct
+  answer:" (empty) while the request was in flight; grading now shows a pending
+  state, and the MCQ correct-option highlight tolerates `"B) apple"` vs `"apple"`.
+
 ### Tutor latency & chat activities (post-Phase 7)
 
 - **Tutor latency** — see [PERFORMANCE_AND_SCALING.md](PERFORMANCE_AND_SCALING.md#tutor-latency).

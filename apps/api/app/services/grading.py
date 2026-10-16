@@ -13,14 +13,25 @@ from app.schemas.agent import AgentPayload, Question
 
 _OPTION_PREFIX = re.compile(r"^[a-d0-9][\).\:\-\s]+")
 _LETTER_ONLY = re.compile(r"^[a-d]$")
+# Sentence-final punctuation, stripped from the last word of a word-order answer.
+_TRAILING_PUNCT = re.compile(r"(?<=[\w'\u2019])[.,!?;:]+$")
 
 # Activity kinds the agent may request. Anything else falls back to a plain MCQ.
 _WORD_ORDER_ALIASES = {"word_order", "word order", "sentence_builder", "word_order_game"}
 
 
 def _shuffled_tokens(answer: str) -> list[str]:
-    """Split a sentence into words and shuffle them (never returns the solved order)."""
+    """Split a sentence into words and shuffle them (never returns the solved order).
+
+    Trailing sentence punctuation is detached from the last word so that word can
+    move: otherwise a learner who correctly fronts a time phrase produces
+    "yesterday. She finished the report" and the puzzle is unfairly unsolvable.
+    """
     tokens = answer.split()
+    if tokens:
+        stripped = _TRAILING_PUNCT.sub("", tokens[-1])
+        if stripped:
+            tokens[-1] = stripped
     if len(tokens) < 2:
         return tokens
     shuffled = tokens[:]
@@ -135,6 +146,41 @@ def resolve_correct_answer(question: Question | dict[str, Any]) -> str:
     else:
         candidate = question.answer or (question.options[0] if question.options else "")
     return str(candidate).strip()
+
+
+_SENTENCE_TOKEN = re.compile(r"[a-z0-9']+")
+
+
+def sentence_tokens(value: str) -> list[str]:
+    """Lowercased word tokens, ignoring case, whitespace and punctuation.
+
+    Punctuation is deliberately dropped so that ``"growth."`` and ``"growth"``
+    compare equal — the trailing period belongs to whichever word ends the
+    sentence and must not decide correctness.
+    """
+    return _SENTENCE_TOKEN.findall((value or "").lower())
+
+
+def is_word_order_attempt(selected: str, target: str) -> bool:
+    """True when ``selected`` rebuilds ``target`` from the same words, reordered.
+
+    This is the signal that a wrong-looking answer may in fact be a valid
+    alternative sentence order rather than a genuine mistake: the learner used
+    exactly the words they were given, so the only question is grammaticality.
+    """
+    sel, ans = sentence_tokens(selected), sentence_tokens(target)
+    return len(ans) > 1 and len(sel) == len(ans) and sorted(sel) == sorted(ans)
+
+
+def same_word_order(selected: str, target: str) -> bool:
+    """True when the words appear in the same order, ignoring case and punctuation.
+
+    A "free" exact match: it needs no model call, and it means a learner who
+    reproduces the key but whose assembled sentence lacks the final full stop (or
+    places it differently) is still graded correct.
+    """
+    sel, ans = sentence_tokens(selected), sentence_tokens(target)
+    return bool(ans) and sel == ans
 
 
 def answers_match(selected: str, target: str) -> bool:

@@ -137,6 +137,13 @@ class Settings(BaseSettings):
     stream_max_tokens: int = 400
     # Max output tokens for the structured quiz/game turn.
     quiz_max_tokens: int = 900
+    # Word-order grading: when a learner's arrangement differs from the stored key
+    # but is built from exactly the same words, one cheap LLM call adjudicates
+    # whether it is grammatical English. This is what stops valid alternative
+    # word orders ("The CEO outlined the vision for sustainable strategic growth.")
+    # from being marked wrong. Only runs on a mismatch, so an exact hit is free.
+    word_order_judge_enabled: bool = True
+    word_order_judge_max_tokens: int = 200
 
     @classmethod
     def settings_customise_sources(

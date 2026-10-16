@@ -224,15 +224,12 @@ register(
         triggers=(
             "word game",
             "wordgame",
-            "hangman",
             "unscramble",
             "jumble",
-            "anagram",
             "word puzzle",
             "sentence builder",
             "sentence scramble",
             "word order",
-            "fill in the blank",
             "play a game",
             "play a word",
             "drag and drop",
@@ -262,12 +259,108 @@ register(
     )
 )
 
+_VOCAB_PROMPT = (
+    "\nVOCABULARY IN CONTEXT: the learner wants vocabulary practice.\n"
+    "Produce exactly 3 multiple-choice items. Each item shows the target word in a "
+    "short, natural sentence and asks what it means (or which word fits the gap). "
+    "Each question MUST have id, question, options (4), answer (the exact option "
+    "string), explanation (max 15 words) and skill ('Vocabulary').\n"
+    "Respond ONLY with strict JSON:\n"
+    '{"kind": "mcq", "text_response": "reply", "title": "...", "description": "...", '
+    '"questions": []}'
+)
+
+_READING_PROMPT = (
+    "\nREADING COMPREHENSION: the learner wants a reading exercise.\n"
+    "Write ONE short passage (60-120 words) on the requested topic and put it in "
+    "`text_response`, then produce exactly 3 multiple-choice comprehension questions "
+    "about that passage. Each question MUST have id, question, options (4), answer "
+    "(the exact option string), explanation (max 15 words) and skill ('Reading').\n"
+    "Respond ONLY with strict JSON:\n"
+    '{"kind": "mcq", "text_response": "<the passage>", "title": "...", '
+    '"description": "...", "questions": []}'
+)
+
+_TRANSFORM_PROMPT = (
+    "\nSENTENCE TRANSFORMATION: the learner wants rewriting practice.\n"
+    "Produce exactly 3 multiple-choice items. Each item shows a source sentence and "
+    "asks which rewrite is correct — for example changing register, voice, or "
+    "emphasis. Each question MUST have id, question, options (4), answer (the exact "
+    "option string), explanation (max 15 words) and skill ('Transformation').\n"
+    "Respond ONLY with strict JSON:\n"
+    '{"kind": "mcq", "text_response": "reply", "title": "...", "description": "...", '
+    '"questions": []}'
+)
+
+register(
+    Skill(
+        name="vocab",
+        subject="english",
+        title="Vocabulary in context",
+        description="Graded items on what words mean in real sentences.",
+        mode=MODE_STRUCTURED,
+        kind="mcq",
+        triggers=(
+            "vocabulary",
+            "vocab",
+            "word meanings",
+            "word meaning",
+            "learn new words",
+            "new words",
+            "synonyms",
+        ),
+        prompt=_VOCAB_PROMPT,
+    )
+)
+
+register(
+    Skill(
+        name="reading",
+        subject="english",
+        title="Reading comprehension",
+        description="A short passage with comprehension questions.",
+        mode=MODE_STRUCTURED,
+        kind="mcq",
+        triggers=(
+            "reading comprehension",
+            "comprehension",
+            "reading passage",
+            "read a passage",
+            "reading practice",
+            "reading exercise",
+        ),
+        prompt=_READING_PROMPT,
+    )
+)
+
+register(
+    Skill(
+        name="transform",
+        subject="english",
+        title="Sentence transformation",
+        description="Choose the correct rewrite (register, voice, emphasis).",
+        mode=MODE_STRUCTURED,
+        kind="mcq",
+        triggers=(
+            "sentence transformation",
+            "transform the sentence",
+            "rewrite the sentence",
+            "paraphrase drill",
+            "rephrase drill",
+        ),
+        prompt=_TRANSFORM_PROMPT,
+    )
+)
+
 register(
     Skill(
         name="tutor",
         subject="english",
         title="Tutor",
-        description="Conversational tutoring — the default skill.",
+        description=(
+            "Open conversation on any topic — literature, culture, work, ideas — plus "
+            "on-request practice. The default skill."
+        ),
         mode=MODE_CONVERSATION,
     )
 )

@@ -74,7 +74,7 @@ export default function HubTab({
             </div>
             <h2 className="text-2xl font-black text-foreground">Practice with your AI Companion</h2>
             <p className="max-w-xl text-xs leading-relaxed text-muted sm:text-sm">
-              Ask for a lesson, a word game or a quiz. The agent adapts to your level and records every
+              Ask for a lesson, a word-order game or a quiz. The agent adapts to your level and records every
               answer to track your mastery.
             </p>
           </div>

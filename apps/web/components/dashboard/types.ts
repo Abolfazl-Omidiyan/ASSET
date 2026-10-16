@@ -16,9 +16,13 @@ export interface NavItem {
 /** Per-question UI state, shared by chat quizzes and the practice overlay. */
 export interface QuestionState {
   selected: string;
+  /** True while the server is grading; the verdict is not yet known. */
+  pending?: boolean;
   evaluated: boolean;
   correct: boolean;
   resolvedAnswer: string;
+  /** Set when the answer was accepted as a valid alternative order. */
+  acceptedAlternative?: boolean;
   explanation?: string | null;
 }
 

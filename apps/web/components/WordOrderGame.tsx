@@ -1,14 +1,17 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 
 import type { PublicQuestion } from '@/lib/api';
 
 export interface WordOrderState {
   selected: string;
+  pending?: boolean;
   evaluated: boolean;
   correct: boolean;
   resolvedAnswer: string;
+  acceptedAlternative?: boolean;
   explanation?: string | null;
 }
 
@@ -32,17 +35,21 @@ export default function WordOrderGame({ question, index, state, onSubmit }: Word
   const [dragIdx, setDragIdx] = useState<number | null>(null);
 
   const evaluated = Boolean(state?.evaluated);
+  const pending = Boolean(state?.pending);
+  const correct = Boolean(state?.correct);
+  const acceptedAlternative = Boolean(state?.acceptedAlternative);
+  const locked = evaluated || pending;
   const pool = useMemo(
     () => tokens.map((_, i) => i).filter((i) => !placed.includes(i)),
     [tokens, placed],
   );
 
   const place = (i: number) => {
-    if (evaluated) return;
+    if (locked) return;
     setPlaced((prev) => (prev.includes(i) ? prev : [...prev, i]));
   };
   const remove = (i: number) => {
-    if (evaluated) return;
+    if (locked) return;
     setPlaced((prev) => prev.filter((x) => x !== i));
   };
 
@@ -56,15 +63,15 @@ export default function WordOrderGame({ question, index, state, onSubmit }: Word
   };
 
   const sentence = placed.map((i) => tokens[i]).join(' ');
-  const canCheck = !evaluated && placed.length > 0 && pool.length === 0;
+  const canCheck = !locked && placed.length > 0 && pool.length === 0;
 
   const chipBase =
     'border px-2.5 py-1 rounded-lg text-[11px] font-medium transition select-none ' +
     'focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400';
   const poolChip = `${chipBase} bg-surface hover:bg-indigo-500/15 border-border text-foreground cursor-grab active:cursor-grabbing`;
   const placedChip = `${chipBase} ${
-    evaluated
-      ? state?.correct
+    evaluated && !pending
+      ? correct
         ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-700 dark:text-emerald-200'
         : 'bg-rose-500/20 border-rose-500/50 text-rose-700 dark:text-rose-200'
       : 'bg-indigo-500/20 border-indigo-500/40 text-indigo-700 dark:text-indigo-100 cursor-grabbing'
@@ -97,7 +104,7 @@ export default function WordOrderGame({ question, index, state, onSubmit }: Word
             key={i}
             type="button"
             onClick={() => remove(i)}
-            disabled={evaluated}
+            disabled={locked}
             aria-label={`Remove ${tokens[i]}`}
             className={placedChip}
           >
@@ -117,7 +124,7 @@ export default function WordOrderGame({ question, index, state, onSubmit }: Word
           <button
             key={i}
             type="button"
-            draggable={!evaluated}
+            draggable={!locked}
             onDragStart={(e) => {
               setDragIdx(i);
               e.dataTransfer.setData('text/plain', String(i));
@@ -125,7 +132,7 @@ export default function WordOrderGame({ question, index, state, onSubmit }: Word
             }}
             onDragEnd={() => setDragIdx(null)}
             onClick={() => place(i)}
-            disabled={evaluated}
+            disabled={locked}
             className={poolChip}
           >
             {tokens[i]}
@@ -133,7 +140,7 @@ export default function WordOrderGame({ question, index, state, onSubmit }: Word
         ))}
       </div>
 
-      {!evaluated && (
+      {!locked && (
         <div className="flex items-center gap-2 pt-0.5">
           <button
             type="button"
@@ -153,17 +160,26 @@ export default function WordOrderGame({ question, index, state, onSubmit }: Word
         </div>
       )}
 
-      {state?.evaluated && (
+      {pending && (
+        <p className="flex items-center gap-1.5 text-[11px] text-muted">
+          <Loader2 className="h-3 w-3 animate-spin" />
+          Checking your sentence…
+        </p>
+      )}
+
+      {evaluated && !pending && (
         <div
           aria-live="polite"
           className="mt-1 p-2.5 bg-surface-2 border border-border rounded-lg text-[11px]"
         >
-          <p className={`font-bold mb-0.5 ${state.correct ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-            {state.correct
-              ? '🎉 Perfect order!'
-              : `❌ Not quite. Correct sentence: ${state.resolvedAnswer}`}
+          <p className={`font-bold mb-0.5 ${correct ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+            {correct
+              ? acceptedAlternative
+                ? `✓ Your order works too. The most natural order is: ${state?.resolvedAnswer}`
+                : '🎉 Perfect order!'
+              : `❌ Not quite. Correct sentence: ${state?.resolvedAnswer || '—'}`}
           </p>
-          {state.explanation && (
+          {state?.explanation && (
             <p className="mt-1 text-muted">
               <strong className="text-foreground">Why:</strong> {state.explanation}
             </p>

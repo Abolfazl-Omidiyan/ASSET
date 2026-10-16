@@ -116,6 +116,8 @@ export interface GradeResult {
   source: string;
   is_correct: boolean;
   correct_answer: string;
+  /** True when a word-order answer was accepted as a valid alternative order. */
+  accepted_alternative?: boolean;
   explanation?: string | null;
   skill?: string | null;
   mastery?: Mastery | null;

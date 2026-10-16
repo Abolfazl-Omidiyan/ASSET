@@ -42,6 +42,9 @@ class GradeResult(BaseModel):
     source: str
     is_correct: bool
     correct_answer: str
+    # True when the answer was accepted as a valid *alternative* order rather than
+    # an exact match of the stored key (word-order exercises).
+    accepted_alternative: bool = False
     explanation: str | None = None
     skill: str | None = None
     mastery: MasteryOut | None = None

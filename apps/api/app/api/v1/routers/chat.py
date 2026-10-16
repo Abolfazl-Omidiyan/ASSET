@@ -26,17 +26,21 @@ from app.services import (
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 
-def _memory_context(db: Session, user_id: int, query: str | None = None) -> str | None:
+def _memory_context(db: Session, user: User, query: str | None = None) -> str | None:
     """Fold the learner profile and retrieved long-term memories into one block.
 
     ``query`` is the learner's current message; it steers relevance ranking so the
-    most on-topic memories surface first.
+    most on-topic memories surface first. Teachers get no block: their stored
+    memories are learner notes and would distort the teaching-assistant prompt.
     """
+    if getattr(user, "role", "learner") != "learner":
+        return None
+
     parts: list[str] = []
-    profile = progress_service.get_memory(db, user_id)
+    profile = progress_service.get_memory(db, user.id)
     if profile:
         parts.extend(p for p in (profile.weakness_identified, profile.successful_strategy) if p)
-    recalled = memory_service.render_context(db, learner_id=user_id, query=query)
+    recalled = memory_service.render_context(db, learner_id=user.id, query=query)
     if recalled:
         parts.append(recalled)
     return " | ".join(parts) or None
@@ -80,7 +84,8 @@ def send_message(
         name=current_user.name,
         goals=current_user.goals,
         interests=current_user.interests,
-        memory_context=_memory_context(db, current_user.id, payload.text),
+        memory_context=_memory_context(db, current_user, payload.text),
+        role=current_user.role,
     )
 
     observability.record_run(
@@ -147,11 +152,12 @@ def stream_message(
         "user_id": current_user.id,
         "name": current_user.name,
         "level": current_user.level,
+        "role": current_user.role,
         "goals": current_user.goals,
         "interests": current_user.interests,
         "session_id": payload.session_id,
         "text": payload.text,
-        "memory_context": _memory_context(db, current_user.id, payload.text),
+        "memory_context": _memory_context(db, current_user, payload.text),
     }
 
     def event_stream():
@@ -164,7 +170,7 @@ def stream_message(
                 yield _sse(
                     "status",
                     {
-                        "text": "Setting up your word game…"
+                        "text": "Setting up your word-order game…"
                         if orchestrator.wants_game(text)
                         else "Writing your quiz…"
                     },
@@ -176,6 +182,7 @@ def stream_message(
                     goals=snapshot["goals"],
                     interests=snapshot["interests"],
                     memory_context=snapshot["memory_context"],
+                    role=snapshot["role"],
                 )
                 observability.record_run(
                     session,
@@ -217,6 +224,7 @@ def stream_message(
                 goals=snapshot["goals"],
                 interests=snapshot["interests"],
                 memory_context=snapshot["memory_context"],
+                role=snapshot["role"],
             ):
                 buffer.append(chunk)
                 yield _sse("delta", {"text": chunk})

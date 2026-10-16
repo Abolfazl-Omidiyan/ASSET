@@ -1,18 +1,72 @@
 "use client";
 
-/** AI Companion tab: streaming chat, inline quizzes/games and the saved-thread drawer. */
+/** AI Companion tab: streaming chat, inline quizzes/games and the saved-thread drawer.
+ *
+ * For teachers the same surface becomes a teaching assistant: the learner practice
+ * pills are replaced with planning/feedback prompts, and the learner progress
+ * framing is dropped.
+ */
 
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { RefObject } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import ReactMarkdown from "react-markdown";
-import { Clock, PlusCircle, Send, Sparkles, X } from "lucide-react";
+import { Clock, Mic, MicOff, PlusCircle, Send, Sparkles, Volume2, VolumeX, X } from "lucide-react";
 
 import WordOrderGame from "@/components/WordOrderGame";
+import { useI18n } from "@/lib/i18n/provider";
 import type { PublicQuiz, SessionSummary } from "@/lib/api";
+import {
+  createRecognition,
+  isSpeechRecognitionSupported,
+  isSpeechSynthesisSupported,
+  speak,
+  speechErrorMessage,
+  speechLangFor,
+  stopSpeaking,
+  type SpeechRecognitionLike,
+} from "@/lib/speech";
 import McqCard from "./McqCard";
 import type { ChatMessageItem, QuestionStateMap } from "./types";
 
-const QUICK_ACTIONS = ["🗣️ Practice Speaking", "🎮 Play Word Game", "📝 Quiz Me"];
+interface QuickAction {
+  emoji: string;
+  label: string;
+  prompt: string;
+  /** Prefill the composer instead of sending immediately (used to finish a phrase). */
+  prefill?: boolean;
+  /** Turn spoken replies on and treat this as the start of a speaking session. */
+  speaking?: boolean;
+}
+
+const LEARNER_ACTIONS: QuickAction[] = [
+  {
+    emoji: "🗣️",
+    label: "Practice Speaking",
+    prompt:
+      "I'd like to practise speaking English. Start an interesting conversation with me and ask me a question.",
+    speaking: true,
+  },
+  { emoji: "🧩", label: "Word Order Game", prompt: "Play Word Order Game" },
+  { emoji: "📝", label: "Quiz Me", prompt: "Quiz Me" },
+  { emoji: "📖", label: "Reading", prompt: "Give me reading comprehension practice" },
+  { emoji: "🔤", label: "Vocabulary", prompt: "Vocabulary practice" },
+];
+
+const TEACHER_ACTIONS: QuickAction[] = [
+  { emoji: "📋", label: "Lesson plan", prompt: "Draft a lesson plan for ", prefill: true },
+  { emoji: "🧪", label: "Make a quiz", prompt: "Create a class quiz on ", prefill: true },
+  {
+    emoji: "✍️",
+    label: "Student feedback",
+    prompt: "Help me write feedback on a student's writing:\n\n",
+    prefill: true,
+  },
+  { emoji: "📚", label: "Adapt a text", prompt: "Adapt this text for a lower level:\n\n", prefill: true },
+];
+
+/** A never-changing subscription, used only to detect the client snapshot. */
+const emptySubscribe = () => () => {};
 
 export default function CompanionTab({
   messages,
@@ -24,6 +78,7 @@ export default function CompanionTab({
   pastSessions,
   currentSessionId,
   historyOpen,
+  role,
   onInputChange,
   onSend,
   onNewSession,
@@ -41,6 +96,7 @@ export default function CompanionTab({
   pastSessions: SessionSummary[];
   currentSessionId: string;
   historyOpen: boolean;
+  role: string;
   onInputChange: (value: string) => void;
   onSend: (text?: string) => void;
   onNewSession: () => void;
@@ -49,18 +105,118 @@ export default function CompanionTab({
   onSwitchSession: (sessionId: string) => void;
   onAnswer: (qKey: string, option: string, question: PublicQuiz["questions"][number]) => void;
 }) {
+  const { locale } = useI18n();
+  const speechLang = speechLangFor(locale);
+  const isTeacher = role === "teacher" || role === "admin";
+  const actions = isTeacher ? TEACHER_ACTIONS : LEARNER_ACTIONS;
+
+  // Browser capabilities are only knowable on the client. `useSyncExternalStore`
+  // reports the client snapshot after hydration — no setState-in-effect, and no
+  // server/client markup mismatch.
+  const mounted = useSyncExternalStore(emptySubscribe, () => true, () => false);
+  const canRecognise = mounted && isSpeechRecognitionSupported();
+  const canSynthesise = mounted && isSpeechSynthesisSupported();
+
+  const [listening, setListening] = useState(false);
+  const [speakReplies, setSpeakReplies] = useState(false);
+  const [speechError, setSpeechError] = useState("");
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const wasTypingRef = useRef(false);
+
+  // Release the microphone and any in-flight speech when the tab unmounts.
+  useEffect(
+    () => () => {
+      recognitionRef.current?.abort();
+      stopSpeaking();
+    },
+    [],
+  );
+
+  // Read the finished reply aloud once the stream stops.
+  useEffect(() => {
+    if (wasTypingRef.current && !isTyping && speakReplies) {
+      const lastAgent = [...messages].reverse().find((message) => message.sender !== "user");
+      if (lastAgent?.text) speak(lastAgent.text, speechLang);
+    }
+    wasTypingRef.current = isTyping;
+  }, [isTyping, messages, speakReplies, speechLang]);
+
+  const stopListening = () => {
+    recognitionRef.current?.stop();
+    recognitionRef.current = null;
+    setListening(false);
+  };
+
+  const startListening = () => {
+    const recognition = createRecognition(speechLang);
+    if (!recognition) {
+      setSpeechError("Voice input isn't supported in this browser. Chrome or Edge works best.");
+      return;
+    }
+    setSpeechError("");
+    recognitionRef.current = recognition;
+    recognition.onresult = (event) => {
+      let interim = "";
+      let final = "";
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const result = event.results[i];
+        if (result.isFinal) final += result[0].transcript;
+        else interim += result[0].transcript;
+      }
+      if (final.trim()) {
+        onInputChange("");
+        onSend(final.trim());
+      } else {
+        onInputChange(interim);
+      }
+    };
+    recognition.onerror = (event) => {
+      setSpeechError(speechErrorMessage(event.error));
+      setListening(false);
+    };
+    recognition.onend = () => setListening(false);
+    setListening(true);
+    try {
+      recognition.start();
+    } catch {
+      setListening(false);
+      setSpeechError("Couldn't start the microphone — please try again.");
+    }
+  };
+
+  const toggleListening = () => (listening ? stopListening() : startListening());
+
+  const toggleSpeakReplies = () => {
+    setSpeakReplies((prev) => {
+      if (prev) stopSpeaking();
+      return !prev;
+    });
+  };
+
+  const runAction = (action: QuickAction) => {
+    setSpeechError("");
+    if (action.prefill) {
+      onInputChange(action.prompt);
+      return;
+    }
+    if (action.speaking) setSpeakReplies(true);
+    onSend(action.prompt);
+  };
+
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col">
       <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-2.5">
         <div className="flex items-center gap-3">
           <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-indigo-500/30 bg-indigo-500/20 font-bold text-indigo-600 dark:text-indigo-300">
-            🤖
+            {isTeacher ? "🧑‍🏫" : "🤖"}
           </div>
           <div>
-            <h3 className="text-xs font-bold text-foreground">Personalized Learning Guide</h3>
+            <h3 className="text-xs font-bold text-foreground">
+              {isTeacher ? "Teaching Assistant" : "Personalized Learning Guide"}
+            </h3>
             <p className="flex items-center gap-1 text-[10px] text-emerald-600 dark:text-emerald-400">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500 dark:bg-emerald-400" />
-              Active • Validated Pedagogical Engine
+              {isTeacher ? "Co-teacher mode • Planning & feedback" : "Active • Validated Pedagogical Engine"}
             </p>
           </div>
         </div>
@@ -161,16 +317,28 @@ export default function CompanionTab({
           </div>
 
           <div className="flex shrink-0 flex-wrap gap-2 pb-1 pt-2.5">
-            {QUICK_ACTIONS.map((pill) => (
+            {actions.map((action) => (
               <button
-                key={pill}
-                onClick={() => onSend(pill.replace(/^[^\w\s]+/, "").trim())}
+                key={action.label}
+                onClick={() => runAction(action)}
                 className="rounded-full border border-border bg-surface-2 px-3 py-1 text-[11px] font-semibold text-muted transition hover:border-indigo-500/40 hover:bg-indigo-500/10 hover:text-indigo-600 dark:hover:text-indigo-300"
               >
-                {pill}
+                {action.emoji} {action.label}
               </button>
             ))}
           </div>
+
+          {speechError && (
+            <p className="shrink-0 pb-1 text-[11px] text-rose-600 dark:text-rose-400" role="status">
+              {speechError}
+            </p>
+          )}
+
+          {mounted && !isTeacher && !canRecognise && (
+            <p className="shrink-0 pb-1 text-[10px] text-muted">
+              Voice input needs a browser with speech recognition (Chrome or Edge). You can always type.
+            </p>
+          )}
 
           <div className="flex shrink-0 gap-2 border-t border-border pt-2">
             <input
@@ -178,10 +346,49 @@ export default function CompanionTab({
               value={inputMessage}
               onChange={(e) => onInputChange(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && onSend()}
-              aria-label="Message the AI companion"
-              placeholder="Ask your guide anything (e.g. 'Play Word Game', 'Give me a quiz')..."
+              aria-label={isTeacher ? "Message the teaching assistant" : "Message the AI companion"}
+              placeholder={
+                isTeacher
+                  ? "Ask your assistant to draft a lesson, a quiz or feedback…"
+                  : "Ask anything — or tap the mic and speak (e.g. 'Play Word Order Game')…"
+              }
               className="flex-1 rounded-xl border border-border bg-background px-4 py-2.5 text-xs text-foreground outline-none placeholder:text-muted/70 focus:ring-1 focus:ring-indigo-500"
             />
+
+            {mounted && canSynthesise && (
+              <button
+                type="button"
+                onClick={toggleSpeakReplies}
+                aria-pressed={speakReplies}
+                aria-label={speakReplies ? "Turn spoken replies off" : "Turn spoken replies on"}
+                title={speakReplies ? "Spoken replies: on" : "Spoken replies: off"}
+                className={`rounded-xl border px-3 py-2.5 transition ${
+                  speakReplies
+                    ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                    : "border-border bg-surface-2 text-muted hover:text-foreground"
+                }`}
+              >
+                {speakReplies ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+              </button>
+            )}
+
+            {mounted && canRecognise && (
+              <button
+                type="button"
+                onClick={toggleListening}
+                aria-pressed={listening}
+                aria-label={listening ? "Stop voice input" : "Start voice input"}
+                title={listening ? "Listening… tap to stop" : "Speak your message"}
+                className={`rounded-xl border px-3 py-2.5 transition ${
+                  listening
+                    ? "animate-pulse border-rose-500/60 bg-rose-500/15 text-rose-600 dark:text-rose-300"
+                    : "border-border bg-surface-2 text-muted hover:text-foreground"
+                }`}
+              >
+                {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+              </button>
+            )}
+
             <button
               onClick={() => onSend()}
               aria-label="Send message"

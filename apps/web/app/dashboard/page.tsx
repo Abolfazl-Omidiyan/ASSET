@@ -189,11 +189,15 @@ export default function DashboardPage() {
     selectedOption: string,
     question: PublicQuiz['questions'][number],
   ) => {
-    // Optimistically lock the question, then let the server grade it.
+    // Lock the question while the server grades it. The verdict is genuinely
+    // unknown until the response arrives, so show a pending state instead of
+    // optimistically declaring the answer incorrect (which briefly rendered
+    // "❌ Incorrect. Correct answer:" with nothing after it).
     setQuizState((prev) => ({
       ...prev,
       [qKey]: {
         selected: selectedOption,
+        pending: true,
         evaluated: true,
         correct: false,
         resolvedAnswer: '',
@@ -206,9 +210,11 @@ export default function DashboardPage() {
         ...prev,
         [qKey]: {
           selected: selectedOption,
+          pending: false,
           evaluated: true,
           correct: result.is_correct,
           resolvedAnswer: result.correct_answer,
+          acceptedAlternative: Boolean(result.accepted_alternative),
           explanation: result.explanation,
         },
       }));
@@ -225,6 +231,7 @@ export default function DashboardPage() {
         ...prev,
         [qKey]: {
           selected: selectedOption,
+          pending: false,
           evaluated: true,
           correct: false,
           resolvedAnswer: '',
@@ -347,6 +354,7 @@ export default function DashboardPage() {
       ...prev,
       [questionId]: {
         selected: selectedOption,
+        pending: true,
         evaluated: true,
         correct: false,
         resolvedAnswer: '',
@@ -358,9 +366,11 @@ export default function DashboardPage() {
         ...prev,
         [questionId]: {
           selected: selectedOption,
+          pending: false,
           evaluated: true,
           correct: result.is_correct,
           resolvedAnswer: result.correct_answer,
+          acceptedAlternative: Boolean(result.accepted_alternative),
           explanation: result.explanation,
         },
       }));
@@ -491,6 +501,7 @@ export default function DashboardPage() {
               pastSessions={pastSessions}
               currentSessionId={currentSessionId}
               historyOpen={chatHistoryOpen}
+              role={user.role}
               onInputChange={setInputMessage}
               onSend={handleSendMessage}
               onNewSession={startNewSession}
