@@ -2,6 +2,7 @@
 
 from app.db.base import Base
 from app.models.chat import ChatHistory
+from app.models.classroom import Assignment, Classroom, Enrollment
 from app.models.content import ContentModule, ModuleQuestion
 from app.models.observability import AgentRun
 from app.models.practice import PracticeQuestion
@@ -19,4 +20,7 @@ __all__ = [
     "Attempt",
     "LearnerAgentMemory",
     "SkillMastery",
+    "Classroom",
+    "Enrollment",
+    "Assignment",
 ]

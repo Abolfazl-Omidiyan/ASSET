@@ -182,6 +182,100 @@ export interface AgentMemory {
   updated_at?: string | null;
 }
 
+export interface Classroom {
+  id: number;
+  name: string;
+  description?: string | null;
+  join_code: string;
+  teacher_id: number;
+  created_at?: string | null;
+  learner_count: number;
+  assignment_count: number;
+}
+
+export interface Assignment {
+  id: number;
+  class_id: number;
+  class_name: string;
+  module_id: number;
+  module_title: string;
+  module_type: string;
+  level: string;
+  due_at?: string | null;
+  status: string;
+  created_at?: string | null;
+  question_count: number;
+  learner_count: number;
+  completion_rate: number;
+}
+
+export interface StudentAssignment {
+  id: number;
+  class_id: number;
+  class_name: string;
+  module_id: number;
+  module_title: string;
+  module_type: string;
+  level: string;
+  due_at?: string | null;
+  status: string;
+  question_count: number;
+  attempts: number;
+  correct: number;
+  accuracy: number;
+  completed: boolean;
+}
+
+export interface RosterEntry {
+  learner_id: number;
+  name: string;
+  email: string;
+  level: string;
+  attempts: number;
+  correct: number;
+  accuracy: number;
+}
+
+export interface SkillStat {
+  skill: string;
+  learners: number;
+  avg_score: number;
+  attempts: number;
+}
+
+export interface ItemDifficulty {
+  question_id: number;
+  module_id: number;
+  module_title: string;
+  question: string;
+  skill?: string | null;
+  attempts: number;
+  correct: number;
+  accuracy: number;
+}
+
+export interface AtRiskStudent {
+  learner_id: number;
+  name: string;
+  attempts: number;
+  accuracy: number;
+  weakest_skill?: string | null;
+}
+
+export interface ClassAnalytics {
+  class_id: number;
+  name: string;
+  learner_count: number;
+  assignment_count: number;
+  total_attempts: number;
+  avg_accuracy: number;
+  completion_rate: number;
+  skills: SkillStat[];
+  hardest_items: ItemDifficulty[];
+  at_risk: AtRiskStudent[];
+  roster: RosterEntry[];
+}
+
 export interface StreamHandlers {
   onDelta?: (text: string) => void;
   onQuiz?: (quiz: PublicQuiz) => void;
@@ -336,6 +430,9 @@ export const api = {
       const qs = query.toString();
       return request<ContentModule[]>(`${API}/content${qs ? `?${qs}` : ""}`);
     },
+    get(moduleId: number): Promise<ContentModule> {
+      return request<ContentModule>(`${API}/content/${moduleId}`);
+    },
     setStatus(moduleId: number, status: string): Promise<ContentModule> {
       return request<ContentModule>(`${API}/content/${moduleId}/status`, {
         method: "POST",
@@ -361,6 +458,43 @@ export const api = {
       module_question_id?: number;
     }): Promise<unknown> {
       return request(`${API}/progress/attempts`, { method: "POST", body: input });
+    },
+  },
+
+  // --- classroom ---
+  classroom: {
+    create(input: { name: string; description?: string }): Promise<Classroom> {
+      return request<Classroom>(`${API}/classes`, { method: "POST", body: input });
+    },
+    list(): Promise<Classroom[]> {
+      return request<Classroom[]>(`${API}/classes`);
+    },
+    get(classId: number): Promise<Classroom> {
+      return request<Classroom>(`${API}/classes/${classId}`);
+    },
+    assignments(classId: number): Promise<Assignment[]> {
+      return request<Assignment[]>(`${API}/classes/${classId}/assignments`);
+    },
+    assign(classId: number, input: { module_id: number; due_at?: string | null }): Promise<Assignment> {
+      return request<Assignment>(`${API}/classes/${classId}/assignments`, {
+        method: "POST",
+        body: input,
+      });
+    },
+    analytics(classId: number): Promise<ClassAnalytics> {
+      return request<ClassAnalytics>(`${API}/classes/${classId}/analytics`);
+    },
+    mine(): Promise<Classroom[]> {
+      return request<Classroom[]>(`${API}/classes/mine`);
+    },
+    join(joinCode: string): Promise<Classroom> {
+      return request<Classroom>(`${API}/classes/join`, {
+        method: "POST",
+        body: { join_code: joinCode },
+      });
+    },
+    myAssignments(): Promise<StudentAssignment[]> {
+      return request<StudentAssignment[]>(`${API}/assignments/mine`);
     },
   },
 };

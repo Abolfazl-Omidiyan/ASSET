@@ -25,6 +25,8 @@ import {
   CheckCircle2,
   LogOut,
   Loader2,
+  Users,
+  ClipboardList,
 } from 'lucide-react';
 
 import {
@@ -33,6 +35,7 @@ import {
   type Progress,
   type PublicQuiz,
   type SessionSummary,
+  type StudentAssignment,
 } from '@/lib/api';
 import { clearSession, getUser, setUser, isAuthenticated, type AuthUser } from '@/lib/auth';
 
@@ -52,6 +55,14 @@ interface QuizState {
     resolvedAnswer: string;
     explanation?: string | null;
   };
+}
+
+interface PanelState {
+  selected: string;
+  evaluated: boolean;
+  correct: boolean;
+  resolvedAnswer: string;
+  explanation?: string | null;
 }
 
 export default function DashboardPage() {
@@ -78,6 +89,12 @@ export default function DashboardPage() {
 
   const [pipelineItems, setPipelineItems] = useState<ContentModule[]>([]);
   const [progress, setProgress] = useState<Progress | null>(null);
+  const [assignments, setAssignments] = useState<StudentAssignment[]>([]);
+  const [joinCode, setJoinCode] = useState('');
+  const [joinBusy, setJoinBusy] = useState(false);
+
+  const [practiceModule, setPracticeModule] = useState<ContentModule | null>(null);
+  const [panelState, setPanelState] = useState<Record<number, PanelState>>({});
 
   const [currentSessionId, setCurrentSessionId] = useState<string>('main_session');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -108,6 +125,14 @@ export default function DashboardPage() {
       setProgress(await api.progress.me());
     } catch {
       /* analytics is best-effort */
+    }
+  }, []);
+
+  const loadAssignments = useCallback(async () => {
+    try {
+      setAssignments(await api.classroom.myAssignments());
+    } catch {
+      /* assignments are best-effort (learners with no classes get []) */
     }
   }, []);
 
@@ -153,8 +178,8 @@ export default function DashboardPage() {
       setEditInterests(current.interests || '');
       /* eslint-enable react-hooks/set-state-in-effect */
     }
-    void Promise.allSettled([loadSessions(), loadContent(), loadProgress()]);
-  }, [router, loadSessions, loadContent, loadProgress]);
+    void Promise.allSettled([loadSessions(), loadContent(), loadProgress(), loadAssignments()]);
+  }, [router, loadSessions, loadContent, loadProgress, loadAssignments]);
 
   const startNewSession = () => {
     const newId = 'session_' + Math.floor(Math.random() * 10000000);
@@ -291,6 +316,67 @@ export default function DashboardPage() {
     }
   };
 
+  const handleJoinClass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!joinCode.trim()) return;
+    setJoinBusy(true);
+    try {
+      await api.classroom.join(joinCode.trim().toUpperCase());
+      setJoinCode('');
+      await loadAssignments();
+    } catch {
+      /* invalid code surfaced by empty list */
+    } finally {
+      setJoinBusy(false);
+    }
+  };
+
+  const openPractice = async (moduleId: number) => {
+    try {
+      const mod = await api.content.get(moduleId);
+      setPanelState({});
+      setPracticeModule(mod);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handlePanelOption = async (questionId: number, selectedOption: string) => {
+    setPanelState((prev) => ({
+      ...prev,
+      [questionId]: {
+        selected: selectedOption,
+        evaluated: true,
+        correct: false,
+        resolvedAnswer: '',
+      },
+    }));
+    try {
+      const result = await api.quiz.answerModule(questionId, selectedOption);
+      setPanelState((prev) => ({
+        ...prev,
+        [questionId]: {
+          selected: selectedOption,
+          evaluated: true,
+          correct: result.is_correct,
+          resolvedAnswer: result.correct_answer,
+          explanation: result.explanation,
+        },
+      }));
+      void loadProgress();
+      void loadAssignments();
+      if (result.level_changed) {
+        setUserState((prev) => {
+          const next = { ...prev, level: result.level };
+          setUser(next);
+          return next;
+        });
+      }
+    } catch {
+      /* leave the optimistic state */
+    }
+  };
+
   const handleLogout = () => {
     clearSession();
     router.replace('/login');
@@ -354,6 +440,16 @@ export default function DashboardPage() {
               );
             })}
           </nav>
+
+          {(user.role === 'teacher' || user.role === 'admin') && (
+            <button
+              onClick={() => router.push('/classroom')}
+              className="mt-4 w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-semibold text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 transition"
+            >
+              <Users className="w-4 h-4" />
+              <span>Classroom Control</span>
+            </button>
+          )}
         </div>
 
         <div className="p-4 m-4 bg-slate-900/60 border border-white/10 rounded-2xl">
@@ -480,6 +576,90 @@ export default function DashboardPage() {
                     <p className="text-[11px] uppercase tracking-wider text-slate-400 mt-1">{s.label}</p>
                   </div>
                 ))}
+              </div>
+
+              {/* Assignments from classes */}
+              <div className="bg-slate-900/60 border border-white/10 rounded-3xl p-6">
+                <div className="flex items-center gap-2 mb-4">
+                  <ClipboardList className="w-4 h-4 text-emerald-400" />
+                  <h3 className="text-sm font-bold text-white">Your assignments</h3>
+                  <span className="text-[11px] text-slate-400">
+                    {assignments.length > 0 ? `${assignments.length} from your classes` : ''}
+                  </span>
+                </div>
+
+                {assignments.length === 0 ? (
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
+                    <p className="text-xs text-slate-400 flex-1">
+                      No assignments yet. Join a class with the code from your teacher.
+                    </p>
+                    <form onSubmit={handleJoinClass} className="flex gap-2 w-full sm:w-auto">
+                      <input
+                        value={joinCode}
+                        onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                        placeholder="CLASS CODE"
+                        maxLength={12}
+                        className="w-36 bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-mono tracking-widest text-white placeholder-slate-600 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                      <button
+                        type="submit"
+                        disabled={joinBusy || !joinCode.trim()}
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition"
+                      >
+                        Join
+                      </button>
+                    </form>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {assignments.map((a) => (
+                      <div
+                        key={a.id}
+                        className="flex flex-col sm:flex-row justify-between sm:items-center gap-3 bg-slate-950/60 border border-white/5 rounded-2xl p-4"
+                      >
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[10px] font-mono text-indigo-300 bg-indigo-500/10 px-2 py-0.5 rounded ring-1 ring-indigo-500/20">
+                              {a.class_name}
+                            </span>
+                            {a.completed && (
+                              <span className="text-[10px] font-mono text-emerald-300 bg-emerald-500/10 px-2 py-0.5 rounded ring-1 ring-emerald-500/20 flex items-center gap-1">
+                                <CheckCircle2 className="w-3 h-3" /> Completed
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-sm font-bold text-white mt-1">{a.module_title}</p>
+                          <p className="text-[11px] text-slate-400">
+                            {a.module_type} · {a.level} · {a.question_count} questions ·{' '}
+                            {a.attempts > 0 ? `${a.accuracy}% accuracy` : 'not started'}
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => openPractice(a.module_id)}
+                          className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl transition shrink-0"
+                        >
+                          {a.attempts > 0 ? 'Continue practice' : 'Start practice'}
+                        </button>
+                      </div>
+                    ))}
+                    <form onSubmit={handleJoinClass} className="flex gap-2 pt-1">
+                      <input
+                        value={joinCode}
+                        onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                        placeholder="Join another class (code)"
+                        maxLength={12}
+                        className="flex-1 bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-mono tracking-widest text-white placeholder-slate-600 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                      <button
+                        type="submit"
+                        disabled={joinBusy || !joinCode.trim()}
+                        className="px-4 py-2 bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-200 text-xs font-bold rounded-xl transition"
+                      >
+                        Join
+                      </button>
+                    </form>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -906,6 +1086,89 @@ export default function DashboardPage() {
           )}
         </main>
       </div>
+
+      {/* Practice overlay for assigned modules (server-graded, no answer key) */}
+      <AnimatePresence>
+        {practiceModule && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[60] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setPracticeModule(null)}
+          >
+            <motion.div
+              initial={{ scale: 0.96, y: 10 }}
+              animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.96, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl max-h-[85vh] overflow-y-auto bg-slate-900 border border-white/10 rounded-3xl p-6 shadow-2xl"
+            >
+              <div className="flex justify-between items-start gap-4 mb-4">
+                <div>
+                  <h3 className="text-base font-bold text-white">{practiceModule.title}</h3>
+                  <p className="text-[11px] text-slate-400">
+                    {practiceModule.module_type} · {practiceModule.level} · {practiceModule.questions.length} questions
+                  </p>
+                </div>
+                <button
+                  onClick={() => setPracticeModule(null)}
+                  className="text-slate-400 hover:text-white shrink-0"
+                  aria-label="Close practice"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="space-y-4">
+                {practiceModule.questions.map((q, qIdx) => {
+                  const state = panelState[q.id];
+                  return (
+                    <div key={q.id} className="bg-slate-950/80 border border-indigo-500/20 rounded-2xl p-4 space-y-2.5">
+                      <p className="text-xs font-bold text-white">
+                        Q{qIdx + 1}. {q.question}
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {q.options.map((opt) => {
+                          let btn = 'bg-slate-900 hover:bg-indigo-600/30 border-white/10 text-slate-300';
+                          if (state?.evaluated) {
+                            if (opt === state.resolvedAnswer)
+                              btn = 'bg-emerald-600/30 border-emerald-500 text-emerald-300 font-bold';
+                            else if (opt === state.selected)
+                              btn = 'bg-rose-600/30 border-rose-500 text-rose-300';
+                          }
+                          return (
+                            <button
+                              key={opt}
+                              disabled={Boolean(state?.evaluated)}
+                              onClick={() => handlePanelOption(q.id, opt)}
+                              className={`border text-left py-2 px-3 rounded-lg text-[11px] transition ${btn}`}
+                            >
+                              {opt}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {state?.evaluated && (
+                        <div className="p-2.5 bg-slate-900 border border-white/10 rounded-lg text-[11px]">
+                          <p className={`font-bold ${state.correct ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            {state.correct ? '🎉 Correct!' : `❌ Incorrect. Correct answer: ${state.resolvedAnswer}`}
+                          </p>
+                          {state.explanation && (
+                            <p className="text-slate-400 mt-1">
+                              <strong className="text-slate-300">Explanation:</strong> {state.explanation}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

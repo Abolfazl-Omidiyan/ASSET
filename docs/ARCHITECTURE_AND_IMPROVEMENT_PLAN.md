@@ -4,7 +4,7 @@
 > Transform English education with autonomous AI agents: teachers generate customized
 > lessons, games and exams in seconds; students get a fully adaptive learning loop.
 >
-> Status: **v2 — audit + target architecture + phased delivery (Phases 0–4 implemented)**
+> Status: **v2 — audit + target architecture + phased delivery (Phases 0–5 implemented)**
 > Scope: `apps/web` (Next.js 16 / React 19) and `apps/api` (FastAPI / SQLAlchemy).
 
 ---
@@ -23,16 +23,18 @@ production (SQLite for dev) · drive the whole roadmap.
 | 2 — Backend restructure | ✅ Done | `app/` package: routers → services → models/schemas; typed settings; Alembic baseline; API versioned under `/api/v1`. |
 | 3 — Frontend integration | ✅ Done | Typed `lib/api.ts`, session helpers + auth cookie, `proxy.ts` route gating (Next 16 `middleware`→`proxy`), login/signup/teacher-studio/dashboard rewired, logout, real progress & library data, attempts recorded server-side. |
 | 4 — Agent platform | ✅ Done | Planner→Generator→Verifier pipeline (retries/timeouts, verifier repairs); **fully server-side grading** (answer keys never sent to learners); mastery + `LearnerAgentMemory` write/read; adaptive difficulty; SSE streaming tutor; moderation denylist; per-user daily LLM ceiling; agent-step observability (`agent_runs`). |
-| 5 — Classroom loop & analytics | ⏳ Next | Class/Enrollment/Assignment models + teacher/student UIs. |
-| 6 — DevOps, DB & performance | ⏳ Planned | Docker compose, CI, Postgres + Redis, observability. |
+| 5 — Classroom loop & analytics | ✅ Done | `classes`/`enrollments`/`assignments` models + join codes; teacher Classroom Control UI (create class, assign published modules); student assignments on the dashboard with inline server-graded practice; real class analytics (skill mastery, hardest items, at-risk learners, roster, completion). |
+| 6 — DevOps, DB & performance | ⏳ Next | Docker compose, CI, Postgres + Redis, observability. |
 | 7 — Scale & polish | ⏳ Planned | i18n, a11y audit, admin tooling, GDPR/data-export. |
 
-**Verification so far:** backend `pytest` → 24/24 green (auth + grading + Phase 4
-agent-platform suite); `next build` succeeds (Proxy registered); live smoke tests
-confirmed: real pipeline generation (`confidence 0.99`, `verified`), teacher sees
-answer key / learner gets `null`, server-side grading (correct + incorrect +
+**Verification so far:** backend `pytest` → 28/28 green (auth + grading + Phase 4
+agent-platform + Phase 5 classroom suites); `next build` succeeds (Proxy
+registered; 12 routes incl. `/classroom`); ESLint clean (0 errors). Live smoke
+tests confirmed: real pipeline generation (`confidence 0.99`, `verified`), teacher
+sees answer key / learner gets `null`, server-side grading (correct + incorrect +
 explanation), memory write, SSE streaming deltas, chat-quiz `quiz` event and
-practice-question grading. New backend entrypoint:
+practice-question grading, and the full teacher→class→assignment→learner→analytics
+loop (completion 100%, avg accuracy 100%). New backend entrypoint:
 `uvicorn app.main:app --reload --port 8000` (run from `apps/api`).
 
 **Phase 4 notes / conventions:**
@@ -45,6 +47,19 @@ practice-question grading. New backend entrypoint:
 - LLM access is centralized in `app/agents/llm.py` (structured JSON + streaming +
   bounded retries). Provider-agnostic (OpenAI-compatible): currently NVIDIA NIM
   via `AI_BASE_URL` + `AI_MODEL_NAME`.
+
+**Phase 5 notes / conventions:**
+- New tables: `classes` (join code is the student entry point), `enrollments`,
+  `assignments` (unique per class+module; only published modules can be assigned).
+- Endpoints: `POST/GET /api/v1/classes`, `POST /api/v1/classes/join`,
+  `GET /api/v1/classes/mine`, `GET /api/v1/classes/{id}`,
+  `GET/POST /api/v1/classes/{id}/assignments`,
+  `GET /api/v1/classes/{id}/analytics`, `GET /api/v1/assignments/mine`.
+- Analytics are computed from real `attempts` + `skill_mastery` joins (no mock
+  data): skill averages, hardest items, at-risk learners (accuracy < 50%, ≥3
+  attempts), completion rate and roster.
+- Teacher UI lives at `/classroom`; students get an assignments panel on the
+  dashboard hub with inline, server-graded practice.
 
 ### Deliberate follow-ups (tracked, not yet done)
 
