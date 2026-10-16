@@ -61,18 +61,18 @@ export default function WordOrderGame({ question, index, state, onSubmit }: Word
   const chipBase =
     'border px-2.5 py-1 rounded-lg text-[11px] font-medium transition select-none ' +
     'focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400';
-  const poolChip = `${chipBase} bg-slate-900 hover:bg-indigo-600/30 border-white/10 text-slate-200 cursor-grab active:cursor-grabbing`;
+  const poolChip = `${chipBase} bg-surface hover:bg-indigo-500/15 border-border text-foreground cursor-grab active:cursor-grabbing`;
   const placedChip = `${chipBase} ${
     evaluated
       ? state?.correct
-        ? 'bg-emerald-600/25 border-emerald-500/60 text-emerald-200'
-        : 'bg-rose-600/20 border-rose-500/50 text-rose-200'
-      : 'bg-indigo-600/25 border-indigo-500/40 text-indigo-100 cursor-grabbing'
+        ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-700 dark:text-emerald-200'
+        : 'bg-rose-500/20 border-rose-500/50 text-rose-700 dark:text-rose-200'
+      : 'bg-indigo-500/20 border-indigo-500/40 text-indigo-700 dark:text-indigo-100 cursor-grabbing'
   }`;
 
   return (
-    <div className="bg-slate-950/80 border border-indigo-500/30 p-3.5 rounded-xl space-y-2.5">
-      <p className="font-bold text-white text-xs">
+    <div className="space-y-2.5 rounded-xl border border-indigo-500/30 bg-background/80 p-3.5">
+      <p className="text-xs font-bold text-foreground">
         🧩 Q{index + 1}. {question.question || 'Arrange the words to make a sentence.'}
       </p>
 
@@ -83,12 +83,12 @@ export default function WordOrderGame({ question, index, state, onSubmit }: Word
         aria-label="Your sentence"
         className={`min-h-[44px] flex flex-wrap items-center gap-1.5 p-2 rounded-lg border border-dashed transition ${
           evaluated
-            ? 'border-transparent bg-slate-900/60'
-            : 'border-indigo-500/40 bg-slate-900/60 hover:border-indigo-400/70'
+            ? 'border-transparent bg-surface-2'
+            : 'border-indigo-500/40 bg-surface-2 hover:border-indigo-400/70'
         }`}
       >
         {placed.length === 0 && (
-          <span className="text-[11px] text-slate-500 px-1">
+          <span className="px-1 text-[11px] text-muted">
             Drag words here, or tap them below — in the right order.
           </span>
         )}
@@ -146,7 +146,7 @@ export default function WordOrderGame({ question, index, state, onSubmit }: Word
           <button
             type="button"
             onClick={() => setPlaced([])}
-            className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-300 transition"
+            className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-surface-2 hover:bg-surface-2/70 border border-border text-muted transition"
           >
             Clear
           </button>
@@ -156,16 +156,16 @@ export default function WordOrderGame({ question, index, state, onSubmit }: Word
       {state?.evaluated && (
         <div
           aria-live="polite"
-          className="mt-1 p-2.5 bg-slate-900 border border-white/10 rounded-lg text-[11px]"
+          className="mt-1 p-2.5 bg-surface-2 border border-border rounded-lg text-[11px]"
         >
-          <p className={`font-bold mb-0.5 ${state.correct ? 'text-emerald-400' : 'text-rose-400'}`}>
+          <p className={`font-bold mb-0.5 ${state.correct ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
             {state.correct
               ? '🎉 Perfect order!'
               : `❌ Not quite. Correct sentence: ${state.resolvedAnswer}`}
           </p>
           {state.explanation && (
-            <p className="text-slate-400 mt-1">
-              <strong className="text-slate-300">Why:</strong> {state.explanation}
+            <p className="mt-1 text-muted">
+              <strong className="text-foreground">Why:</strong> {state.explanation}
             </p>
           )}
         </div>
