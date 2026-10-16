@@ -28,7 +28,8 @@ production (SQLite for dev) · drive the whole roadmap.
 | 7 — Scale & polish | ✅ Complete | **7A** a11y + i18n (English + Persian/RTL). **7B** admin role, audit log, moderation + usage dashboards. **7C** data export, account erasure, retention purge. Plus a load-test script and caching/scaling strategy. Remaining ideas are tracked under "Deliberate follow-ups". |
 | 8A — Agent memory & skill substrate | ✅ Done | Append-only `agent_memories` store (episodic/semantic/preference/error) with recency × importance × relevance retrieval, plus SM-2-style spaced repetition on `skill_mastery` (`interval_days`/`ease`/`due_at`) — the agent can now ask "what is due today?". |
 | 8B — Skill registry | ✅ Done | Capabilities are declared data (`app/agents/skills.py`): `{name, subject, triggers, mode, kind, prompt, handler}`. The orchestrator routes through the registry instead of hardcoded regexes; adding a skill (even **outside English**) is a registry entry. Ships a deterministic non-English `math_drill` (`0.7s`, no model call). |
-| 9 — UI/UX system | 🚧 In progress | **9A ✅** design system (`components/ui/`) + light/dark theming (cookie-driven, no flash) + auth pages rebuilt; proficiency level is learner-only. **9B ✅** Teacher Studio rebuilt on the system. **9C ✅** dashboard decomposed into `components/dashboard/*` (controller page + pure tab views) and themed. **9D** migrate `classroom`, `admin` and the legal pages — they still paint their own dark surfaces, so nothing is broken, but they ignore the theme until migrated. |
+| 9 — UI/UX system | ✅ Complete | **9A ✅** design system (`components/ui/`) + light/dark theming (cookie-driven, no flash) + auth pages rebuilt; proficiency level is learner-only. **9B ✅** Teacher Studio rebuilt on the system. **9C ✅** dashboard decomposed into `components/dashboard/*` (controller page + pure tab views) and themed. **9D ✅** `classroom`, `admin` and the legal pages (`about`/`terms`/`privacy`) migrated onto tokens — every route except the deliberately dark landing page now follows the theme. **9E ✅** the learner owns their proficiency level, the agent speaks at it, and fill-in-the-blank becomes a real activity. |
+| 10 — Learner profile & level control | ✅ Done | `users.level_locked` (migration `e7b2c9d4f013`): a level the learner picks by hand is pinned so the adaptive engine cannot silently undo it, and the switch hands control back. `_LEVEL_VOICE` gives the tutor concrete per-level speaking rules (sentence length, vocabulary, idiom density) on top of the CEFR content guide, with an explicit i+1 instruction. `fill_blank` registered as a cloze MCQ skill. |
 
 **Verification so far:** backend `pytest` → 66/66 green (auth + grading + Phase 4
 agent-platform + Phase 5 classroom + Phase 6 infra + Phase 8 memory/skills suites);
@@ -198,10 +199,52 @@ loop (completion 100%, avg accuracy 100%). New backend entrypoint:
   multiple-choice renderer used by both the chat and the practice overlay, so
   grading UI can't drift between them.
 
-- Migrate `classroom`, `admin` and the legal pages onto the design system + tokens (they are dark-only today).
+- ~~Migrate `classroom`, `admin` and the legal pages onto the design system + tokens.~~ Done in 9D.
+- `users.level` is still `NOT NULL`; it is hidden for teaching accounts but the row
+  keeps a stale value. Making it nullable/role-aware is the remaining half of that job.
 - Move refresh token from localStorage to an httpOnly cookie.
 - `POST /progress/attempts` remains for backwards compatibility; the dashboard now
   grades through `/quiz/*` instead. Retire it once no client depends on it.
+
+### Phase 9E — the learner owns their level, and the agent speaks at it
+
+A profile page that *displayed* the level but never let anyone change it, plus a tutor
+that replied in one fixed register whatever the level said. Covered by
+`tests/test_phase9b_profile_level.py` and a live end-to-end check.
+
+- **The level is editable, and the choice sticks.** `PATCH /users/me` accepted
+  `level` all along, but the profile rendered it `disabled readOnly` and the save
+  handler only ever sent goals and interests — so the value was frozen at whatever
+  signup produced. The Profile tab is rebuilt around three level cards that state
+  what the tutor will actually do at each level (A1–A2 / B1–B2 / C1–C2), and the
+  choice is saved. `UserUpdate.level` is now a `Literal`, so `"Fluent-ish"` is a 422
+  instead of a silently stored string.
+- **A deliberate choice is not silently undone.** Adaptation judges all-time
+  accuracy, so a learner who picked a level below their history would have been
+  promoted on their very next answer. New column `users.level_locked`: sending
+  `level` alone pins it (the safe default for any API client), and the "Let ASSET
+  adjust my level automatically" switch sends `level_locked` explicitly to hand
+  control back. `_finalize` skips the adaptive policy while a level is pinned.
+- **The agent speaks *at* the level, not merely *about* it.** `_LEVEL_VOICE` adds
+  concrete register rules to the tutor prompt — Beginner: sentences of about a
+  dozen words, high-frequency words, present/simple past, new words glossed inline;
+  Intermediate: compound sentences, roughly one idiom per reply; Advanced: no
+  simplification, subordinate clauses, push back on vague claims — plus an explicit
+  "pitch one small step above (i+1), follow them up if they write above their level,
+  drop back down immediately if they struggle". Measured live with an identical
+  prompt: Beginner replied with a 16-word longest sentence, Advanced with 34 words
+  and "nuanced discussion / debate current events".
+- **Fill-in-the-blank exists again.** The previous batch removed
+  `fill in the blank` from the word-order triggers (it produced word games for a
+  cloze request) but left nothing in its place. `fill_blank` is now a registered
+  cloze skill (`kind="mcq"`, gap written as `____`), reachable by phrase or by the
+  new Companion pill, and verified to return three gapped items that grade
+  server-side with the key withheld from the learner.
+- **The last dark-only pages are gone.** `classroom` and `admin` are rebuilt on
+  `components/ui/*` and the design tokens, and `about`/`terms`/`privacy` share a new
+  `components/legal/LegalShell.tsx`. All five follow the theme, carry the theme
+  toggle, and were checked in both modes (light `#f5f6fb` / dark `#030712`). The
+  landing page stays dark on purpose.
 
 ### Phase 9 — agent quality & fairness (backend + companion)
 

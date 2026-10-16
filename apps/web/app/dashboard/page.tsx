@@ -60,6 +60,7 @@ export default function DashboardPage() {
     email: '',
     role: 'learner',
     level: 'Beginner',
+    level_locked: false,
     goals: '',
     interests: '',
   });
@@ -67,9 +68,13 @@ export default function DashboardPage() {
     ? user.name.split(' ').map((n) => n[0]).join('').toUpperCase().slice(0, 2)
     : 'LU';
 
+  const [editLevel, setEditLevel] = useState('Beginner');
+  const [autoLevel, setAutoLevel] = useState(true);
   const [editGoals, setEditGoals] = useState('');
   const [editInterests, setEditInterests] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
+  const [profileMsg, setProfileMsg] = useState('');
+  const [profileError, setProfileError] = useState('');
   const [dataBusy, setDataBusy] = useState(false);
   const [dataMsg, setDataMsg] = useState('');
   const [dataError, setDataError] = useState('');
@@ -163,10 +168,25 @@ export default function DashboardPage() {
       // effect by necessity (a lazy initializer would break SSR hydration).
       /* eslint-disable react-hooks/set-state-in-effect */
       setUserState(current);
+      setEditLevel(current.level || 'Beginner');
+      setAutoLevel(!current.level_locked);
       setEditGoals(current.goals || '');
       setEditInterests(current.interests || '');
       /* eslint-enable react-hooks/set-state-in-effect */
     }
+    // Re-read the profile from the server: the cached copy can predate a level
+    // change made in another tab, and it carries the authoritative level/level_locked.
+    void api
+      .me()
+      .then((fresh) => {
+        setUserState(fresh);
+        setUser(fresh);
+        setEditLevel(fresh.level || 'Beginner');
+        setAutoLevel(!fresh.level_locked);
+        setEditGoals(fresh.goals || '');
+        setEditInterests(fresh.interests || '');
+      })
+      .catch(() => {});
     void Promise.allSettled([loadSessions(), loadContent(), loadProgress(), loadAssignments()]);
   }, [router, loadSessions, loadContent, loadProgress, loadAssignments]);
 
@@ -303,12 +323,29 @@ export default function DashboardPage() {
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingProfile(true);
+    setProfileMsg('');
+    setProfileError('');
     try {
-      const updated = await api.updateMe({ goals: editGoals, interests: editInterests });
+      const isLearner = user.role === 'learner';
+      const updated = await api.updateMe({
+        goals: editGoals,
+        interests: editInterests,
+        // Only learners carry a proficiency level. `level_locked` is always sent
+        // explicitly so the switch — not the server default — decides whether
+        // performance may move the level later.
+        ...(isLearner ? { level: editLevel, level_locked: !autoLevel } : {}),
+      });
       setUserState(updated);
       setUser(updated);
+      setEditLevel(updated.level || 'Beginner');
+      setAutoLevel(!updated.level_locked);
+      setProfileMsg(
+        isLearner
+          ? 'Saved. Your next reply from the Companion uses this level.'
+          : 'Saved.',
+      );
     } catch {
-      /* surface silently for now */
+      setProfileError('Could not save your profile. Please try again.');
     } finally {
       setSavingProfile(false);
     }
@@ -520,9 +557,23 @@ export default function DashboardPage() {
             <ProfileTab
               user={user}
               avatar={avatar}
+              editLevel={editLevel}
+              autoLevel={autoLevel}
               editGoals={editGoals}
               editInterests={editInterests}
               savingProfile={savingProfile}
+              profileMsg={profileMsg}
+              profileError={profileError}
+              onLevelChange={(value) => {
+                setEditLevel(value);
+                setProfileMsg('');
+                setProfileError('');
+              }}
+              onAutoLevelChange={(value) => {
+                setAutoLevel(value);
+                setProfileMsg('');
+                setProfileError('');
+              }}
               onGoalsChange={setEditGoals}
               onInterestsChange={setEditInterests}
               onSave={handleSaveProfile}

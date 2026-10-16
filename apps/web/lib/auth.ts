@@ -13,6 +13,8 @@ export interface AuthUser {
   email: string;
   role: Role | string;
   level: string;
+  /** True when the learner pinned their own level; the adaptive engine leaves it alone. */
+  level_locked?: boolean;
   goals?: string | null;
   interests?: string | null;
 }

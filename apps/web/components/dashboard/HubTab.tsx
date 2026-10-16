@@ -33,6 +33,7 @@ export default function HubTab({
   onEditProfile: () => void;
   onOpenCompanion: () => void;
 }) {
+  const isLearner = user.role === "learner";
   const stats = [
     { label: "Attempts", value: progress?.total_attempts ?? 0 },
     { label: "Correct", value: progress?.correct_attempts ?? 0 },
@@ -45,17 +46,19 @@ export default function HubTab({
       <Card className="flex flex-col items-start justify-between gap-6 p-6 md:flex-row md:items-center">
         <div className="space-y-2">
           <Badge tone="brand">
-            Active Profile: {user.level} ({user.role})
+            {isLearner ? `Learner · ${user.level}` : "Teaching account"}
           </Badge>
           <h3 className="text-base font-bold text-foreground">
-            Learning Goal: <span className="font-normal text-muted">{user.goals || "—"}</span>
+            {isLearner ? "Learning goal" : "Working goal"}:{" "}
+            <span className="font-normal text-muted">{user.goals || "—"}</span>
           </h3>
           <p className="text-xs text-muted">
-            Focus Interests: <span className="text-indigo-600 dark:text-indigo-300">{user.interests || "—"}</span>
+            Focus interests:{" "}
+            <span className="text-indigo-600 dark:text-indigo-300">{user.interests || "—"}</span>
           </p>
         </div>
         <Button variant="secondary" size="sm" onClick={onEditProfile} className="shrink-0">
-          Edit Profile &amp; Goals
+          Edit profile
         </Button>
       </Card>
 

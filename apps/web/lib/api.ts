@@ -420,7 +420,9 @@ export const api = {
     return request<AuthUser>(`${API}/auth/me`);
   },
 
-  updateMe(input: Partial<Pick<AuthUser, "name" | "level" | "goals" | "interests">>): Promise<AuthUser> {
+  updateMe(
+    input: Partial<Pick<AuthUser, "name" | "level" | "level_locked" | "goals" | "interests">>,
+  ): Promise<AuthUser> {
     return request<AuthUser>(`${API}/users/me`, { method: "PATCH", body: input });
   },
 

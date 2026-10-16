@@ -20,12 +20,25 @@ import {
   type UsageRow,
 } from '@/lib/api';
 import { getUser, isAuthenticated, type AuthUser } from '@/lib/auth';
+import Brand from '@/components/Brand';
 import LocaleSwitcher from '@/components/LocaleSwitcher';
+import ThemeToggle from '@/components/ThemeToggle';
+import { Card, CardHeader, StatCard } from '@/components/ui/Card';
+import Button from '@/components/ui/Button';
+import Badge from '@/components/ui/Badge';
+import Alert from '@/components/ui/Alert';
+import PageHeader from '@/components/ui/PageHeader';
 
 type Tab = 'overview' | 'users' | 'content' | 'audit';
 
 const ROLE_OPTIONS = ['learner', 'teacher', 'admin'];
 const STATUS_OPTIONS = ['draft', 'pending', 'published'];
+
+const SELECT_CLASS =
+  'rounded-lg border border-border bg-background px-2 py-1 font-mono text-[11px] text-foreground outline-none transition focus:border-indigo-500 disabled:opacity-50';
+
+const TH_CLASS = 'py-2 text-start text-[10px] font-semibold uppercase tracking-wider text-muted';
+const TD_CLASS = 'py-2 align-middle';
 
 export default function AdminPage() {
   const router = useRouter();
@@ -62,16 +75,13 @@ export default function AdminPage() {
     return { stats: s, users: u.items, modules: m, logs: lg, usage: us };
   }, []);
 
-  const applyData = useCallback(
-    (data: Awaited<ReturnType<typeof fetchData>>) => {
-      setStats(data.stats);
-      setUsers(data.users);
-      setModules(data.modules);
-      setLogs(data.logs);
-      setUsage(data.usage);
-    },
-    [],
-  );
+  const applyData = useCallback((data: Awaited<ReturnType<typeof fetchData>>) => {
+    setStats(data.stats);
+    setUsers(data.users);
+    setModules(data.modules);
+    setLogs(data.logs);
+    setUsage(data.usage);
+  }, []);
 
   const refresh = useCallback(async () => {
     setError('');
@@ -119,7 +129,9 @@ export default function AdminPage() {
     setError('');
     try {
       const updated = await api.admin.setModuleStatus(moduleId, status);
-      setModules((prev) => prev.map((m) => (m.id === moduleId ? { ...m, status: updated.status } : m)));
+      setModules((prev) =>
+        prev.map((m) => (m.id === moduleId ? { ...m, status: updated.status } : m)),
+      );
       void refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not update the module.');
@@ -136,241 +148,253 @@ export default function AdminPage() {
   ];
 
   return (
-    <div className="min-h-screen bg-slate-950 text-white p-6 lg:p-10">
-      <nav className="max-w-6xl mx-auto w-full flex flex-wrap justify-between items-center gap-3 mb-8 border-b border-slate-800 pb-4">
-        <div>
-          <h1 className="text-xl font-bold text-indigo-400 flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5" aria-hidden="true" />
-            ASSET | Admin Console
-          </h1>
-          <p className="text-xs text-slate-400">
-            Platform stats, user administration, content moderation and the audit trail
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          <LocaleSwitcher />
-          <button
-            onClick={() => router.push('/dashboard')}
-            className="text-sm bg-slate-900 border border-slate-800 px-4 py-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 transition"
-          >
-            Dashboard
-          </button>
-        </div>
-      </nav>
+    <div className="min-h-screen bg-background text-foreground">
+      <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col px-5 py-8 sm:px-8">
+        <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
+          <Brand />
+          <div className="flex flex-wrap items-center gap-2">
+            <LocaleSwitcher />
+            <ThemeToggle />
+            <Button variant="secondary" size="sm" onClick={() => router.push('/dashboard')}>
+              Dashboard
+            </Button>
+          </div>
+        </header>
 
-      {error && (
+        <PageHeader
+          className="mb-6"
+          title={
+            <span className="flex items-center gap-2">
+              <ShieldCheck className="h-5 w-5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+              Admin Console
+            </span>
+          }
+          subtitle="Platform stats, user administration, content moderation and the audit trail"
+          actions={<Badge tone="warning">Restricted</Badge>}
+        />
+
+        {error && (
+          <Alert tone="error" className="mb-6">
+            {error}
+          </Alert>
+        )}
+
         <div
-          role="alert"
-          className="max-w-6xl mx-auto mb-6 bg-red-500/10 border border-red-500/30 text-red-400 p-3 rounded-xl text-xs"
+          role="tablist"
+          aria-label="Admin sections"
+          className="mb-6 flex flex-wrap gap-2"
         >
-          {error}
+          {tabs.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                role="tab"
+                aria-selected={active}
+                onClick={() => setTab(item.id)}
+                className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+                  active
+                    ? 'bg-gradient-to-r from-indigo-600 to-rose-600 text-white shadow-lg shadow-indigo-600/25'
+                    : 'border border-border bg-surface text-muted hover:bg-surface-2 hover:text-foreground'
+                }`}
+              >
+                <Icon className="h-4 w-4" aria-hidden="true" />
+                {item.label}
+              </button>
+            );
+          })}
         </div>
-      )}
 
-      <div className="max-w-6xl mx-auto flex flex-wrap gap-2 mb-6">
-        {tabs.map((item) => {
-          const Icon = item.icon;
-          const active = tab === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() => setTab(item.id)}
-              aria-current={active ? 'page' : undefined}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition ${
-                active
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-slate-900 border border-slate-800 text-slate-300 hover:text-white hover:bg-slate-800'
-              }`}
-            >
-              <Icon className="w-4 h-4" aria-hidden="true" />
-              {item.label}
-            </button>
-          );
-        })}
-      </div>
+        <main id="main-content" className="flex-1 space-y-6">
+          {tab === 'overview' && (
+            <>
+              <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+                <StatCard label="Users" value={stats?.total_users ?? 0} />
+                <StatCard label="Modules" value={stats?.total_modules ?? 0} />
+                <StatCard label="Published" value={stats?.published_modules ?? 0} />
+                <StatCard label="Classes" value={stats?.total_classes ?? 0} />
+                <StatCard label="Attempts" value={stats?.total_attempts ?? 0} />
+                <StatCard label="Agent runs today" value={stats?.agent_runs_today ?? 0} />
+                <StatCard label="Tokens today" value={stats?.tokens_today ?? 0} />
+                <StatCard label="Admins" value={stats?.users_by_role?.admin ?? 0} />
+              </div>
 
-      <main id="main-content" className="max-w-6xl mx-auto space-y-6">
-        {tab === 'overview' && (
-          <>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <StatCard label="Users" value={stats?.total_users ?? 0} />
-              <StatCard label="Modules" value={stats?.total_modules ?? 0} />
-              <StatCard label="Published" value={stats?.published_modules ?? 0} />
-              <StatCard label="Classes" value={stats?.total_classes ?? 0} />
-              <StatCard label="Attempts" value={stats?.total_attempts ?? 0} />
-              <StatCard label="Agent runs today" value={stats?.agent_runs_today ?? 0} />
-              <StatCard label="Tokens today" value={stats?.tokens_today ?? 0} />
-              <StatCard
-                label="Admins"
-                value={stats?.users_by_role?.admin ?? 0}
+              <Card className="overflow-x-auto p-5">
+                <CardHeader
+                  icon={<Activity className="h-4 w-4" />}
+                  title={<span className="text-sm">LLM usage (last 14 days)</span>}
+                />
+                {usage.length === 0 ? (
+                  <p className="mt-4 text-xs text-muted">No agent activity recorded yet.</p>
+                ) : (
+                  <table className="mt-4 w-full text-xs">
+                    <thead>
+                      <tr>
+                        <th className={TH_CLASS}>Day (UTC)</th>
+                        <th className={TH_CLASS}>Runs</th>
+                        <th className={TH_CLASS}>Prompt tokens</th>
+                        <th className={TH_CLASS}>Completion tokens</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {usage.map((row) => (
+                        <tr key={row.day} className="border-t border-border">
+                          <td className={`${TD_CLASS} font-mono`}>{row.day}</td>
+                          <td className={TD_CLASS}>{row.runs}</td>
+                          <td className={TD_CLASS}>{row.prompt_tokens}</td>
+                          <td className={TD_CLASS}>{row.completion_tokens}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </Card>
+            </>
+          )}
+
+          {tab === 'users' && (
+            <Card className="overflow-x-auto p-5">
+              <CardHeader
+                icon={<Users className="h-4 w-4" />}
+                title={<span className="text-sm">Users</span>}
+                actions={<Badge tone="neutral">{users.length}</Badge>}
               />
-            </div>
+              <table className="mt-4 w-full text-xs">
+                <thead>
+                  <tr>
+                    <th className={TH_CLASS}>Name</th>
+                    <th className={TH_CLASS}>Email</th>
+                    <th className={TH_CLASS}>Level</th>
+                    <th className={TH_CLASS}>Role</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {users.map((u) => (
+                    <tr key={u.id} className="border-t border-border">
+                      <td className={`${TD_CLASS} text-foreground`}>{u.name}</td>
+                      <td className={`${TD_CLASS} font-mono text-muted`}>{u.email}</td>
+                      <td className={`${TD_CLASS} text-muted`}>
+                        {u.role === 'learner' ? u.level : '—'}
+                      </td>
+                      <td className={TD_CLASS}>
+                        <label className="sr-only" htmlFor={`role-${u.id}`}>
+                          Role for {u.name}
+                        </label>
+                        <select
+                          id={`role-${u.id}`}
+                          value={u.role}
+                          disabled={busyId === u.id}
+                          onChange={(e) => changeRole(u.id, e.target.value)}
+                          className={SELECT_CLASS}
+                        >
+                          {ROLE_OPTIONS.map((role) => (
+                            <option key={role} value={role}>
+                              {role}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Card>
+          )}
 
-            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-              <h2 className="text-sm font-bold text-indigo-300 mb-3 flex items-center gap-2">
-                <Activity className="w-4 h-4" aria-hidden="true" /> LLM usage (last 14 days)
-              </h2>
-              {usage.length === 0 ? (
-                <p className="text-xs text-slate-400">No agent activity recorded yet.</p>
+          {tab === 'content' && (
+            <Card className="overflow-x-auto p-5">
+              <CardHeader
+                icon={<BookOpen className="h-4 w-4" />}
+                title={<span className="text-sm">Modules</span>}
+                actions={<Badge tone="neutral">{modules.length}</Badge>}
+              />
+              <table className="mt-4 w-full text-xs">
+                <thead>
+                  <tr>
+                    <th className={TH_CLASS}>Title</th>
+                    <th className={TH_CLASS}>Type</th>
+                    <th className={TH_CLASS}>Level</th>
+                    <th className={TH_CLASS}>Confidence</th>
+                    <th className={TH_CLASS}>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {modules.map((m) => (
+                    <tr key={m.id} className="border-t border-border">
+                      <td className={`${TD_CLASS} text-foreground`}>{m.title}</td>
+                      <td className={`${TD_CLASS} text-muted`}>{m.module_type}</td>
+                      <td className={`${TD_CLASS} text-muted`}>{m.level}</td>
+                      <td className={`${TD_CLASS} font-mono text-muted`}>
+                        {Math.round(m.confidence * 100)}%
+                      </td>
+                      <td className={TD_CLASS}>
+                        <label className="sr-only" htmlFor={`status-${m.id}`}>
+                          Status for {m.title}
+                        </label>
+                        <select
+                          id={`status-${m.id}`}
+                          value={m.status}
+                          disabled={busyId === m.id}
+                          onChange={(e) => changeStatus(m.id, e.target.value)}
+                          className={SELECT_CLASS}
+                        >
+                          {STATUS_OPTIONS.map((status) => (
+                            <option key={status} value={status}>
+                              {status}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Card>
+          )}
+
+          {tab === 'audit' && (
+            <Card className="overflow-x-auto p-5">
+              <CardHeader
+                icon={<ScrollText className="h-4 w-4" />}
+                title={<span className="text-sm">Audit log (latest {logs.length})</span>}
+              />
+              {logs.length === 0 ? (
+                <p className="mt-4 text-xs text-muted">No audit entries yet.</p>
               ) : (
-                <table className="w-full text-xs">
+                <table className="mt-4 w-full text-xs">
                   <thead>
-                    <tr className="text-left text-slate-400 uppercase tracking-wider">
-                      <th className="py-2">Day (UTC)</th>
-                      <th className="py-2">Runs</th>
-                      <th className="py-2">Prompt tokens</th>
-                      <th className="py-2">Completion tokens</th>
+                    <tr>
+                      <th className={TH_CLASS}>When (UTC)</th>
+                      <th className={TH_CLASS}>Actor</th>
+                      <th className={TH_CLASS}>Action</th>
+                      <th className={TH_CLASS}>Target</th>
+                      <th className={TH_CLASS}>Detail</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {usage.map((row) => (
-                      <tr key={row.day} className="border-t border-white/5">
-                        <td className="py-2 font-mono">{row.day}</td>
-                        <td className="py-2">{row.runs}</td>
-                        <td className="py-2">{row.prompt_tokens}</td>
-                        <td className="py-2">{row.completion_tokens}</td>
+                    {logs.map((log) => (
+                      <tr key={log.id} className="border-t border-border">
+                        <td className={`${TD_CLASS} whitespace-nowrap font-mono text-muted`}>
+                          {log.created_at
+                            ? new Date(log.created_at).toISOString().replace('T', ' ').slice(0, 19)
+                            : '—'}
+                        </td>
+                        <td className={TD_CLASS}>{log.actor_id ?? 'system'}</td>
+                        <td className={`${TD_CLASS} text-foreground`}>{log.action}</td>
+                        <td className={`${TD_CLASS} font-mono text-muted`}>
+                          {log.target_type ? `${log.target_type}#${log.target_id}` : '—'}
+                        </td>
+                        <td className={`${TD_CLASS} text-muted`}>{log.detail ?? '—'}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               )}
-            </section>
-          </>
-        )}
-
-        {tab === 'users' && (
-          <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 overflow-x-auto">
-            <h2 className="text-sm font-bold text-indigo-300 mb-3">Users ({users.length})</h2>
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="text-left text-slate-400 uppercase tracking-wider">
-                  <th className="py-2">Name</th>
-                  <th className="py-2">Email</th>
-                  <th className="py-2">Level</th>
-                  <th className="py-2">Role</th>
-                </tr>
-              </thead>
-              <tbody>
-                {users.map((u) => (
-                  <tr key={u.id} className="border-t border-white/5">
-                    <td className="py-2">{u.name}</td>
-                    <td className="py-2 font-mono text-slate-400">{u.email}</td>
-                    <td className="py-2">{u.level}</td>
-                    <td className="py-2">
-                      <label className="sr-only" htmlFor={`role-${u.id}`}>
-                        Role for {u.name}
-                      </label>
-                      <select
-                        id={`role-${u.id}`}
-                        value={u.role}
-                        disabled={busyId === u.id}
-                        onChange={(e) => changeRole(u.id, e.target.value)}
-                        className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs text-white focus:outline-none focus:border-indigo-500"
-                      >
-                        {ROLE_OPTIONS.map((role) => (
-                          <option key={role} value={role}>
-                            {role}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </section>
-        )}
-
-        {tab === 'content' && (
-          <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 overflow-x-auto">
-            <h2 className="text-sm font-bold text-indigo-300 mb-3">Modules ({modules.length})</h2>
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="text-left text-slate-400 uppercase tracking-wider">
-                  <th className="py-2">Title</th>
-                  <th className="py-2">Type</th>
-                  <th className="py-2">Level</th>
-                  <th className="py-2">Confidence</th>
-                  <th className="py-2">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {modules.map((m) => (
-                  <tr key={m.id} className="border-t border-white/5">
-                    <td className="py-2">{m.title}</td>
-                    <td className="py-2">{m.module_type}</td>
-                    <td className="py-2">{m.level}</td>
-                    <td className="py-2 font-mono">{Math.round(m.confidence * 100)}%</td>
-                    <td className="py-2">
-                      <label className="sr-only" htmlFor={`status-${m.id}`}>
-                        Status for {m.title}
-                      </label>
-                      <select
-                        id={`status-${m.id}`}
-                        value={m.status}
-                        disabled={busyId === m.id}
-                        onChange={(e) => changeStatus(m.id, e.target.value)}
-                        className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs text-white focus:outline-none focus:border-indigo-500"
-                      >
-                        {STATUS_OPTIONS.map((status) => (
-                          <option key={status} value={status}>
-                            {status}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </section>
-        )}
-
-        {tab === 'audit' && (
-          <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 overflow-x-auto">
-            <h2 className="text-sm font-bold text-indigo-300 mb-3">Audit log (latest {logs.length})</h2>
-            {logs.length === 0 ? (
-              <p className="text-xs text-slate-400">No audit entries yet.</p>
-            ) : (
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="text-left text-slate-400 uppercase tracking-wider">
-                    <th className="py-2">When (UTC)</th>
-                    <th className="py-2">Actor</th>
-                    <th className="py-2">Action</th>
-                    <th className="py-2">Target</th>
-                    <th className="py-2">Detail</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {logs.map((log) => (
-                    <tr key={log.id} className="border-t border-white/5">
-                      <td className="py-2 font-mono whitespace-nowrap">
-                        {log.created_at ? new Date(log.created_at).toISOString().replace('T', ' ').slice(0, 19) : '—'}
-                      </td>
-                      <td className="py-2">{log.actor_id ?? 'system'}</td>
-                      <td className="py-2">{log.action}</td>
-                      <td className="py-2 font-mono">
-                        {log.target_type ? `${log.target_type}#${log.target_id}` : '—'}
-                      </td>
-                      <td className="py-2 text-slate-400">{log.detail ?? '—'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </section>
-        )}
-      </main>
-    </div>
-  );
-}
-
-function StatCard({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 text-center">
-      <p className="text-2xl font-black text-white">{value}</p>
-      <p className="text-[11px] uppercase tracking-wider text-slate-400 mt-1">{label}</p>
+            </Card>
+          )}
+        </main>
+      </div>
     </div>
   );
 }

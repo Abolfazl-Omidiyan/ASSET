@@ -14,7 +14,16 @@ import {
 } from '@/lib/api';
 import { getUser, isAuthenticated } from '@/lib/auth';
 import { useI18n } from '@/lib/i18n/provider';
+import Brand from '@/components/Brand';
 import LocaleSwitcher from '@/components/LocaleSwitcher';
+import ThemeToggle from '@/components/ThemeToggle';
+import { Card, CardHeader, StatCard } from '@/components/ui/Card';
+import Button from '@/components/ui/Button';
+import Badge from '@/components/ui/Badge';
+import Alert from '@/components/ui/Alert';
+import EmptyState from '@/components/ui/EmptyState';
+import PageHeader from '@/components/ui/PageHeader';
+import { SelectField, TextField } from '@/components/ui/Field';
 
 export default function ClassroomPage() {
   const router = useRouter();
@@ -119,290 +128,333 @@ export default function ClassroomPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-white p-6 lg:p-10">
-      <nav className="max-w-6xl mx-auto w-full flex flex-wrap justify-between items-center gap-3 mb-8 border-b border-slate-800 pb-4">
-        <div>
-          <h1 className="text-xl font-bold text-indigo-400">
-            ASSET | {t('classroom.title', 'Classroom Control')}
-          </h1>
-          <p className="text-xs text-slate-400">
-            Create classes, assign published modules and monitor real analytics
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <LocaleSwitcher />
-          <button
-            onClick={() => router.push('/teacher-studio')}
-            className="text-sm bg-slate-900 border border-slate-800 px-4 py-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 transition"
-          >
-            Teacher Studio
-          </button>
-          <button
-            onClick={() => router.push('/dashboard')}
-            className="text-sm bg-slate-900 border border-slate-800 px-4 py-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 transition"
-          >
-            {t('classroom.backToDashboard', 'Dashboard')}
-          </button>
-        </div>
-      </nav>
-
-      {error && (
-        <div
-          role="alert"
-          className="max-w-6xl mx-auto mb-6 bg-red-500/10 border border-red-500/30 text-red-400 p-3 rounded-xl text-xs"
-        >
-          {error}
-        </div>
-      )}
-
-      <main id="main-content" className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left: classes + create */}
-        <section className="space-y-6">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-            <h2 className="text-sm font-bold text-indigo-300 mb-3 flex items-center gap-2">
-              <Plus className="w-4 h-4" /> New class
-            </h2>
-            <form onSubmit={handleCreate} className="space-y-3">
-              <input
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                aria-label="Class name"
-                placeholder="Class name (e.g. Business English A2)"
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm focus:outline-none focus:border-indigo-500"
-              />
-              <input
-                value={newDesc}
-                onChange={(e) => setNewDesc(e.target.value)}
-                aria-label="Short description (optional)"
-                placeholder="Short description (optional)"
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm focus:outline-none focus:border-indigo-500"
-              />
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 py-3 rounded-xl text-sm font-semibold transition"
-              >
-                Create class
-              </button>
-            </form>
+    <div className="min-h-screen bg-background text-foreground">
+      <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col px-5 py-8 sm:px-8">
+        <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
+          <Brand />
+          <div className="flex flex-wrap items-center gap-2">
+            <LocaleSwitcher />
+            <ThemeToggle />
+            <Button variant="secondary" size="sm" onClick={() => router.push('/teacher-studio')}>
+              Teacher Studio
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => router.push('/dashboard')}>
+              {t('classroom.backToDashboard', 'Dashboard')}
+            </Button>
           </div>
+        </header>
 
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-            <h2 className="text-sm font-bold text-indigo-300 mb-3 flex items-center gap-2">
-              <Users className="w-4 h-4" /> Your classes ({classes.length})
-            </h2>
-            <div className="space-y-2">
-              {classes.length === 0 && (
-                <p className="text-xs text-slate-500">No classes yet — create one to get a join code.</p>
-              )}
-              {classes.map((c) => (
-                <button
-                  key={c.id}
-                  onClick={() => loadClassDetail(c)}
-                  className={`w-full text-left p-3 rounded-xl border transition ${
-                    selected?.id === c.id
-                      ? 'bg-indigo-600/20 border-indigo-500/40'
-                      : 'bg-white/[0.03] border-white/5 hover:bg-white/[0.07]'
-                  }`}
-                >
-                  <p className="text-sm font-semibold text-white truncate">{c.name}</p>
-                  <p className="text-[11px] text-slate-400 font-mono">
-                    code <span className="text-emerald-300">{c.join_code}</span> · {c.learner_count} learners ·{' '}
-                    {c.assignment_count} assignments
-                  </p>
-                </button>
-              ))}
-            </div>
-          </div>
-        </section>
+        <PageHeader
+          className="mb-6"
+          title={t('classroom.title', 'Classroom Control')}
+          subtitle="Create classes, assign published modules and monitor real analytics"
+          actions={
+            <Badge tone="brand">
+              <Users className="h-3 w-3" />
+              {classes.length} {classes.length === 1 ? 'class' : 'classes'}
+            </Badge>
+          }
+        />
 
-        {/* Right: detail + analytics */}
-        <section className="lg:col-span-2 space-y-6">
-          {!selected ? (
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-slate-400 text-sm">
-              Select a class to manage assignments and view analytics.
-            </div>
-          ) : (
-            <>
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-                <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
-                  <div>
-                    <h2 className="text-lg font-bold text-white">{selected.name}</h2>
-                    <p className="text-xs text-slate-400">{selected.description || 'No description'}</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-[10px] uppercase text-slate-500 font-mono">Join code</p>
-                    <p className="text-xl font-black text-emerald-300 tracking-widest">{selected.join_code}</p>
-                  </div>
-                </div>
+        {error && (
+          <Alert tone="error" className="mb-6">
+            {error}
+          </Alert>
+        )}
 
-                <div className="flex flex-wrap gap-2 items-center">
-                  <select
-                    value={moduleToAssign}
-                    onChange={(e) => setModuleToAssign(e.target.value)}
-                    className="flex-1 min-w-[220px] bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm focus:outline-none focus:border-indigo-500"
-                  >
-                    <option value="">Select a published module…</option>
-                    {modules.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.title} ({m.module_type}, {m.level})
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    onClick={handleAssign}
-                    disabled={busy || !moduleToAssign}
-                    className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-4 py-3 rounded-xl text-sm font-semibold transition flex items-center gap-2"
-                  >
-                    <ClipboardList className="w-4 h-4" /> Assign
-                  </button>
-                </div>
-                {modules.length === 0 && (
-                  <p className="text-[11px] text-amber-400 mt-2">
-                    No published modules yet — generate and publish one in the Teacher Studio first.
+        <main id="main-content" className="grid flex-1 grid-cols-1 gap-6 lg:grid-cols-3">
+          {/* Left: classes + create */}
+          <section className="space-y-6">
+            <Card className="p-5">
+              <CardHeader
+                icon={<Plus className="h-4 w-4" />}
+                title={<span className="text-sm">New class</span>}
+              />
+              <form onSubmit={handleCreate} className="mt-4 space-y-3">
+                <TextField
+                  id="class-name"
+                  label="Class name"
+                  placeholder="e.g. Business English A2"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                />
+                <TextField
+                  id="class-desc"
+                  label="Short description"
+                  placeholder="Optional"
+                  value={newDesc}
+                  onChange={(e) => setNewDesc(e.target.value)}
+                />
+                <Button type="submit" loading={busy} size="lg">
+                  Create class
+                </Button>
+              </form>
+            </Card>
+
+            <Card className="p-5">
+              <CardHeader
+                icon={<Users className="h-4 w-4" />}
+                title={<span className="text-sm">Your classes</span>}
+                actions={<Badge tone="neutral">{classes.length}</Badge>}
+              />
+              <div className="mt-4 space-y-2">
+                {classes.length === 0 && (
+                  <p className="text-xs text-muted">
+                    No classes yet — create one to get a join code.
                   </p>
                 )}
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-                <h3 className="text-sm font-bold text-indigo-300 mb-3">Assignments ({assignments.length})</h3>
-                <div className="space-y-2">
-                  {assignments.length === 0 && <p className="text-xs text-slate-500">Nothing assigned yet.</p>}
-                  {assignments.map((a) => (
-                    <div
-                      key={a.id}
-                      className="flex justify-between items-center bg-slate-950/60 border border-white/5 rounded-xl p-3"
-                    >
-                      <div>
-                        <p className="text-sm font-semibold text-white">{a.module_title}</p>
-                        <p className="text-[11px] text-slate-400">
-                          {a.module_type} · {a.level} · {a.question_count} questions
-                        </p>
-                      </div>
-                      <div className="text-right">
-                        <p className="text-xs text-emerald-300 font-bold">{a.completion_rate}% complete</p>
-                        <p className="text-[11px] text-slate-400">{a.learner_count} learners</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {analytics && (
-                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-5">
-                  <h3 className="text-sm font-bold text-indigo-300 flex items-center gap-2">
-                    <BarChart2 className="w-4 h-4" /> Class analytics
+                {classes.map((c) => {
+                  const active = selected?.id === c.id;
+                  return (
                     <button
-                      onClick={() => loadClassDetail(selected)}
-                      className="ml-auto text-slate-400 hover:text-white"
-                      aria-label="Refresh analytics"
+                      key={c.id}
+                      onClick={() => loadClassDetail(c)}
+                      aria-current={active || undefined}
+                      className={`w-full rounded-xl border p-3 text-start transition ${
+                        active
+                          ? 'border-indigo-500/50 bg-indigo-500/10'
+                          : 'border-border bg-surface-2 hover:border-indigo-500/30 hover:bg-surface'
+                      }`}
                     >
-                      <RefreshCw className="w-3.5 h-3.5" />
+                      <p className="truncate text-sm font-semibold text-foreground">{c.name}</p>
+                      <p className="mt-0.5 font-mono text-[11px] text-muted">
+                        code{' '}
+                        <span className="font-bold text-emerald-600 dark:text-emerald-300">
+                          {c.join_code}
+                        </span>{' '}
+                        · {c.learner_count} learners · {c.assignment_count} assignments
+                      </p>
                     </button>
-                  </h3>
+                  );
+                })}
+              </div>
+            </Card>
+          </section>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    {[
-                      { label: 'Learners', value: analytics.learner_count },
-                      { label: 'Attempts', value: analytics.total_attempts },
-                      { label: 'Avg accuracy', value: `${analytics.avg_accuracy}%` },
-                      { label: 'Completion', value: `${analytics.completion_rate}%` },
-                    ].map((s) => (
-                      <div key={s.label} className="bg-slate-950/60 border border-white/5 rounded-xl p-3 text-center">
-                        <p className="text-lg font-black text-white">{s.value}</p>
-                        <p className="text-[10px] uppercase tracking-wider text-slate-400">{s.label}</p>
+          {/* Right: detail + analytics */}
+          <section className="space-y-6 lg:col-span-2">
+            {!selected ? (
+              <EmptyState
+                icon={<ClipboardList className="h-5 w-5" />}
+                title="No class selected"
+                description="Choose a class on the left to manage assignments and view analytics."
+              />
+            ) : (
+              <>
+                <Card className="p-5">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h2 className="text-lg font-bold text-foreground">{selected.name}</h2>
+                      <p className="text-xs text-muted">
+                        {selected.description || 'No description'}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-end">
+                      <p className="font-mono text-[10px] uppercase tracking-wider text-muted">
+                        Join code
+                      </p>
+                      <p className="font-mono text-lg font-black tracking-widest text-emerald-600 dark:text-emerald-300">
+                        {selected.join_code}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-5 flex flex-wrap items-end gap-3">
+                    <div className="min-w-[220px] flex-1">
+                      <SelectField
+                        id="assign-module"
+                        label="Assign a module"
+                        value={moduleToAssign}
+                        onChange={(e) => setModuleToAssign(e.target.value)}
+                      >
+                        <option value="">Select a published module…</option>
+                        {modules.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.title} ({m.module_type}, {m.level})
+                          </option>
+                        ))}
+                      </SelectField>
+                    </div>
+                    <Button
+                      variant="success"
+                      onClick={handleAssign}
+                      loading={busy}
+                      disabled={busy || !moduleToAssign}
+                    >
+                      <ClipboardList className="h-4 w-4" />
+                      Assign
+                    </Button>
+                  </div>
+                  {modules.length === 0 && (
+                    <p className="mt-3 text-[11px] text-amber-600 dark:text-amber-400">
+                      No published modules yet — generate and publish one in the Teacher Studio
+                      first.
+                    </p>
+                  )}
+                </Card>
+
+                <Card className="p-5">
+                  <CardHeader
+                    icon={<ClipboardList className="h-4 w-4" />}
+                    title={<span className="text-sm">Assignments</span>}
+                    actions={<Badge tone="neutral">{assignments.length}</Badge>}
+                  />
+                  <div className="mt-4 space-y-2">
+                    {assignments.length === 0 && (
+                      <p className="text-xs text-muted">Nothing assigned yet.</p>
+                    )}
+                    {assignments.map((a) => (
+                      <div
+                        key={a.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 p-3"
+                      >
+                        <div>
+                          <p className="text-sm font-semibold text-foreground">{a.module_title}</p>
+                          <p className="text-[11px] text-muted">
+                            {a.module_type} · {a.level} · {a.question_count} questions
+                          </p>
+                        </div>
+                        <div className="text-end">
+                          <p className="text-xs font-bold text-emerald-600 dark:text-emerald-300">
+                            {a.completion_rate}% complete
+                          </p>
+                          <p className="text-[11px] text-muted">{a.learner_count} learners</p>
+                        </div>
                       </div>
                     ))}
                   </div>
+                </Card>
 
-                  {analytics.skills.length > 0 && (
-                    <div>
-                      <p className="text-xs font-semibold text-slate-300 mb-2">Skill mastery (class average)</p>
-                      <div className="space-y-1.5">
-                        {analytics.skills.map((s) => (
-                          <div key={s.skill} className="flex items-center gap-3 text-xs">
-                            <span className="w-40 truncate text-slate-300">{s.skill}</span>
-                            <div className="flex-1 bg-slate-950 h-2 rounded-full overflow-hidden">
-                              <div className="h-full bg-indigo-500" style={{ width: `${s.avg_score}%` }} />
+                {analytics && (
+                  <Card className="space-y-6 p-5">
+                    <CardHeader
+                      icon={<BarChart2 className="h-4 w-4" />}
+                      title={<span className="text-sm">Class analytics</span>}
+                      actions={
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => loadClassDetail(selected)}
+                          aria-label="Refresh analytics"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        </Button>
+                      }
+                    />
+
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      <StatCard label="Learners" value={analytics.learner_count} className="p-3" />
+                      <StatCard label="Attempts" value={analytics.total_attempts} className="p-3" />
+                      <StatCard label="Avg accuracy" value={`${analytics.avg_accuracy}%`} className="p-3" />
+                      <StatCard label="Completion" value={`${analytics.completion_rate}%`} className="p-3" />
+                    </div>
+
+                    {analytics.skills.length > 0 && (
+                      <div>
+                        <p className="mb-2 text-xs font-semibold text-muted">
+                          Skill mastery (class average)
+                        </p>
+                        <div className="space-y-2">
+                          {analytics.skills.map((s) => (
+                            <div key={s.skill} className="flex items-center gap-3 text-xs">
+                              <span className="w-40 truncate text-foreground">{s.skill}</span>
+                              <div className="h-2 flex-1 overflow-hidden rounded-full bg-surface-2">
+                                <div
+                                  className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-rose-500"
+                                  style={{ width: `${s.avg_score}%` }}
+                                />
+                              </div>
+                              <span className="w-10 text-end font-mono text-indigo-600 dark:text-indigo-300">
+                                {s.avg_score}%
+                              </span>
                             </div>
-                            <span className="w-10 text-right font-mono text-indigo-300">{s.avg_score}%</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {analytics.hardest_items.length > 0 && (
-                    <div>
-                      <p className="text-xs font-semibold text-slate-300 mb-2">Hardest items</p>
-                      <div className="space-y-1.5">
-                        {analytics.hardest_items.slice(0, 4).map((i) => (
-                          <div key={i.question_id} className="text-xs bg-slate-950/60 rounded-lg p-2.5 border border-white/5">
-                            <p className="text-slate-200">{i.question}</p>
-                            <p className="text-[11px] text-slate-500 mt-0.5">
-                              {i.module_title} · {i.attempts} attempts ·{' '}
-                              <span className="text-rose-400 font-semibold">{i.accuracy}% correct</span>
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div>
-                    <p className="text-xs font-semibold text-slate-300 mb-2">
-                      At-risk learners ({analytics.at_risk.length})
-                    </p>
-                    {analytics.at_risk.length === 0 ? (
-                      <p className="text-xs text-emerald-400">No at-risk learners detected. 🎉</p>
-                    ) : (
-                      <div className="space-y-1.5">
-                        {analytics.at_risk.map((s) => (
-                          <div key={s.learner_id} className="flex justify-between text-xs bg-rose-500/10 border border-rose-500/20 rounded-lg p-2.5">
-                            <span className="text-slate-200">{s.name}</span>
-                            <span className="text-rose-300 font-mono">
-                              {s.accuracy}% · {s.attempts} attempts
-                              {s.weakest_skill ? ` · weak: ${s.weakest_skill}` : ''}
-                            </span>
-                          </div>
-                        ))}
+                          ))}
+                        </div>
                       </div>
                     )}
-                  </div>
 
-                  {analytics.roster.length > 0 && (
-                    <div>
-                      <p className="text-xs font-semibold text-slate-300 mb-2">Roster</p>
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-xs">
-                          <thead className="text-slate-500 text-left">
-                            <tr>
-                              <th className="py-1">Learner</th>
-                              <th>Level</th>
-                              <th className="text-right">Attempts</th>
-                              <th className="text-right">Accuracy</th>
-                            </tr>
-                          </thead>
-                          <tbody className="text-slate-300">
-                            {analytics.roster.map((r) => (
-                              <tr key={r.learner_id} className="border-t border-white/5">
-                                <td className="py-1.5">{r.name}</td>
-                                <td>{r.level}</td>
-                                <td className="text-right font-mono">{r.attempts}</td>
-                                <td className="text-right font-mono">{r.accuracy}%</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
+                    {analytics.hardest_items.length > 0 && (
+                      <div>
+                        <p className="mb-2 text-xs font-semibold text-muted">Hardest items</p>
+                        <div className="space-y-2">
+                          {analytics.hardest_items.slice(0, 4).map((i) => (
+                            <div
+                              key={i.question_id}
+                              className="rounded-xl border border-border bg-surface-2 p-2.5 text-xs"
+                            >
+                              <p className="text-foreground">{i.question}</p>
+                              <p className="mt-0.5 text-[11px] text-muted">
+                                {i.module_title} · {i.attempts} attempts ·{' '}
+                                <span className="font-semibold text-rose-600 dark:text-rose-400">
+                                  {i.accuracy}% correct
+                                </span>
+                              </p>
+                            </div>
+                          ))}
+                        </div>
                       </div>
+                    )}
+
+                    <div>
+                      <p className="mb-2 text-xs font-semibold text-muted">
+                        At-risk learners ({analytics.at_risk.length})
+                      </p>
+                      {analytics.at_risk.length === 0 ? (
+                        <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                          No at-risk learners detected. 🎉
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {analytics.at_risk.map((s) => (
+                            <div
+                              key={s.learner_id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/20 bg-rose-500/10 p-2.5 text-xs"
+                            >
+                              <span className="text-foreground">{s.name}</span>
+                              <span className="font-mono text-rose-600 dark:text-rose-300">
+                                {s.accuracy}% · {s.attempts} attempts
+                                {s.weakest_skill ? ` · weak: ${s.weakest_skill}` : ''}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              )}
-            </>
-          )}
-        </section>
-      </main>
+
+                    {analytics.roster.length > 0 && (
+                      <div>
+                        <p className="mb-2 text-xs font-semibold text-muted">Roster</p>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-xs">
+                            <thead className="text-start text-muted">
+                              <tr>
+                                <th className="py-1 text-start font-semibold">Learner</th>
+                                <th className="text-start font-semibold">Level</th>
+                                <th className="text-end font-semibold">Attempts</th>
+                                <th className="text-end font-semibold">Accuracy</th>
+                              </tr>
+                            </thead>
+                            <tbody className="text-foreground">
+                              {analytics.roster.map((r) => (
+                                <tr key={r.learner_id} className="border-t border-border">
+                                  <td className="py-1.5">{r.name}</td>
+                                  <td className="text-muted">{r.level}</td>
+                                  <td className="text-end font-mono">{r.attempts}</td>
+                                  <td className="text-end font-mono">{r.accuracy}%</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+                  </Card>
+                )}
+              </>
+            )}
+          </section>
+        </main>
+      </div>
     </div>
   );
 }

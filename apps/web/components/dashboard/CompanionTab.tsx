@@ -48,6 +48,7 @@ const LEARNER_ACTIONS: QuickAction[] = [
     speaking: true,
   },
   { emoji: "🧩", label: "Word Order Game", prompt: "Play Word Order Game" },
+  { emoji: "✏️", label: "Fill in the blank", prompt: "Give me a fill in the blank exercise" },
   { emoji: "📝", label: "Quiz Me", prompt: "Quiz Me" },
   { emoji: "📖", label: "Reading", prompt: "Give me reading comprehension practice" },
   { emoji: "🔤", label: "Vocabulary", prompt: "Vocabulary practice" },

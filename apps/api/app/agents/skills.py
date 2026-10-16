@@ -352,6 +352,41 @@ register(
     )
 )
 
+_FILL_BLANK_PROMPT = (
+    "\nFILL IN THE BLANK: the learner wants cloze practice.\n"
+    "Produce exactly 3 multiple-choice items. Each `question` is ONE complete sentence "
+    "with exactly one gap written as four underscores (____) — for example "
+    "'She has ____ in Berlin for six years.' Each item MUST have id, question, options "
+    "(4 — exactly one of them fits the gap grammatically in the blank), answer (the "
+    "exact option string that fills it), explanation (max 15 words naming the rule) and "
+    "skill ('Fill in the blank'). Never put the answer words inside the sentence itself.\n"
+    "Respond ONLY with strict JSON:\n"
+    '{"kind": "mcq", "text_response": "reply", "title": "...", "description": "...", '
+    '"questions": []}'
+)
+
+register(
+    Skill(
+        name="fill_blank",
+        subject="english",
+        title="Fill in the blank",
+        description="Cloze items: choose the word that completes the sentence.",
+        mode=MODE_STRUCTURED,
+        kind="mcq",
+        triggers=(
+            r"fill[- ]in[- ]the[- ]blanks?",
+            "fill in the gap",
+            "fill the gap",
+            "gap fill",
+            "gap-fill",
+            "cloze",
+            "complete the sentence",
+            "complete the sentences",
+        ),
+        prompt=_FILL_BLANK_PROMPT,
+    )
+)
+
 register(
     Skill(
         name="tutor",

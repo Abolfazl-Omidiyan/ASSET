@@ -142,14 +142,19 @@ def _finalize(
             )
 
     progress = progress_service.get_progress(db, learner.id)
-    new_level, changed = adaptive.evaluate_level_change(
-        current_level=learner.level,
-        total_attempts=progress.total_attempts,
-        accuracy=progress.accuracy,
-    )
-    if changed and is_learner:
-        learner.level = new_level
-        db.commit()
+
+    # Let performance move the level, unless the learner pinned it themselves or
+    # this account is not a learner at all.
+    changed = False
+    if is_learner and not getattr(learner, "level_locked", False):
+        new_level, changed = adaptive.evaluate_level_change(
+            current_level=learner.level,
+            total_attempts=progress.total_attempts,
+            accuracy=progress.accuracy,
+        )
+        if changed:
+            learner.level = new_level
+            db.commit()
 
     return GradeResult(
         question_id=0,

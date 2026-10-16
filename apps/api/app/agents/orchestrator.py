@@ -73,6 +73,28 @@ _CONVERSATION_RULES = (
     "grammar tips or repeated example sentences.\n"
 )
 
+# How the tutor should *speak* at each level. ``CEFR_GUIDE`` describes the content
+# a level implies; this describes the register of the reply itself. Learners
+# reported that the agent lectured in the same voice whatever level they were on,
+# so the instructions are deliberately concrete and checkable.
+_LEVEL_VOICE = {
+    "Beginner": (
+        "A1-A2. Short sentences (about 12 words maximum), one idea each. "
+        "High-frequency words only. Present and simple past tense. Ask one short "
+        "question at a time, and gloss any new word inside the same sentence."
+    ),
+    "Intermediate": (
+        "B1-B2. Everyday and professional vocabulary. Mix short and compound "
+        "sentences. Introduce about one idiomatic expression per reply and make its "
+        "meaning clear from context."
+    ),
+    "Advanced": (
+        "C1-C2. Full register range: nuance, idiom, irony, subordinate clauses. Do "
+        "not simplify. Challenge vague claims and ask the learner to justify their "
+        "opinion with precise vocabulary."
+    ),
+}
+
 
 def _tutor_system_prompt(
     *,
@@ -94,7 +116,12 @@ def _tutor_system_prompt(
     else:
         system_prompt = (
             f"You are ASSET's AI Language Guide tutoring {name}.\n"
-            f"Learner benchmark: {CEFR_GUIDE.get(level, 'CEFR B1')}\n"
+            f"Learner level: {level} — {CEFR_GUIDE.get(level, CEFR_GUIDE['Intermediate'])}\n"
+            f"Speak like this: {_LEVEL_VOICE.get(level, _LEVEL_VOICE['Intermediate'])}\n"
+            "Pitch everything one small step above that level (i+1) so the "
+            "conversation stretches the learner without losing them. If they write "
+            "comfortably above their level, follow them up; if they struggle, drop "
+            "back down immediately rather than repeating the same sentence.\n"
         )
         # Only state goals/interests the learner actually set. Hardcoded defaults
         # ("Professional English mastery", "General technology & business") were

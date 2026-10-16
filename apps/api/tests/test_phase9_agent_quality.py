@@ -238,9 +238,14 @@ def test_stream_tutor_reply_accepts_role():
 # --- Skill registry breadth + trigger fixes ----------------------------------
 
 
-def test_fill_in_the_blank_is_no_longer_word_order():
+def test_fill_in_the_blank_routes_to_its_own_skill():
+    """The handoff lists fill-in-the-blank as an activity; it must not fall through."""
     skill = skills.structured("give me a fill in the blank exercise")
-    assert skill is None or skill.name != "word_order"
+    assert skill is not None
+    assert skill.name == "fill_blank"
+    assert skill.kind == "mcq"
+    assert skills.structured("fill-in-the-blank please").name == "fill_blank"
+    assert skills.structured("some cloze practice").name == "fill_blank"
 
 
 def test_unscramble_still_routes_to_word_order():
@@ -249,7 +254,7 @@ def test_unscramble_still_routes_to_word_order():
 
 def test_new_skills_are_registered_and_routable():
     names = {s.name for s in skills.all_skills()}
-    assert {"vocab", "reading", "transform"}.issubset(names)
+    assert {"vocab", "reading", "transform", "fill_blank"}.issubset(names)
     assert skills.structured("vocabulary practice").name == "vocab"
     assert skills.structured("give me reading comprehension").name == "reading"
     assert skills.structured("sentence transformation drill").name == "transform"

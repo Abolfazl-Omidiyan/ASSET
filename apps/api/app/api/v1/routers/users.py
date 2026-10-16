@@ -28,6 +28,14 @@ def update_me(
     db: Session = Depends(get_db),
 ) -> User:
     data = payload.model_dump(exclude_unset=True)
+
+    # Choosing a level is a deliberate act: pin it so the adaptive engine does not
+    # quietly undo the choice on the learner's next submission. Sending
+    # ``level_locked`` explicitly still wins, which is how the UI hands control
+    # back to automatic adjustment.
+    if "level" in data and "level_locked" not in data:
+        data["level_locked"] = True
+
     for field, value in data.items():
         setattr(current_user, field, value)
     db.add(current_user)
