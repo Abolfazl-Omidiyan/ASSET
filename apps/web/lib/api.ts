@@ -400,7 +400,8 @@ export const api = {
     email: string;
     password: string;
     role: string;
-    level: string;
+    /** Learner-only; teachers omit it and the server keeps its default. */
+    level?: string;
   }): Promise<AuthUser> {
     return request<AuthUser>(`${API}/auth/signup`, { method: "POST", body: input, auth: false });
   },

@@ -10,6 +10,14 @@ const en = {
   // Shared
   "common.language": "Language",
 
+  // Auth — shared brand panel
+  "auth.headline": "English mastery, guided by an AI that adapts to you.",
+  "auth.subhead":
+    "ASSET pairs an autonomous tutor with a complete classroom toolkit, so learners practise what they actually need next.",
+  "auth.feature1": "A tutor that remembers every learner's progress",
+  "auth.feature2": "Lessons, quizzes and games generated on demand",
+  "auth.feature3": "Real-time mastery analytics for every classroom",
+
   // Auth — login
   "login.title": "Welcome Back",
   "login.subtitle": "Log in to your ASSET AI account",
@@ -35,6 +43,9 @@ const en = {
   "signup.loginLink": "Log in",
   "signup.passwordTooShort": "Password must be at least 8 characters.",
   "signup.errorFallback": "Unable to reach the API. Make sure the FastAPI server is running.",
+  "signup.roleLearnerDesc": "I want to learn English",
+  "signup.roleTeacherDesc": "I want to teach and create lessons",
+  "signup.levelHint": "You can change this any time from your profile.",
   "role.learner": "Learner",
   "role.teacher": "Teacher",
 
@@ -64,6 +75,13 @@ export type MessageKey = keyof typeof en;
 const fa: Partial<Record<MessageKey, string>> = {
   "common.language": "زبان",
 
+  "auth.headline": "تسلط بر انگلیسی، با هدایت هوش مصنوعی‌ای که با شما هماهنگ می‌شود.",
+  "auth.subhead":
+    "ASSET یک مربی خودمختار را با جعبه‌ابزار کامل کلاس درس ترکیب می‌کند تا زبان‌آموزان همان چیزی را تمرین کنند که واقعاً به آن نیاز دارند.",
+  "auth.feature1": "مربی‌ای که پیشرفت هر زبان‌آموز را به خاطر می‌سپارد",
+  "auth.feature2": "درس، آزمون و بازی به‌صورت درخواستی ساخته می‌شود",
+  "auth.feature3": "تحلیل بلادرنگ تسلط برای هر کلاس",
+
   "login.title": "خوش آمدید",
   "login.subtitle": "به حساب ASSET AI خود وارد شوید",
   "login.email": "ایمیل",
@@ -87,6 +105,9 @@ const fa: Partial<Record<MessageKey, string>> = {
   "signup.loginLink": "ورود",
   "signup.passwordTooShort": "گذرواژه باید حداقل ۸ کاراکتر باشد.",
   "signup.errorFallback": "اتصال به API برقرار نشد. مطمئن شوید سرور FastAPI در حال اجراست.",
+  "signup.roleLearnerDesc": "می‌خواهم انگلیسی یاد بگیرم",
+  "signup.roleTeacherDesc": "می‌خواهم تدریس کنم و درس بسازم",
+  "signup.levelHint": "هر زمان می‌توانید آن را از پروفایل خود تغییر دهید.",
   "role.learner": "زبان‌آموز",
   "role.teacher": "معلم",
 

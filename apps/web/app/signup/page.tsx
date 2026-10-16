@@ -3,10 +3,15 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { AnimatePresence, motion } from 'framer-motion';
+import { Gauge, Lock, Mail, UserRound } from 'lucide-react';
 
 import { api, ApiError } from '@/lib/api';
 import { useI18n } from '@/lib/i18n/provider';
-import LocaleSwitcher from '@/components/LocaleSwitcher';
+import AuthShell, { AuthHeading } from '@/components/auth/AuthShell';
+import TextField from '@/components/auth/TextField';
+import SelectField from '@/components/auth/SelectField';
+import RolePicker, { type RoleOption } from '@/components/auth/RolePicker';
 
 export default function SignupPage() {
   const [name, setName] = useState('');
@@ -19,6 +24,21 @@ export default function SignupPage() {
   const router = useRouter();
   const { t } = useI18n();
 
+  const isLearner = role === 'learner';
+
+  const roleOptions: RoleOption[] = [
+    {
+      value: 'learner',
+      label: t('role.learner', 'Learner'),
+      description: t('signup.roleLearnerDesc', 'I want to learn English'),
+    },
+    {
+      value: 'teacher',
+      label: t('role.teacher', 'Teacher'),
+      description: t('signup.roleTeacherDesc', 'I want to teach and create lessons'),
+    },
+  ];
+
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -30,7 +50,15 @@ export default function SignupPage() {
 
     setLoading(true);
     try {
-      await api.signup({ name, email, password, role, level });
+      // Proficiency is a learner attribute: teachers never send it, so the
+      // server keeps its default rather than storing a value that means nothing.
+      await api.signup({
+        name,
+        email,
+        password,
+        role,
+        ...(isLearner ? { level } : {}),
+      });
       router.push('/login');
     } catch (err) {
       const message =
@@ -44,127 +72,115 @@ export default function SignupPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6 selection:bg-indigo-500 selection:text-white">
-      <main id="main-content" className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-2xl">
-        <div className="flex justify-end mb-2">
-          <LocaleSwitcher />
+    <AuthShell>
+      <AuthHeading
+        title={t('signup.title', 'Create Account')}
+        subtitle={t('signup.subtitle', 'Join ASSET AI to start your personalized journey')}
+      />
+
+      {error && (
+        <div
+          role="alert"
+          className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300"
+        >
+          {error}
         </div>
-        <h1 className="text-3xl font-extrabold mb-2 text-center text-indigo-400">
-          {t('signup.title', 'Create Account')}
-        </h1>
-        <p className="text-slate-400 text-center mb-6 text-xs">
-          {t('signup.subtitle', 'Join ASSET AI to start your personalized journey')}
-        </p>
+      )}
 
-        {error && (
-          <div
-            role="alert"
-            className="bg-red-500/10 border border-red-500/30 text-red-400 p-3 rounded-xl text-xs mb-4"
-          >
-            {error}
-          </div>
-        )}
+      <form onSubmit={handleSignup} className="space-y-4">
+        <TextField
+          id="signup-name"
+          name="name"
+          label={t('signup.name', 'Full Name')}
+          icon={<UserRound className="h-4 w-4" />}
+          type="text"
+          autoComplete="name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          required
+          placeholder="e.g. John Doe"
+        />
 
-        <form onSubmit={handleSignup} className="space-y-4 text-xs">
-          <div>
-            <label htmlFor="signup-name" className="block font-semibold text-slate-300 uppercase mb-1">
-              {t('signup.name', 'Full Name')}
-            </label>
-            <input
-              id="signup-name"
-              name="name"
-              type="text"
-              autoComplete="name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              required
-              placeholder="e.g. John Doe"
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-white focus:outline-none focus:border-indigo-500"
-            />
-          </div>
-          <div>
-            <label htmlFor="signup-email" className="block font-semibold text-slate-300 uppercase mb-1">
-              {t('signup.email', 'Email Address')}
-            </label>
-            <input
-              id="signup-email"
-              name="email"
-              type="email"
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-              placeholder="name@example.com"
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-white focus:outline-none focus:border-indigo-500"
-            />
-          </div>
-          <div>
-            <label htmlFor="signup-password" className="block font-semibold text-slate-300 uppercase mb-1">
-              {t('signup.password', 'Password')}
-            </label>
-            <input
-              id="signup-password"
-              name="password"
-              type="password"
-              autoComplete="new-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              minLength={8}
-              placeholder="At least 8 characters"
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-white focus:outline-none focus:border-indigo-500"
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="signup-role" className="block font-semibold text-slate-300 uppercase mb-1">
-                {t('signup.role', 'Role')}
-              </label>
-              <select
-                id="signup-role"
-                name="role"
-                value={role}
-                onChange={(e) => setRole(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-indigo-500"
-              >
-                <option value="learner">{t('role.learner', 'Learner')}</option>
-                <option value="teacher">{t('role.teacher', 'Teacher')}</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="signup-level" className="block font-semibold text-slate-300 uppercase mb-1">
-                {t('signup.level', 'Proficiency Level')}
-              </label>
-              <select
-                id="signup-level"
-                name="level"
-                value={level}
-                onChange={(e) => setLevel(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-indigo-500"
-              >
-                <option value="Beginner">Beginner</option>
-                <option value="Intermediate">Intermediate</option>
-                <option value="Advanced">Advanced</option>
-              </select>
-            </div>
-          </div>
-          <button
-            type="submit"
-            disabled={loading}
-            aria-busy={loading}
-            className="w-full bg-indigo-600 hover:bg-indigo-500 font-bold py-3 rounded-xl transition shadow-lg shadow-indigo-600/20 text-xs disabled:opacity-50"
-          >
-            {loading ? t('signup.submitting', 'Creating Account...') : t('signup.submit', 'Sign Up')}
-          </button>
-        </form>
+        <TextField
+          id="signup-email"
+          name="email"
+          label={t('signup.email', 'Email Address')}
+          icon={<Mail className="h-4 w-4" />}
+          type="email"
+          autoComplete="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          required
+          placeholder="name@example.com"
+        />
 
-        <p className="text-center text-xs text-slate-400 mt-6">
-          {t('signup.haveAccount', 'Already have an account?')}{' '}
-          <Link href="/login" className="text-indigo-400 hover:underline">
-            {t('signup.loginLink', 'Log in')}
-          </Link>
-        </p>
-      </main>
-    </div>
+        <TextField
+          id="signup-password"
+          name="password"
+          label={t('signup.password', 'Password')}
+          icon={<Lock className="h-4 w-4" />}
+          type="password"
+          autoComplete="new-password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          required
+          minLength={8}
+          placeholder="At least 8 characters"
+        />
+
+        <RolePicker
+          label={t('signup.role', 'Role')}
+          value={role}
+          options={roleOptions}
+          onChange={setRole}
+        />
+
+        {/* Proficiency level applies to learners only — hidden (and un-sent) for teachers. */}
+        <AnimatePresence initial={false}>
+          {isLearner && (
+            <motion.div
+              key="level"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={{ duration: 0.25, ease: 'easeOut' }}
+              className="overflow-hidden"
+            >
+              <div className="pt-1">
+                <SelectField
+                  id="signup-level"
+                  name="level"
+                  label={t('signup.level', 'Proficiency Level')}
+                  icon={<Gauge className="h-4 w-4" />}
+                  value={level}
+                  onChange={(e) => setLevel(e.target.value)}
+                  hint={t('signup.levelHint', 'You can change this any time from your profile.')}
+                >
+                  <option value="Beginner">Beginner</option>
+                  <option value="Intermediate">Intermediate</option>
+                  <option value="Advanced">Advanced</option>
+                </SelectField>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <button
+          type="submit"
+          disabled={loading}
+          aria-busy={loading}
+          className="w-full rounded-xl bg-gradient-to-r from-indigo-600 to-rose-600 py-3 text-sm font-bold text-white shadow-lg shadow-indigo-600/25 transition hover:from-indigo-500 hover:to-rose-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {loading ? t('signup.submitting', 'Creating Account...') : t('signup.submit', 'Sign Up')}
+        </button>
+      </form>
+
+      <p className="mt-6 text-center text-xs text-slate-400">
+        {t('signup.haveAccount', 'Already have an account?')}{' '}
+        <Link href="/login" className="font-semibold text-indigo-400 hover:text-indigo-300 hover:underline">
+          {t('signup.loginLink', 'Log in')}
+        </Link>
+      </p>
+    </AuthShell>
   );
 }
