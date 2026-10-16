@@ -30,23 +30,48 @@ logger = logging.getLogger("asset.agents.orchestrator")
 
 StepCallback = Callable[[dict], None]
 
+# Graded multiple-choice quiz.
 _QUIZ_INTENT = re.compile(
-    r"\b(quiz|quizzes|test me|exam|game|word game|hangman|practice|exercise|"
-    r"challenge|play)\b",
+    r"\b(quiz|quizzes|test me|exam|assess me|grade me|multiple[- ]choice|mcq)\b",
+    re.IGNORECASE,
+)
+
+# Interactive word game (drag-and-drop sentence building, unscramble, etc.).
+_GAME_INTENT = re.compile(
+    r"\b(word game|wordgame|hangman|unscramble|jumble|anagram|word puzzle|"
+    r"sentence builder|sentence scramble|word order|fill in the blank|"
+    r"play a game|play a word|drag and drop)\b",
     re.IGNORECASE,
 )
 
 
 def wants_quiz(text: str) -> bool:
-    """Heuristic intent check: does this message ask for graded practice?"""
-    return bool(_QUIZ_INTENT.search(text or ""))
+    """Heuristic intent check: does this message ask for a structured activity?
+
+    True for both graded quizzes and interactive word games — i.e. anything that
+    needs the *structured* (non-conversational) agent path. Deliberately strict:
+    bare words like "practice" or "exercise" must not hijack a normal chat turn
+    into the slower JSON path.
+    """
+    return bool(_QUIZ_INTENT.search(text or "") or _GAME_INTENT.search(text or ""))
+
+
+def wants_game(text: str) -> bool:
+    """True when the learner asks for an interactive (drag-and-drop) word game."""
+    return bool(_GAME_INTENT.search(text or ""))
 
 
 # --- Tutor -------------------------------------------------------------------
 
 
 def _tutor_system_prompt(
-    *, level: str, name: str, goals: str | None, interests: str | None, memory_context: str | None
+    *,
+    level: str,
+    name: str,
+    goals: str | None,
+    interests: str | None,
+    memory_context: str | None,
+    mode: str = "quiz",
 ) -> str:
     system_prompt = (
         f"You are ASSET's AI Language Guide tutoring {name}.\n"
@@ -56,14 +81,30 @@ def _tutor_system_prompt(
     )
     if memory_context:
         system_prompt += f"Prior tutoring memory: {memory_context}\n"
+    if mode == "game":
+        system_prompt += (
+            "\nWORD-ORDER GAME: the learner wants an interactive word game.\n"
+            "Produce exactly 3 word-order items. For each item:\n"
+            "- `question`: a short instruction, e.g. 'Arrange the words to make a sentence.'\n"
+            "- `answer`: ONE correct, natural English sentence (3-8 words)\n"
+            "- `explanation`: why this word order is right (max 15 words)\n"
+            "- `skill`: 'Word order'\n"
+            "Do NOT include `options` — the server shuffles the words itself.\n"
+            'Respond ONLY with strict JSON: {"kind": "word_order", "text_response": "reply", '
+            '"title": "...", "description": "...", "questions": [{"id": 1, "question": "...", '
+            '"answer": "...", "explanation": "...", "skill": "Word order"}]}'
+        )
+        return system_prompt
+
     system_prompt += (
         "\nBEHAVIOR RULES:\n"
         f"1. CASUAL CHAT: greet {name} warmly; keep `questions` an empty list.\n"
         "2. GAMES & QUIZZES: when asked to play a game or be quizzed, produce exactly 3 "
         "multiple-choice questions. Each question MUST have id, question, options (4), "
-        "answer (the exact option string), explanation and skill.\n"
+        "answer (the exact option string), explanation and skill. Keep every "
+        "`explanation` under 15 words.\n"
         "3. Respond ONLY with strict JSON:\n"
-        '{"text_response": "reply", "title": "...", "questions": []}'
+        '{"kind": "mcq", "text_response": "reply", "title": "...", "questions": []}'
     )
     return system_prompt
 
@@ -76,12 +117,24 @@ def tutor_turn(
     goals: str | None,
     interests: str | None,
     memory_context: str | None = None,
+    mode: str = "quiz",
 ) -> tuple[AgentPayload, dict]:
-    """Student-facing tutor reply (conversational turns + on-demand quizzes)."""
+    """Student-facing tutor reply (conversational turns + on-demand activities)."""
     system_prompt = _tutor_system_prompt(
-        level=level, name=name, goals=goals, interests=interests, memory_context=memory_context
+        level=level,
+        name=name,
+        goals=goals,
+        interests=interests,
+        memory_context=memory_context,
+        mode=mode,
     )
-    result = complete_json(system_prompt, prompt, temperature=0.6, max_tokens=1500)
+    result = complete_json(
+        system_prompt,
+        prompt,
+        temperature=0.6,
+        max_tokens=settings.quiz_max_tokens,
+        model=settings.tutor_model,
+    )
     payload = normalize_agent_payload(result.data)
     meta = {
         "prompt_tokens": result.prompt_tokens,
@@ -116,7 +169,7 @@ def stream_tutor_reply(
     )
     from app.agents.llm import stream as _stream
 
-    yield from _stream(system_prompt, prompt, temperature=0.7)
+    yield from _stream(system_prompt, prompt, temperature=0.7, model=settings.tutor_model)
 
 
 # --- Content pipeline --------------------------------------------------------
@@ -229,6 +282,7 @@ __all__ = [
     "stream_tutor_reply",
     "build_module",
     "wants_quiz",
+    "wants_game",
     "PipelineOutcome",
     "settings",
 ]

@@ -5,6 +5,7 @@ Moved out of the old ``main.py`` so it can be unit-tested in isolation.
 
 from __future__ import annotations
 
+import random
 import re
 from typing import Any
 
@@ -12,6 +13,22 @@ from app.schemas.agent import AgentPayload, Question
 
 _OPTION_PREFIX = re.compile(r"^[a-d0-9][\).\:\-\s]+")
 _LETTER_ONLY = re.compile(r"^[a-d]$")
+
+# Activity kinds the agent may request. Anything else falls back to a plain MCQ.
+_WORD_ORDER_ALIASES = {"word_order", "word order", "sentence_builder", "word_order_game"}
+
+
+def _shuffled_tokens(answer: str) -> list[str]:
+    """Split a sentence into words and shuffle them (never returns the solved order)."""
+    tokens = answer.split()
+    if len(tokens) < 2:
+        return tokens
+    shuffled = tokens[:]
+    for _ in range(8):
+        random.shuffle(shuffled)
+        if shuffled != tokens:
+            break
+    return shuffled
 
 
 def _strip_option_prefix(value: str) -> str:
@@ -45,6 +62,9 @@ def normalize_agent_payload(raw_data: Any) -> AgentPayload:
     raw_questions = raw_data.get("questions") or raw_data.get("quiz") or raw_data.get("items") or []
     if not isinstance(raw_questions, list):
         raw_questions = []
+
+    kind = str(raw_data.get("kind") or raw_data.get("activity") or "mcq").strip().lower()
+    kind = "word_order" if kind in _WORD_ORDER_ALIASES else "mcq"
 
     questions: list[Question] = []
     for idx, q in enumerate(raw_questions):
@@ -81,21 +101,25 @@ def normalize_agent_payload(raw_data: Any) -> AgentPayload:
             or "Review the question context above."
         )
 
-        questions.append(
-            Question(
-                id=q.get("id") or (idx + 1),
-                question=str(q_text).strip(),
-                options=options,
-                answer=str(correct).strip(),
-                explanation=str(explanation).strip(),
-                skill=str(q.get("skill") or q.get("topic") or "").strip() or None,
-            )
+        question = Question(
+            id=q.get("id") or (idx + 1),
+            question=str(q_text).strip(),
+            options=options,
+            answer=str(correct).strip(),
+            explanation=str(explanation).strip(),
+            skill=str(q.get("skill") or q.get("topic") or "").strip() or None,
         )
+        if kind == "word_order":
+            # The answer is the ordered sentence; derive shuffled word tokens from
+            # it so the puzzle is always solvable and the key stays server-side.
+            question.options = _shuffled_tokens(question.answer)
+        questions.append(question)
 
     return AgentPayload(
         title=str(raw_data.get("title") or "Interactive Practice"),
         description=str(raw_data.get("description") or ""),
         text_response=str(text_reply).strip(),
+        kind=kind,
         questions=questions,
     )
 

@@ -62,3 +62,49 @@ Redis enabled and realistic payloads.
   auth surface; the counters live in the same optional cache.
 - The admin **usage** rollup (`/admin/usage`) is the first place to look when
   token spend rises.
+
+## Tutor latency
+
+The tutor chat is the most latency-sensitive surface: the learner is staring at
+an empty bubble. Measured against NVIDIA NIM (`nemotron-3-super-120b-a12b`),
+time-to-first-token (TTFB) dominated everything — the model spent ~5–9s emitting
+hidden "reasoning" tokens before any visible content. Levers, in order of impact:
+
+| Change | Effect |
+| --- | --- |
+| `AI_DISABLE_THINKING=true` (skip reasoning tokens) | TTFB **5.5s → 1.0s**, total 6.3s → 2.4s |
+| Instant `status` SSE event before any model call | perceived feedback at **~0.7s** instead of 7–19s |
+| Tighter intent routing + `QUIZ_MAX_TOKENS=900` + "explanation < 15 words" | quiz turn **17–19s → 6–9s** |
+| Reused `OpenAI` client (`lru_cache` in `agents/providers.py`) | keeps the provider connection warm (no per-turn TLS handshake) |
+
+Notes:
+
+- `AI_DISABLE_THINKING` uses the vLLM/NeMo `chat_template_kwargs.thinking=false`
+  convention. Leave it `false` for OpenAI-style APIs (they reject unknown body
+  fields); use `AI_EXTRA_BODY={"reasoning_effort": "low"}` there instead.
+- `AI_TUTOR_MODEL_NAME` lets you point only the tutor at a faster/cheaper model
+  while content generation keeps the smart one. Default: empty (reuse `AI_MODEL_NAME`).
+- Only a handful of the 80+ models listed by a NIM account are actually enabled;
+  probe with `python scripts/bench_agent.py models` and time candidates with
+  `python scripts/bench_agent.py bench --only stream --model <id>`.
+
+### Measuring
+
+```bash
+cd apps/api
+PYTHONPATH=. python scripts/bench_agent.py bench          # TTFB + totals per path
+PYTHONPATH=. python scripts/bench_stream.py \
+    --email me@example.com --password password123 \
+    --prompt "Quiz me on business vocabulary"             # SSE event timeline
+PYTHONPATH=. python scripts/probe_thinking.py             # provider body knobs
+```
+
+### Rejected optimisations
+
+- **Switching to a smaller model** did *not* help: TTFB was ~8.7s on both the
+  120B and a 20B model — the cost is provider queueing + reasoning, not size.
+- **`reasoning_effort=low`** returned zero content tokens on Nemotron (unsupported).
+- A **two-call "stream the intro, then the quiz"** split remains a future option —
+  it would show words at ~1s for quiz intents but doubles LLM calls, so it's
+  deliberately not enabled.
+

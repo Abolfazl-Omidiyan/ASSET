@@ -99,6 +99,8 @@ export interface PublicQuestion {
 export interface PublicQuiz {
   title: string;
   description: string;
+  /** "mcq" (multiple choice) or "word_order" (drag-and-drop sentence builder). */
+  kind?: string;
   questions: PublicQuestion[];
 }
 
@@ -311,6 +313,7 @@ export interface UsageRow {
 }
 
 export interface StreamHandlers {
+  onStatus?: (text: string) => void;
   onDelta?: (text: string) => void;
   onQuiz?: (quiz: PublicQuiz) => void;
   onDone?: (text: string) => void;
@@ -380,7 +383,8 @@ async function streamRequest(
       } catch {
         continue;
       }
-      if (event === "delta") handlers.onDelta?.(String(data.text ?? ""));
+      if (event === "status") handlers.onStatus?.(String(data.text ?? ""));
+      else if (event === "delta") handlers.onDelta?.(String(data.text ?? ""));
       else if (event === "quiz") handlers.onQuiz?.(data as unknown as PublicQuiz);
       else if (event === "done") handlers.onDone?.(String(data.text ?? ""));
       else if (event === "error")

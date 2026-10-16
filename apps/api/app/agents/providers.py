@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from openai import OpenAI
 
 from app.core.config import settings
@@ -19,7 +21,13 @@ def is_configured() -> bool:
     return bool(settings.ai_api_key and settings.ai_api_key.strip())
 
 
+@lru_cache(maxsize=1)
 def get_client() -> OpenAI:
+    """Shared client (keeps the HTTP connection pool warm across requests).
+
+    Constructing a client per call forces a fresh TCP/TLS handshake to the
+    provider on every tutor turn; reusing one keeps the socket alive.
+    """
     if not is_configured():
         raise AgentNotConfigured(
             "No AI_API_KEY configured. Add it to apps/api/.env to enable agent generation."

@@ -25,6 +25,8 @@ class PublicQuestion(BaseModel):
 class PublicQuiz(BaseModel):
     title: str = "Interactive Practice"
     description: str = ""
+    # "mcq" (multiple choice) or "word_order" (drag-and-drop sentence builder).
+    kind: str = "mcq"
     questions: list[PublicQuestion] = Field(default_factory=list)
 
 

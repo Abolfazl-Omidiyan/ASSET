@@ -292,6 +292,53 @@ def test_wants_quiz_intent():
     assert not orchestrator.wants_quiz("hello, how are you?")
 
 
+def test_wants_game_intent_is_narrower_than_quiz():
+    assert orchestrator.wants_game("let's play a word game")
+    assert orchestrator.wants_game("start a drag and drop sentence game")
+    assert orchestrator.wants_quiz("let's play a word game")  # games use the structured path
+    assert not orchestrator.wants_game("Quiz me on travel words")
+    assert not orchestrator.wants_quiz("I want to practice speaking")
+
+
+async def test_word_order_practice_is_graded(client, learner_token):
+    learner = _user_by_email("learner@test.io")
+    answer = "she reads books every day"
+    db = SessionLocal()
+    try:
+        pq = PracticeQuestion(
+            learner_id=learner.id,
+            session_id="game",
+            position=0,
+            skill="Word order",
+            question="Arrange the words to make a sentence.",
+            options=json.dumps(answer.split()),
+            answer=answer,
+            explanation="Subject + verb + object + time.",
+        )
+        db.add(pq)
+        db.commit()
+        question_id = pq.id
+    finally:
+        db.close()
+
+    h = {"Authorization": f"Bearer {learner_token}"}
+    wrong = await client.post(
+        f"{API}/quiz/practice/{question_id}/answer",
+        json={"selected": "every she day books reads"},
+        headers=h,
+    )
+    assert wrong.status_code == 200
+    assert wrong.json()["is_correct"] is False
+    assert wrong.json()["correct_answer"] == answer
+
+    right = await client.post(
+        f"{API}/quiz/practice/{question_id}/answer",
+        json={"selected": answer},
+        headers=h,
+    )
+    assert right.json()["is_correct"] is True
+
+
 # --- moderation & cost ceiling ----------------------------------------------
 
 async def test_moderation_blocks_unsafe_prompt(client, teacher_token):

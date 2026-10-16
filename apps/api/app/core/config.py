@@ -105,7 +105,16 @@ class Settings(BaseSettings):
     ai_base_url: str = "https://api.openai.com/v1"
     ai_api_key: str = ""
     ai_model_name: str = "gpt-4o"
+    # Optional faster model for latency-sensitive tutor chat; empty => ai_model_name.
+    ai_tutor_model_name: str = ""
     ai_request_timeout_s: int = 60
+    # Ask reasoning-capable models to skip hidden chain-of-thought, which is the
+    # single biggest latency win (Nemotron/vLLM "chat_template_kwargs" convention).
+    # Disable for providers that reject unknown body fields (e.g. OpenAI).
+    ai_disable_thinking: bool = False
+    # Escape hatch: raw JSON merged into the request body (provider-specific knobs
+    # such as {"reasoning_effort": "low"}). Takes precedence over the flag above.
+    ai_extra_body: str = ""
 
     # --- Guardrails ---
     max_chat_history: int = 12
@@ -125,7 +134,9 @@ class Settings(BaseSettings):
     level_promote_accuracy: int = 85
     level_demote_accuracy: int = 45
     # Streaming tutor guardrails.
-    stream_max_tokens: int = 800
+    stream_max_tokens: int = 400
+    # Max output tokens for the structured quiz/game turn.
+    quiz_max_tokens: int = 900
 
     @classmethod
     def settings_customise_sources(
@@ -165,6 +176,27 @@ class Settings(BaseSettings):
     @property
     def is_sqlite(self) -> bool:
         return self.database_url.startswith("sqlite")
+
+    @property
+    def tutor_model(self) -> str:
+        """Model used for the latency-sensitive tutor chat."""
+        return self.ai_tutor_model_name or self.ai_model_name
+
+    def llm_extra_body(self) -> dict[str, Any]:
+        """Provider-specific request-body extras (see ``ai_extra_body``)."""
+        body: dict[str, Any] = {}
+        if self.ai_extra_body.strip():
+            try:
+                parsed = json.loads(self.ai_extra_body)
+                if isinstance(parsed, dict):
+                    body.update(parsed)
+            except json.JSONDecodeError:
+                pass
+        if self.ai_disable_thinking:
+            kwargs = dict(body.get("chat_template_kwargs") or {})
+            kwargs.setdefault("thinking", False)
+            body["chat_template_kwargs"] = kwargs
+        return body
 
 
 @lru_cache

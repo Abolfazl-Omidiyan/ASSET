@@ -67,6 +67,7 @@ def send_message(
         goals=current_user.goals,
         interests=current_user.interests,
         memory_context=_memory_context(db, current_user.id),
+        mode="game" if orchestrator.wants_game(payload.text) else "quiz",
     )
 
     observability.record_run(
@@ -92,13 +93,13 @@ def send_message(
             payload=agent_payload,
         )
         quiz = quiz_service.public_quiz(
-            agent_payload.title, agent_payload.description, stored
+            agent_payload.title, agent_payload.description, stored, agent_payload.kind
         )
 
     return TutorReply(
         text=agent_payload.text_response,
         quiz=quiz,
-        meta={"model": settings.ai_model_name, "attempts": meta.get("attempts", 1)},
+        meta={"model": settings.tutor_model, "attempts": meta.get("attempts", 1)},
     )
 
 
@@ -143,7 +144,18 @@ def stream_message(
     def event_stream():
         session = SessionLocal()
         try:
-            if orchestrator.wants_quiz(snapshot["text"]):
+            text = snapshot["text"]
+            if orchestrator.wants_quiz(text):
+                # Instant acknowledgement: the structured turn is buffered (no
+                # token deltas), so tell the UI what's happening right away.
+                yield _sse(
+                    "status",
+                    {
+                        "text": "Setting up your word game…"
+                        if orchestrator.wants_game(text)
+                        else "Writing your quiz…"
+                    },
+                )
                 agent_payload, meta = orchestrator.tutor_turn(
                     prompt=snapshot["text"],
                     level=snapshot["level"],
@@ -151,6 +163,7 @@ def stream_message(
                     goals=snapshot["goals"],
                     interests=snapshot["interests"],
                     memory_context=snapshot["memory_context"],
+                    mode="game" if orchestrator.wants_game(text) else "quiz",
                 )
                 observability.record_run(
                     session,
@@ -174,7 +187,7 @@ def stream_message(
                         payload=agent_payload,
                     )
                     quiz = quiz_service.public_quiz(
-                        agent_payload.title, agent_payload.description, stored
+                        agent_payload.title, agent_payload.description, stored, agent_payload.kind
                     )
                 yield _sse("delta", {"text": agent_payload.text_response})
                 if quiz is not None:
@@ -182,6 +195,8 @@ def stream_message(
                 yield _sse("done", {"text": agent_payload.text_response})
                 return
 
+            # Conversational turn: ack immediately, then stream token deltas.
+            yield _sse("status", {"text": "Thinking…"})
             buffer: list[str] = []
             for chunk in orchestrator.stream_tutor_reply(
                 prompt=snapshot["text"],

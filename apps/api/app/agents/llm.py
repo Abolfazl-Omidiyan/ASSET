@@ -90,18 +90,21 @@ def complete(
     *,
     temperature: float = 0.6,
     max_tokens: int = 1500,
+    model: str | None = None,
 ) -> tuple[str, int, int]:
     """Single chat completion. Returns ``(content, prompt_tokens, completion_tokens)``."""
     client = get_client()
+    extra_body = settings.llm_extra_body()
     try:
         completion = client.chat.completions.create(
-            model=settings.ai_model_name,
+            model=model or settings.ai_model_name,
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
             temperature=temperature,
             max_tokens=max_tokens,
+            **({"extra_body": extra_body} if extra_body else {}),
         )
     except Exception as exc:  # network, auth, provider errors
         raise AgentError(f"LLM provider error: {exc}") from exc
@@ -120,6 +123,7 @@ def complete_json(
     temperature: float = 0.6,
     max_tokens: int = 1500,
     retries: int | None = None,
+    model: str | None = None,
 ) -> LLMResult:
     """Chat completion parsed into a dict, retried on transient failures."""
     attempts = (settings.agent_max_retries if retries is None else retries) + 1
@@ -128,7 +132,11 @@ def complete_json(
     for attempt in range(1, attempts + 1):
         try:
             content, pt, ct = complete(
-                system_prompt, user_prompt, temperature=temperature, max_tokens=max_tokens
+                system_prompt,
+                user_prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                model=model,
             )
             data = extract_json(content)
             if data.get("_parse_error"):
@@ -159,12 +167,14 @@ def stream(
     *,
     temperature: float = 0.7,
     max_tokens: int | None = None,
+    model: str | None = None,
 ) -> Iterator[str]:
     """Yield incremental text deltas for a streaming completion."""
     client = get_client()
+    extra_body = settings.llm_extra_body()
     try:
         stream = client.chat.completions.create(
-            model=settings.ai_model_name,
+            model=model or settings.ai_model_name,
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -172,6 +182,7 @@ def stream(
             temperature=temperature,
             max_tokens=max_tokens or settings.stream_max_tokens,
             stream=True,
+            **({"extra_body": extra_body} if extra_body else {}),
         )
     except Exception as exc:
         raise AgentError(f"LLM provider error: {exc}") from exc

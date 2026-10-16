@@ -50,10 +50,13 @@ def persist_practice_questions(
     return stored
 
 
-def public_quiz(title: str, description: str, questions: list[PracticeQuestion]) -> PublicQuiz:
+def public_quiz(
+    title: str, description: str, questions: list[PracticeQuestion], kind: str = "mcq"
+) -> PublicQuiz:
     return PublicQuiz(
         title=title or "Interactive Practice",
         description=description or "",
+        kind=kind,
         questions=[
             PublicQuestion(
                 id=q.id,

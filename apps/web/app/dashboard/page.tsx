@@ -43,6 +43,7 @@ import {
 import { clearSession, getUser, setUser, isAuthenticated, type AuthUser } from '@/lib/auth';
 import { useI18n } from '@/lib/i18n/provider';
 import LocaleSwitcher from '@/components/LocaleSwitcher';
+import WordOrderGame from '@/components/WordOrderGame';
 
 type Tab = 'hub' | 'library' | 'companion' | 'progress' | 'profile' | 'settings';
 
@@ -122,6 +123,7 @@ export default function DashboardPage() {
   const [quizState, setQuizState] = useState<QuizState>({});
   const [inputMessage, setInputMessage] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [agentStatus, setAgentStatus] = useState('');
   const [chatHistoryOpen, setChatHistoryOpen] = useState(false);
   const [pastSessions, setPastSessions] = useState<SessionSummary[]>([]);
 
@@ -273,11 +275,14 @@ export default function DashboardPage() {
     if (!textToSend) setInputMessage('');
     setMessages((prev) => [...prev, { id: makeMessageId(), sender: 'user', text }]);
     setIsTyping(true);
+    setAgentStatus('');
     // The AI reply accumulates into a single bubble identified by this id.
     streamingIdRef.current = makeMessageId();
 
     await api.chat.stream(text, currentSessionId, {
+      onStatus: (status) => setAgentStatus(status),
       onDelta: (delta) => {
+        setAgentStatus('');
         const streamId = streamingIdRef.current;
         if (!streamId) return;
         setMessages((prev) => {
@@ -308,9 +313,11 @@ export default function DashboardPage() {
           { id: makeMessageId(), sender: 'ai', text: `⚠️ ${message}` },
         ]);
         setIsTyping(false);
+        setAgentStatus('');
       },
       onDone: () => {
         setIsTyping(false);
+        setAgentStatus('');
         streamingIdRef.current = null;
         void api.chat.sessions().then(setPastSessions).catch(() => {});
         void loadProgress();
@@ -906,6 +913,18 @@ export default function DashboardPage() {
                                 const qKey = `${msg.id}_${q.id}`;
                                 const state = quizState[qKey];
 
+                                if (msg.quiz?.kind === 'word_order') {
+                                  return (
+                                    <WordOrderGame
+                                      key={qKey}
+                                      question={q}
+                                      index={qIdx}
+                                      state={state}
+                                      onSubmit={(selected) => handleOptionClick(qKey, selected, q)}
+                                    />
+                                  );
+                                }
+
                                 return (
                                   <div key={qKey} className="bg-slate-950/80 border border-indigo-500/30 p-3.5 rounded-xl space-y-2.5">
                                     <p className="font-bold text-white text-xs">
@@ -960,10 +979,15 @@ export default function DashboardPage() {
 
                     {isTyping && (
                       <div className="flex justify-start">
-                        <div className="bg-slate-800 border border-white/10 rounded-2xl px-4 py-2.5 flex items-center gap-1.5">
-                          <span className="w-1.5 h-1.5 bg-indigo-400 rounded-full animate-bounce" />
-                          <span className="w-1.5 h-1.5 bg-indigo-400 rounded-full animate-bounce [animation-delay:0.2s]" />
-                          <span className="w-1.5 h-1.5 bg-indigo-400 rounded-full animate-bounce [animation-delay:0.4s]" />
+                        <div className="bg-slate-800 border border-white/10 rounded-2xl px-4 py-2.5 flex items-center gap-2">
+                          <span className="flex items-center gap-1.5">
+                            <span className="w-1.5 h-1.5 bg-indigo-400 rounded-full animate-bounce" />
+                            <span className="w-1.5 h-1.5 bg-indigo-400 rounded-full animate-bounce [animation-delay:0.2s]" />
+                            <span className="w-1.5 h-1.5 bg-indigo-400 rounded-full animate-bounce [animation-delay:0.4s]" />
+                          </span>
+                          {agentStatus && (
+                            <span className="text-[11px] text-slate-400">{agentStatus}</span>
+                          )}
                         </div>
                       </div>
                     )}

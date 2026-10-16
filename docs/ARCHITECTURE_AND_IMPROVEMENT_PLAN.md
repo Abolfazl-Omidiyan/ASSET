@@ -136,6 +136,18 @@ loop (completion 100%, avg accuracy 100%). New backend entrypoint:
 - `POST /progress/attempts` remains for backwards compatibility; the dashboard now
   grades through `/quiz/*` instead. Retire it once no client depends on it.
 
+### Tutor latency & chat activities (post-Phase 7)
+
+- **Tutor latency** — see [PERFORMANCE_AND_SCALING.md](PERFORMANCE_AND_SCALING.md#tutor-latency).
+  `AI_DISABLE_THINKING`, an instant `status` SSE acknowledgement, stricter intent
+  routing and a reused provider client cut quiz turns from ~17–19s to ~6–9s and
+  conversational time-to-first-token from ~8.7s to ~1–4s.
+- **Chat activities** — quizzes (`mcq`) and a drag-and-drop **word-order game**
+  (`word_order`) render inline in the chat with the answer key kept server-side.
+  See [CHAT_ACTIVITIES.md](CHAT_ACTIVITIES.md).
+- Deferred: splitting quiz turns into "stream the intro, then the quiz" (would
+  show words at ~1s but doubles LLM calls per turn).
+
 ---
 
 ## 0. How to use this document
