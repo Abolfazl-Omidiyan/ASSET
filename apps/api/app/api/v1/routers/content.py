@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.agents import orchestrator
+from app.agents import moderation, orchestrator
 from app.core.deps import get_current_user, get_db, require_role
 from app.models.user import User
 from app.schemas.content import GenerateContentRequest, ModuleOut, PublishRequest
-from app.services import content_service
+from app.services import content_service, observability
 
 router = APIRouter(prefix="/content", tags=["content"])
 
@@ -20,18 +20,43 @@ def generate_content(
     teacher: User = Depends(require_role("teacher", "admin")),
     db: Session = Depends(get_db),
 ) -> ModuleOut:
-    agent_payload, confidence = orchestrator.generate_module_content(
-        prompt=payload.prompt, level=payload.level, module_type=payload.module_type
+    """Run the Planner → Generator → Verifier pipeline and persist the module."""
+    observability.check_ceiling(db, teacher.id)
+
+    verdict = moderation.check(payload.prompt)
+    if verdict.flagged:
+        raise HTTPException(status_code=400, detail=verdict.reason)
+
+    outcome = orchestrator.build_module(
+        prompt=payload.prompt,
+        level=payload.level,
+        module_type=payload.module_type,
+        on_step=observability.step_recorder(db, user_id=teacher.id, flow="content"),
     )
+
+    # Screen the generated content before it reaches students.
+    content_verdict = moderation.check_agent_payload(outcome.payload)
+    if content_verdict.flagged:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Generated content was rejected by moderation: {content_verdict.reason}",
+        )
+
     return content_service.create_module(
         db,
         teacher_id=teacher.id,
         prompt=payload.prompt,
         module_type=payload.module_type,
         level=payload.level,
-        payload=agent_payload,
-        confidence=confidence,
+        payload=outcome.payload,
+        confidence=outcome.confidence,
         status="pending",
+        verification={
+            "status": outcome.status,
+            "score": outcome.verification.score,
+            "issues": outcome.issues,
+            "plan": outcome.plan.model_dump(),
+        },
     )
 
 
@@ -58,7 +83,7 @@ def get_content(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ModuleOut:
-    return content_service.get_module(db, module_id)
+    return content_service.get_module(db, module_id, user=current_user)
 
 
 @router.post("/{module_id}/status", response_model=ModuleOut)

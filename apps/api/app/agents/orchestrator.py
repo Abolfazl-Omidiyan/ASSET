@@ -1,78 +1,53 @@
 """Agent orchestration.
 
-Phase 4 grows this into a multi-agent pipeline (Planner → Generator → Verifier).
-For now it provides a hardened, structured LLM call used by the tutor and the
-teacher studio, replacing the single inline prompt from the old ``main.py``.
+Two flows live here:
+
+1. **Tutor** (student-facing) — single structured turn plus a streaming variant.
+2. **Content pipeline** (teacher-facing) — Planner → Generator → Verifier, with
+   bounded regeneration when the Verifier rejects a draft.
+
+The pipeline calls out to :mod:`app.agents.llm`; callers may pass an ``on_step``
+callback to record observability + cost data (see
+:mod:`app.services.observability`).
 """
 
 from __future__ import annotations
 
-import json
+import logging
 import re
-from typing import Any
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 
-from app.agents.providers import AgentError, get_client
+from app.agents import generator, planner, verifier
+from app.agents.llm import complete_json
+from app.agents.planner import CEFR_GUIDE, ModulePlan
 from app.core.config import settings
 from app.schemas.agent import AgentPayload
 from app.services.grading import normalize_agent_payload
 
-CEFR_GUIDE = {
-    "Beginner": "CEFR A1-A2: simple everyday vocabulary, short sentences, friendly explanations.",
-    "Intermediate": "CEFR B1-B2: business idioms, professional context, compound sentences.",
-    "Advanced": "CEFR C1-C2: nuanced diplomatic language, complex syntax, native-level expressions.",
-}
+logger = logging.getLogger("asset.agents.orchestrator")
 
-_JSON_FENCE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```")
+StepCallback = Callable[[dict], None]
 
-
-def _extract_json(raw: str) -> dict[str, Any]:
-    text = raw.strip()
-    match = _JSON_FENCE.search(text)
-    if match:
-        text = match.group(1).strip()
-    try:
-        parsed = json.loads(text)
-        return parsed if isinstance(parsed, dict) else {"text_response": str(parsed)}
-    except Exception:
-        return {"text_response": raw, "questions": []}
+_QUIZ_INTENT = re.compile(
+    r"\b(quiz|quizzes|test me|exam|game|word game|hangman|practice|exercise|"
+    r"challenge|play)\b",
+    re.IGNORECASE,
+)
 
 
-def _chat(prompt: str, system_prompt: str) -> AgentPayload:
-    """Single structured LLM call returning a normalized payload."""
-    client = get_client()
-    try:
-        completion = client.chat.completions.create(
-            model=settings.ai_model_name,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": prompt},
-            ],
-            temperature=0.6,
-            max_tokens=1500,
-        )
-    except Exception as exc:  # network, auth, provider errors
-        raise AgentError(f"LLM provider error: {exc}") from exc
-
-    message = completion.choices[0].message
-    content = getattr(message, "content", None) or ""
-    if not content:
-        content = getattr(message, "reasoning_content", None) or ""
-    if not content:
-        raise AgentError("The model returned an empty response.")
-
-    return normalize_agent_payload(_extract_json(str(content)))
+def wants_quiz(text: str) -> bool:
+    """Heuristic intent check: does this message ask for graded practice?"""
+    return bool(_QUIZ_INTENT.search(text or ""))
 
 
-def tutor_turn(
-    *,
-    prompt: str,
-    level: str,
-    name: str,
-    goals: str | None,
-    interests: str | None,
-    memory_context: str | None = None,
-) -> AgentPayload:
-    """Student-facing tutor reply (conversational turns + on-demand quizzes)."""
+# --- Tutor -------------------------------------------------------------------
+
+
+def _tutor_system_prompt(
+    *, level: str, name: str, goals: str | None, interests: str | None, memory_context: str | None
+) -> str:
     system_prompt = (
         f"You are ASSET's AI Language Guide tutoring {name}.\n"
         f"Learner benchmark: {CEFR_GUIDE.get(level, 'CEFR B1')}\n"
@@ -86,44 +61,174 @@ def tutor_turn(
         f"1. CASUAL CHAT: greet {name} warmly; keep `questions` an empty list.\n"
         "2. GAMES & QUIZZES: when asked to play a game or be quizzed, produce exactly 3 "
         "multiple-choice questions. Each question MUST have id, question, options (4), "
-        "answer (the exact option string) and explanation.\n"
+        "answer (the exact option string), explanation and skill.\n"
         "3. Respond ONLY with strict JSON:\n"
         '{"text_response": "reply", "title": "...", "questions": []}'
     )
-    return _chat(prompt, system_prompt)
+    return system_prompt
 
 
-def generate_module_content(
-    *, prompt: str, level: str, module_type: str
-) -> tuple[AgentPayload, float]:
-    """Teacher-facing content generation. Returns the payload and a confidence score."""
-    instruction = {
-        "quiz": "a graded multiple-choice quiz (6 questions)",
-        "game": "a gamified word challenge (5 questions)",
-        "lesson": "a structured lesson (explanatory text plus 3 check questions)",
-    }.get(module_type, "a learning activity")
+def tutor_turn(
+    *,
+    prompt: str,
+    level: str,
+    name: str,
+    goals: str | None,
+    interests: str | None,
+    memory_context: str | None = None,
+) -> tuple[AgentPayload, dict]:
+    """Student-facing tutor reply (conversational turns + on-demand quizzes)."""
+    system_prompt = _tutor_system_prompt(
+        level=level, name=name, goals=goals, interests=interests, memory_context=memory_context
+    )
+    result = complete_json(system_prompt, prompt, temperature=0.6, max_tokens=1500)
+    payload = normalize_agent_payload(result.data)
+    meta = {
+        "prompt_tokens": result.prompt_tokens,
+        "completion_tokens": result.completion_tokens,
+        "attempts": result.attempts,
+    }
+    return payload, meta
 
+
+def stream_tutor_reply(
+    *,
+    prompt: str,
+    level: str,
+    name: str,
+    goals: str | None,
+    interests: str | None,
+    memory_context: str | None = None,
+) -> Iterator[str]:
+    """Yield a plain-text conversational reply (no quiz JSON) for streaming."""
     system_prompt = (
-        "You are ASSET's Curriculum Generation agent.\n"
-        f"Target benchmark: {CEFR_GUIDE.get(level, 'CEFR B1')}\n"
-        f"Produce {instruction}.\n"
-        "Return ONLY strict JSON with keys: title, description, "
-        "text_response (the lesson/exam body, markdown allowed), questions[]. "
-        "Each question needs: id, question, options (4 choices), answer (exact option "
-        "text), explanation."
+        f"You are ASSET's AI Language Guide tutoring {name}. "
+        f"Learner benchmark: {CEFR_GUIDE.get(level, 'CEFR B1')}. "
+        f"Goals: '{goals or 'Professional English mastery'}'. "
+        f"Interests: '{interests or 'General technology & business'}'. "
     )
-    payload = _chat(prompt, system_prompt)
-    return payload, _estimate_confidence(payload)
+    if memory_context:
+        system_prompt += f"Prior tutoring memory: {memory_context}. "
+    system_prompt += (
+        "Reply conversationally in markdown. Be warm, concise (2-4 sentences), and "
+        "teaching-focused. Do not output JSON. If the learner wants a graded quiz or "
+        "game, invite them to tap a practice button."
+    )
+    from app.agents.llm import stream as _stream
+
+    yield from _stream(system_prompt, prompt, temperature=0.7)
 
 
-def _estimate_confidence(payload: AgentPayload) -> float:
-    """Cheap heuristic verifier (Phase 4 replaces with a dedicated Verifier agent)."""
-    if not payload.questions:
-        return 0.5 if payload.text_response else 0.0
-    well_formed = sum(
-        1
-        for q in payload.questions
-        if q.answer and q.options and len(q.options) >= 2 and q.explanation
+# --- Content pipeline --------------------------------------------------------
+
+
+@dataclass
+class PipelineOutcome:
+    payload: AgentPayload
+    plan: ModulePlan
+    verification: verifier.VerificationResult
+    confidence: float
+    status: str  # "verified" | "needs_review"
+    issues: list[dict] = field(default_factory=list)
+    steps: int = 0
+
+
+def build_module(
+    *,
+    prompt: str,
+    level: str,
+    module_type: str,
+    on_step: StepCallback | None = None,
+) -> PipelineOutcome:
+    """Run Planner → Generator → Verifier, regenerating once if rejected."""
+    steps = 0
+
+    def emit(step: str, agent: str, started: float, status: str, pt: int = 0, ct: int = 0) -> None:
+        if on_step is None:
+            return
+        on_step(
+            {
+                "step": step,
+                "agent": agent,
+                "status": status,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "prompt_tokens": pt,
+                "completion_tokens": ct,
+            }
+        )
+
+    # 1. Plan
+    started = time.perf_counter()
+    module_plan, pt, ct = planner.plan(prompt=prompt, level=level, module_type=module_type)
+    steps += 1
+    emit("plan", "planner", started, "ok", pt, ct)
+
+    extra_guidance: str | None = None
+    payload: AgentPayload | None = None
+    verification: verifier.VerificationResult | None = None
+
+    for attempt in range(2):  # initial + one regeneration
+        started = time.perf_counter()
+        payload, result = generator.generate(
+            plan=module_plan,
+            prompt=prompt,
+            level=level,
+            module_type=module_type,
+            extra_guidance=extra_guidance,
+        )
+        steps += 1
+        emit(
+            "generate" if attempt == 0 else "regenerate",
+            "generator",
+            started,
+            "ok",
+            result.prompt_tokens,
+            result.completion_tokens,
+        )
+
+        started = time.perf_counter()
+        verification = verifier.verify(payload=payload, level=level, module_type=module_type)
+        steps += 1
+        emit(
+            "verify",
+            "verifier",
+            started,
+            "passed" if verification.passed else "rejected",
+            verification.prompt_tokens,
+            verification.completion_tokens,
+        )
+
+        if verification.passed:
+            break
+
+        # Feed the verifier's errors back to the generator for one more try.
+        extra_guidance = "; ".join(
+            i.message for i in verification.issues if i.severity == "error"
+        ) or None
+
+    assert payload is not None and verification is not None  # loop always runs
+
+    status = "verified" if verification.passed else "needs_review"
+    logger.info(
+        "content pipeline finished",
+        extra={"status": status, "score": verification.score, "steps": steps},
     )
-    ratio = well_formed / len(payload.questions)
-    return round(min(0.99, 0.6 + 0.39 * ratio), 2)
+    return PipelineOutcome(
+        payload=payload,
+        plan=module_plan,
+        verification=verification,
+        confidence=verification.score,
+        status=status,
+        issues=[i.model_dump() for i in verification.issues],
+        steps=steps,
+    )
+
+
+__all__ = [
+    "tutor_turn",
+    "stream_tutor_reply",
+    "build_module",
+    "wants_quiz",
+    "PipelineOutcome",
+    "settings",
+]

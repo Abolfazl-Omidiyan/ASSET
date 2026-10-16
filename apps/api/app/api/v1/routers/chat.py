@@ -1,18 +1,31 @@
-"""Tutor chat endpoints — persistence + agent turn."""
+"""Tutor chat endpoints — persistence + agent turn (buffered and streamed)."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+import json
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from app.agents import orchestrator
+from app.agents import moderation, orchestrator
+from app.agents.providers import AgentError, AgentNotConfigured, is_configured
 from app.core.config import settings
 from app.core.deps import get_current_user, get_db
+from app.db.session import SessionLocal
 from app.models.user import User
 from app.schemas.chat import ChatMessageIn, ChatMessageOut, SessionSummary, TutorReply
-from app.services import chat_service, progress_service
+from app.services import chat_service, observability, progress_service, quiz_service
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+
+
+def _memory_context(db: Session, user_id: int) -> str | None:
+    memory = progress_service.get_memory(db, user_id)
+    if not memory:
+        return None
+    parts = [p for p in (memory.weakness_identified, memory.successful_strategy) if p]
+    return " | ".join(parts) or None
 
 
 @router.get("/sessions", response_model=list[SessionSummary])
@@ -39,27 +52,172 @@ def send_message(
     db: Session = Depends(get_db),
 ) -> TutorReply:
     """Persist the user's turn, run the tutor agent, persist and return the reply."""
+    observability.check_ceiling(db, current_user.id)
+
+    verdict = moderation.check(payload.text)
+    if verdict.flagged:
+        raise HTTPException(status_code=400, detail=verdict.reason)
+
     chat_service.add_message(db, current_user.id, payload.session_id, "user", payload.text)
 
-    memory = progress_service.get_memory(db, current_user.id)
-    memory_context = None
-    if memory:
-        parts = [p for p in (memory.weakness_identified, memory.successful_strategy) if p]
-        memory_context = " | ".join(parts) or None
-
-    agent_payload = orchestrator.tutor_turn(
+    agent_payload, meta = orchestrator.tutor_turn(
         prompt=payload.text,
         level=current_user.level,
         name=current_user.name,
         goals=current_user.goals,
         interests=current_user.interests,
-        memory_context=memory_context,
+        memory_context=_memory_context(db, current_user.id),
     )
 
-    chat_service.add_message(db, current_user.id, payload.session_id, "agent", agent_payload.text_response)
+    observability.record_run(
+        db,
+        user_id=current_user.id,
+        flow="tutor",
+        step="turn",
+        agent="tutor",
+        prompt_tokens=int(meta.get("prompt_tokens", 0)),
+        completion_tokens=int(meta.get("completion_tokens", 0)),
+    )
 
-    quiz = agent_payload if agent_payload.questions else None
-    return TutorReply(text=agent_payload.text_response, quiz=quiz, meta={"model": settings.ai_model_name})
+    chat_service.add_message(
+        db, current_user.id, payload.session_id, "agent", agent_payload.text_response
+    )
+
+    quiz = None
+    if agent_payload.questions:
+        stored = quiz_service.persist_practice_questions(
+            db,
+            learner_id=current_user.id,
+            session_id=payload.session_id,
+            payload=agent_payload,
+        )
+        quiz = quiz_service.public_quiz(
+            agent_payload.title, agent_payload.description, stored
+        )
+
+    return TutorReply(
+        text=agent_payload.text_response,
+        quiz=quiz,
+        meta={"model": settings.ai_model_name, "attempts": meta.get("attempts", 1)},
+    )
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@router.post("/stream")
+def stream_message(
+    payload: ChatMessageIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    """SSE variant of :func:`send_message`.
+
+    Conversational turns stream token deltas; quiz requests short-circuit to the
+    structured path and emit a single ``quiz`` event (so answers stay server-side).
+    """
+    if not is_configured():
+        raise AgentNotConfigured(
+            "No AI_API_KEY configured. Add it to apps/api/.env to enable agent generation."
+        )
+
+    observability.check_ceiling(db, current_user.id)
+    verdict = moderation.check(payload.text)
+    if verdict.flagged:
+        raise HTTPException(status_code=400, detail=verdict.reason)
+
+    chat_service.add_message(db, current_user.id, payload.session_id, "user", payload.text)
+
+    snapshot = {
+        "user_id": current_user.id,
+        "name": current_user.name,
+        "level": current_user.level,
+        "goals": current_user.goals,
+        "interests": current_user.interests,
+        "session_id": payload.session_id,
+        "text": payload.text,
+        "memory_context": _memory_context(db, current_user.id),
+    }
+
+    def event_stream():
+        session = SessionLocal()
+        try:
+            if orchestrator.wants_quiz(snapshot["text"]):
+                agent_payload, meta = orchestrator.tutor_turn(
+                    prompt=snapshot["text"],
+                    level=snapshot["level"],
+                    name=snapshot["name"],
+                    goals=snapshot["goals"],
+                    interests=snapshot["interests"],
+                    memory_context=snapshot["memory_context"],
+                )
+                observability.record_run(
+                    session,
+                    user_id=snapshot["user_id"],
+                    flow="tutor",
+                    step="turn",
+                    agent="tutor",
+                    prompt_tokens=int(meta.get("prompt_tokens", 0)),
+                    completion_tokens=int(meta.get("completion_tokens", 0)),
+                )
+                chat_service.add_message(
+                    session, snapshot["user_id"], snapshot["session_id"], "agent",
+                    agent_payload.text_response,
+                )
+                quiz = None
+                if agent_payload.questions:
+                    stored = quiz_service.persist_practice_questions(
+                        session,
+                        learner_id=snapshot["user_id"],
+                        session_id=snapshot["session_id"],
+                        payload=agent_payload,
+                    )
+                    quiz = quiz_service.public_quiz(
+                        agent_payload.title, agent_payload.description, stored
+                    )
+                yield _sse("delta", {"text": agent_payload.text_response})
+                if quiz is not None:
+                    yield _sse("quiz", quiz.model_dump())
+                yield _sse("done", {"text": agent_payload.text_response})
+                return
+
+            buffer: list[str] = []
+            for chunk in orchestrator.stream_tutor_reply(
+                prompt=snapshot["text"],
+                level=snapshot["level"],
+                name=snapshot["name"],
+                goals=snapshot["goals"],
+                interests=snapshot["interests"],
+                memory_context=snapshot["memory_context"],
+            ):
+                buffer.append(chunk)
+                yield _sse("delta", {"text": chunk})
+
+            full_text = "".join(buffer).strip() or "Let's keep practising!"
+            chat_service.add_message(
+                session, snapshot["user_id"], snapshot["session_id"], "agent", full_text
+            )
+            observability.record_run(
+                session,
+                user_id=snapshot["user_id"],
+                flow="tutor",
+                step="stream",
+                agent="tutor",
+            )
+            yield _sse("done", {"text": full_text})
+        except AgentError as exc:
+            yield _sse("error", {"detail": str(exc), "code": "agent_error"})
+        except Exception as exc:  # pragma: no cover - defensive
+            yield _sse("error", {"detail": f"Unexpected agent error: {exc}", "code": "agent_error"})
+        finally:
+            session.close()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/_limits")

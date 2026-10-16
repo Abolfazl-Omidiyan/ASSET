@@ -4,7 +4,7 @@
 > Transform English education with autonomous AI agents: teachers generate customized
 > lessons, games and exams in seconds; students get a fully adaptive learning loop.
 >
-> Status: **v2 — audit + target architecture + phased delivery (Phases 0–3 implemented)**
+> Status: **v2 — audit + target architecture + phased delivery (Phases 0–4 implemented)**
 > Scope: `apps/web` (Next.js 16 / React 19) and `apps/api` (FastAPI / SQLAlchemy).
 
 ---
@@ -22,23 +22,36 @@ production (SQLite for dev) · drive the whole roadmap.
 | 1 — Security & auth | ✅ Done | JWT access/refresh, `get_current_user` / `require_role`, IDOR fixed, CORS allow-list, `/health` sanitized, real error mapping (no masked failures), tests. |
 | 2 — Backend restructure | ✅ Done | `app/` package: routers → services → models/schemas; typed settings; Alembic baseline; API versioned under `/api/v1`. |
 | 3 — Frontend integration | ✅ Done | Typed `lib/api.ts`, session helpers + auth cookie, `proxy.ts` route gating (Next 16 `middleware`→`proxy`), login/signup/teacher-studio/dashboard rewired, logout, real progress & library data, attempts recorded server-side. |
-| 4 — Agent platform | ⏳ Next | Planner→Generator→Verifier pipeline, server-side grading storage, SSE streaming, surface agent memory. |
-| 5 — Classroom loop & analytics | ⏳ Planned | Class/Enrollment/Assignment models + teacher/student UIs. |
+| 4 — Agent platform | ✅ Done | Planner→Generator→Verifier pipeline (retries/timeouts, verifier repairs); **fully server-side grading** (answer keys never sent to learners); mastery + `LearnerAgentMemory` write/read; adaptive difficulty; SSE streaming tutor; moderation denylist; per-user daily LLM ceiling; agent-step observability (`agent_runs`). |
+| 5 — Classroom loop & analytics | ⏳ Next | Class/Enrollment/Assignment models + teacher/student UIs. |
 | 6 — DevOps, DB & performance | ⏳ Planned | Docker compose, CI, Postgres + Redis, observability. |
 | 7 — Scale & polish | ⏳ Planned | i18n, a11y audit, admin tooling, GDPR/data-export. |
 
-**Verification so far:** backend `pytest` → 12/12 green; `next build` succeeds
-(Proxy registered); live smoke test confirmed `/health`, signup, login,
-authorized `/users/me`, and `401` on a protected route. New backend entrypoint:
+**Verification so far:** backend `pytest` → 24/24 green (auth + grading + Phase 4
+agent-platform suite); `next build` succeeds (Proxy registered); live smoke tests
+confirmed: real pipeline generation (`confidence 0.99`, `verified`), teacher sees
+answer key / learner gets `null`, server-side grading (correct + incorrect +
+explanation), memory write, SSE streaming deltas, chat-quiz `quiz` event and
+practice-question grading. New backend entrypoint:
 `uvicorn app.main:app --reload --port 8000` (run from `apps/api`).
+
+**Phase 4 notes / conventions:**
+- New tables: `practice_questions` (server-side answer keys for chat quizzes),
+  `agent_runs` (observability + cost ledger). New columns:
+  `module_questions.skill`, `content_modules.verification`.
+- New endpoints: `POST /api/v1/quiz/practice/{id}/answer`,
+  `POST /api/v1/quiz/modules/{id}/answer`, `POST /api/v1/chat/stream` (SSE),
+  `GET /api/v1/progress/memory`, `GET /api/v1/progress/agent-runs`.
+- LLM access is centralized in `app/agents/llm.py` (structured JSON + streaming +
+  bounded retries). Provider-agnostic (OpenAI-compatible): currently NVIDIA NIM
+  via `AI_BASE_URL` + `AI_MODEL_NAME`.
 
 ### Deliberate follow-ups (tracked, not yet done)
 
-- Full decomposition of `dashboard/page.tsx` into `components/` (still one file, now wired to real data).
+- Full decomposition of `dashboard/page.tsx` into `components/` (still one file, now wired to real data + streaming).
 - Move refresh token from localStorage to an httpOnly cookie.
-- `POST /progress/attempts` is a bridge: chat-quiz answers are evaluated in the
-  browser for instant feedback, then recorded. Phase 4 stores question IDs and
-  grades fully server-side.
+- `POST /progress/attempts` remains for backwards compatibility; the dashboard now
+  grades through `/quiz/*` instead. Retire it once no client depends on it.
 
 ---
 
@@ -451,12 +464,12 @@ Estimates assume ~1 focused engineer. Each phase ends **green** (app runs, CI pa
 - [ ] **Read `node_modules/next/dist/docs/` before writing Next 16 code.**
 - **Accept:** no direct-fetch-in-page; dashboard files are small; protected routes redirect; Lighthouse a11y ≥ 90.
 
-### Phase 4 — Agent platform (2–3 weeks)
-- [ ] Orchestrator + Planner/Generator/Verifier agents with structured schemas + retries/timeouts.
-- [ ] Server-side grading + attempt persistence; remove answer key from client payloads.
-- [ ] Mastery model + `LearnerAgentMemory` write/read; adaptive difficulty policy.
-- [ ] SSE streaming tutor endpoint + frontend streaming UI.
-- [ ] Moderation + per-user cost ceilings; agent-step observability logs.
+### Phase 4 — Agent platform (2–3 weeks) — ✅ implemented
+- [x] Orchestrator + Planner/Generator/Verifier agents with structured schemas + retries/timeouts.
+- [x] Server-side grading + attempt persistence; remove answer key from client payloads.
+- [x] Mastery model + `LearnerAgentMemory` write/read; adaptive difficulty policy.
+- [x] SSE streaming tutor endpoint + frontend streaming UI.
+- [x] Moderation + per-user cost ceilings; agent-step observability logs.
 - **Accept:** teacher prompt → verified published Module in DB; student attempt → grading + mastery + level change, all persisted.
 
 ### Phase 5 — Classroom loop & real analytics (1–2 weeks)
@@ -501,9 +514,11 @@ Estimates assume ~1 focused engineer. Each phase ends **green** (app runs, CI pa
 
 **Still open (will confirm as we reach the relevant phase):**
 
-5. **LLM provider** — which provider/model to optimize for (affects structured-output
-   and streaming implementation in Phase 4). Current default: OpenAI-compatible via
-   `AI_BASE_URL` + `AI_MODEL_NAME`.
+5. **LLM provider** — *resolved in practice for Phase 4:* the implementation is
+   provider-agnostic via the OpenAI-compatible interface in `app/agents/llm.py`
+   (`AI_BASE_URL` + `AI_MODEL_NAME`); the running dev config targets NVIDIA NIM
+   (`nvidia/nemotron-3-super-120b-a12b`). Structured-JSON parsing is defensive, so
+   switching to OpenAI/Anthropic-compatible endpoints needs no code change.
 6. **Compliance** — any student-data regime (GDPR/KVKK/COPPA) to design for from day one?
 
 ---

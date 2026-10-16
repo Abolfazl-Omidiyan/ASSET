@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -14,8 +15,10 @@ class QuestionOut(BaseModel):
     position: int
     question: str
     options: list[str] = Field(default_factory=list)
-    answer: str
+    # ``answer`` and ``explanation`` are withheld from learner payloads (None).
+    answer: str | None = None
     explanation: str | None = None
+    skill: str | None = None
 
 
 class ModuleOut(BaseModel):
@@ -32,6 +35,8 @@ class ModuleOut(BaseModel):
     status: str
     created_by: int
     created_at: datetime | None = None
+    # Verifier output (score/issues/plan). Only exposed to teachers/admins.
+    verification: dict[str, Any] | None = None
     questions: list[QuestionOut] = Field(default_factory=list)
 
 

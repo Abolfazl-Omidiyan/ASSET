@@ -6,6 +6,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.schemas.quiz import PublicQuiz
+
 
 class Question(BaseModel):
     id: int | str | None = None
@@ -13,6 +15,8 @@ class Question(BaseModel):
     options: list[str] = Field(default_factory=list)
     answer: str = ""
     explanation: str = ""
+    # Short mastery label ("Past Perfect", "Vocabulary", ...) used for analytics.
+    skill: str | None = None
 
 
 class AgentPayload(BaseModel):
@@ -34,5 +38,6 @@ class GenerateRequest(BaseModel):
 
 class GenerateResponse(BaseModel):
     status: str = "success"
-    data: AgentPayload
+    text: str
+    quiz: PublicQuiz | None = None
     meta: dict[str, Any] | None = None

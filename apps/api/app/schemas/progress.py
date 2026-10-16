@@ -36,6 +36,15 @@ class ProgressOut(BaseModel):
     skills: list[MasteryOut] = []
 
 
+class MemoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    weakness_identified: str | None = None
+    successful_strategy: str | None = None
+    interaction_count: int = 0
+    updated_at: datetime | None = None
+
+
 class RecordAttemptRequest(BaseModel):
     skill: str | None = Field(default=None, max_length=100)
     is_correct: bool = False

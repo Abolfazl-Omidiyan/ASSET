@@ -3,6 +3,8 @@
 from app.db.base import Base
 from app.models.chat import ChatHistory
 from app.models.content import ContentModule, ModuleQuestion
+from app.models.observability import AgentRun
+from app.models.practice import PracticeQuestion
 from app.models.progress import Attempt, LearnerAgentMemory, SkillMastery
 from app.models.user import User
 
@@ -12,6 +14,8 @@ __all__ = [
     "ChatHistory",
     "ContentModule",
     "ModuleQuestion",
+    "PracticeQuestion",
+    "AgentRun",
     "Attempt",
     "LearnerAgentMemory",
     "SkillMastery",

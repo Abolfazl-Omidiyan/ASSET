@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.schemas.agent import AgentPayload
+from app.schemas.quiz import PublicQuiz
 
 
 class ChatMessageIn(BaseModel):
@@ -26,9 +26,13 @@ class SessionSummary(BaseModel):
 
 
 class TutorReply(BaseModel):
-    """Response returned by the tutor agent for a single turn."""
+    """Response returned by the tutor agent for a single turn.
+
+    ``quiz`` is answer-key-free: the client submits answers to
+    ``POST /api/v1/quiz/practice/{question_id}/answer`` for server grading.
+    """
 
     sender: str = "agent"
     text: str
-    quiz: AgentPayload | None = None
+    quiz: PublicQuiz | None = None
     meta: dict[str, Any] | None = None

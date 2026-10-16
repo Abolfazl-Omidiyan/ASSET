@@ -29,6 +29,8 @@ class ContentModule(Base):
     source_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="draft", nullable=False)  # draft|pending|published
+    # JSON: verifier score/issues/plan captured during the agent pipeline.
+    verification: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
 
@@ -49,5 +51,6 @@ class ModuleQuestion(Base):
     options: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON-encoded list
     answer: Mapped[str] = mapped_column(Text, nullable=False)
     explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    skill: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     module: Mapped[ContentModule] = relationship(back_populates="questions")

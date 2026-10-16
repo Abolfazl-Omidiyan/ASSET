@@ -29,10 +29,9 @@ import {
 
 import {
   api,
-  ApiError,
-  type AgentPayload,
   type ContentModule,
   type Progress,
+  type PublicQuiz,
   type SessionSummary,
 } from '@/lib/api';
 import { clearSession, getUser, setUser, isAuthenticated, type AuthUser } from '@/lib/auth';
@@ -42,11 +41,17 @@ type Tab = 'hub' | 'library' | 'companion' | 'progress' | 'profile' | 'settings'
 interface ChatMessage {
   sender: string;
   text: string;
-  quiz?: AgentPayload;
+  quiz?: PublicQuiz;
 }
 
 interface QuizState {
-  [key: string]: { selected: string; evaluated: boolean; correct: boolean; resolvedAnswer: string };
+  [key: string]: {
+    selected: string;
+    evaluated: boolean;
+    correct: boolean;
+    resolvedAnswer: string;
+    explanation?: string | null;
+  };
 }
 
 export default function DashboardPage() {
@@ -83,6 +88,7 @@ export default function DashboardPage() {
   const [pastSessions, setPastSessions] = useState<SessionSummary[]>([]);
 
   const chatFeedRef = useRef<HTMLDivElement>(null);
+  const streamingIndexRef = useRef<number | null>(null);
 
   useEffect(() => {
     const el = chatFeedRef.current;
@@ -139,9 +145,13 @@ export default function DashboardPage() {
     }
     const current = getUser();
     if (current) {
+      // localStorage is only available on the client, so this sync happens in an
+      // effect by necessity (a lazy initializer would break SSR hydration).
+      /* eslint-disable react-hooks/set-state-in-effect */
       setUserState(current);
       setEditGoals(current.goals || '');
       setEditInterests(current.interests || '');
+      /* eslint-enable react-hooks/set-state-in-effect */
     }
     void Promise.allSettled([loadSessions(), loadContent(), loadProgress()]);
   }, [router, loadSessions, loadContent, loadProgress]);
@@ -159,74 +169,102 @@ export default function DashboardPage() {
     setChatHistoryOpen(false);
   };
 
-  const resolveCorrectAnswer = (q: AgentPayload['questions'][number]): string =>
-    String(q.answer || q.options?.[0] || '').trim();
-
-  const checkAnswerMatch = (selected: string, targetAnswer: string): boolean => {
-    if (!selected || !targetAnswer) return false;
-    const sel = selected.trim().toLowerCase();
-    const ans = targetAnswer.trim().toLowerCase();
-    if (sel === ans) return true;
-
-    const stripPrefix = (str: string) => str.replace(/^[a-d0-9][)\).:\-\s]+/i, '').trim();
-    if (stripPrefix(sel) === stripPrefix(ans)) return true;
-
-    const matchLetter = (str: string) => {
-      const m = str.match(/^([a-d])[)\).:\-\s]/i);
-      return m ? m[1].toLowerCase() : null;
-    };
-    const selLetter = matchLetter(sel);
-    const ansLetter = ans.length === 1 ? ans : matchLetter(ans);
-    if (selLetter && ansLetter && selLetter === ansLetter) return true;
-
-    return sel.includes(ans) || ans.includes(sel);
-  };
-
-  const handleOptionClick = (qKey: string, selectedOption: string, q: AgentPayload['questions'][number]) => {
-    const canonicalAnswer = resolveCorrectAnswer(q);
-    const isCorrect = checkAnswerMatch(selectedOption, canonicalAnswer);
-
+  const handleOptionClick = async (
+    qKey: string,
+    selectedOption: string,
+    question: PublicQuiz['questions'][number],
+  ) => {
+    // Optimistically lock the question, then let the server grade it.
     setQuizState((prev) => ({
       ...prev,
-      [qKey]: { selected: selectedOption, evaluated: true, correct: isCorrect, resolvedAnswer: canonicalAnswer },
+      [qKey]: {
+        selected: selectedOption,
+        evaluated: true,
+        correct: false,
+        resolvedAnswer: '',
+      },
     }));
 
-    // Persist the outcome so analytics & mastery are real (server-side record).
-    void api.progress
-      .record({
-        skill: (q as { skill?: string }).skill || 'General',
-        is_correct: isCorrect,
-        given_answer: selectedOption,
-        session_id: currentSessionId,
-      })
-      .then(loadProgress)
-      .catch(() => {});
+    try {
+      const result = await api.quiz.answerPractice(question.id, selectedOption);
+      setQuizState((prev) => ({
+        ...prev,
+        [qKey]: {
+          selected: selectedOption,
+          evaluated: true,
+          correct: result.is_correct,
+          resolvedAnswer: result.correct_answer,
+          explanation: result.explanation,
+        },
+      }));
+      void loadProgress();
+      if (result.level_changed) {
+        setUserState((prev) => {
+          const next = { ...prev, level: result.level };
+          setUser(next);
+          return next;
+        });
+      }
+    } catch {
+      setQuizState((prev) => ({
+        ...prev,
+        [qKey]: {
+          selected: selectedOption,
+          evaluated: true,
+          correct: false,
+          resolvedAnswer: '',
+          explanation: 'Grading failed — please try again.',
+        },
+      }));
+    }
   };
 
   const handleSendMessage = async (textToSend?: string) => {
     const text = (textToSend ?? inputMessage).trim();
     if (!text) return;
 
-    setMessages((prev) => [...prev, { sender: 'user', text }]);
     if (!textToSend) setInputMessage('');
+    setMessages((prev) => [...prev, { sender: 'user', text }]);
     setIsTyping(true);
+    streamingIndexRef.current = null;
 
-    try {
-      const reply = await api.chat.send(text, currentSessionId);
-      setMessages((prev) => [
-        ...prev,
-        { sender: 'ai', text: reply.text, quiz: reply.quiz ?? undefined },
-      ]);
-      void api.chat.sessions().then(setPastSessions).catch(() => {});
-    } catch (err) {
-      const message =
-        err instanceof ApiError
-          ? err.message
-          : 'Unable to reach the agent core right now. Please verify the API is running.';
-      setMessages((prev) => [...prev, { sender: 'ai', text: `⚠️ ${message}` }]);
-    } finally {
-      setIsTyping(false);
-    }
+    await api.chat.stream(text, currentSessionId, {
+      onDelta: (delta) => {
+        setMessages((prev) => {
+          const idx = streamingIndexRef.current;
+          if (idx === null) {
+            streamingIndexRef.current = prev.length;
+            return [...prev, { sender: 'ai', text: delta }];
+          }
+          const next = [...prev];
+          next[idx] = { ...next[idx], text: next[idx].text + delta };
+          return next;
+        });
+      },
+      onQuiz: (quiz) => {
+        setMessages((prev) => {
+          const idx = streamingIndexRef.current;
+          if (idx === null) {
+            streamingIndexRef.current = prev.length;
+            return [...prev, { sender: 'ai', text: quiz.description || 'Here is your quiz.', quiz }];
+          }
+          const next = [...prev];
+          next[idx] = { ...next[idx], quiz: { ...quiz, questions: [...quiz.questions] } };
+          return next;
+        });
+      },
+      onError: (message) => {
+        setMessages((prev) => [...prev, { sender: 'ai', text: `⚠️ ${message}` }]);
+        setIsTyping(false);
+      },
+      onDone: () => {
+        setIsTyping(false);
+        void api.chat.sessions().then(setPastSessions).catch(() => {});
+        void loadProgress();
+      },
+    });
+
+    setIsTyping(false);
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -594,9 +632,8 @@ export default function DashboardPage() {
                               )}
 
                               {msg.quiz.questions.map((q, qIdx) => {
-                                const qKey = `${idx}_${q.id ?? qIdx}`;
+                                const qKey = `${idx}_${q.id}`;
                                 const state = quizState[qKey];
-                                const canonicalAns = resolveCorrectAnswer(q);
 
                                 return (
                                   <div key={qKey} className="bg-slate-950/80 border border-indigo-500/30 p-3.5 rounded-xl space-y-2.5">
@@ -608,7 +645,7 @@ export default function DashboardPage() {
                                       {q.options.map((opt, optIdx) => {
                                         let btnStyle = 'bg-slate-900 hover:bg-indigo-600/30 border-white/10 text-slate-300';
                                         if (state?.evaluated) {
-                                          if (checkAnswerMatch(opt, canonicalAns)) {
+                                          if (opt === state.resolvedAnswer) {
                                             btnStyle = 'bg-emerald-600/30 border-emerald-500 text-emerald-300 font-bold';
                                           } else if (opt === state.selected) {
                                             btnStyle = 'bg-rose-600/30 border-rose-500 text-rose-300';
@@ -634,9 +671,9 @@ export default function DashboardPage() {
                                             ? '🎉 Correct Answer!'
                                             : `❌ Incorrect. Correct answer: ${state.resolvedAnswer}`}
                                         </p>
-                                        {q.explanation && (
+                                        {state.explanation && (
                                           <p className="text-slate-400 mt-1">
-                                            <strong className="text-slate-300">Explanation:</strong> {q.explanation}
+                                            <strong className="text-slate-300">Explanation:</strong> {state.explanation}
                                           </p>
                                         )}
                                       </div>

@@ -55,6 +55,22 @@ class Settings(BaseSettings):
     max_chat_history: int = 12
     max_prompt_len: int = 4000
 
+    # --- Agent platform (Phase 4) ---
+    agent_max_retries: int = 2
+    agent_retry_backoff_s: float = 1.5
+    # Per-user, per-UTC-day ceiling on LLM calls (cost protection).
+    max_daily_agent_calls: int = 300
+    # Local moderation denylist on prompts + generated content.
+    enable_moderation: bool = True
+    # Off by default to keep generation cheap; the Verifier is deterministic.
+    enable_llm_verifier: bool = False
+    # Adaptive difficulty policy thresholds.
+    level_min_attempts: int = 10
+    level_promote_accuracy: int = 85
+    level_demote_accuracy: int = 45
+    # Streaming tutor guardrails.
+    stream_max_tokens: int = 800
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def _split_cors_origins(cls, value: object) -> object:

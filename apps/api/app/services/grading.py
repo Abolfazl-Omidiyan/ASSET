@@ -10,6 +10,20 @@ from typing import Any
 
 from app.schemas.agent import AgentPayload, Question
 
+_OPTION_PREFIX = re.compile(r"^[a-d0-9][\).\:\-\s]+")
+_LETTER_ONLY = re.compile(r"^[a-d]$")
+
+
+def _strip_option_prefix(value: str) -> str:
+    return _OPTION_PREFIX.sub("", value).strip()
+
+
+def _leading_letter(value: str) -> str | None:
+    if _LETTER_ONLY.match(value):
+        return value
+    match = re.match(r"^([a-d])[\).\:\-\s]", value)
+    return match.group(1) if match else None
+
 
 def normalize_agent_payload(raw_data: Any) -> AgentPayload:
     """Coerce loosely-structured LLM JSON into a strict :class:`AgentPayload`.
@@ -74,6 +88,7 @@ def normalize_agent_payload(raw_data: Any) -> AgentPayload:
                 options=options,
                 answer=str(correct).strip(),
                 explanation=str(explanation).strip(),
+                skill=str(q.get("skill") or q.get("topic") or "").strip() or None,
             )
         )
 
@@ -99,24 +114,26 @@ def resolve_correct_answer(question: Question | dict[str, Any]) -> str:
 
 
 def answers_match(selected: str, target: str) -> bool:
-    """Lenient comparison so "A) foo" == "foo" == "A"."""
+    """Compare a selected option with the correct answer.
+
+    Handles the common formats models emit ("A) foo", "B", "foo"). Deliberately
+    *strict*: no substring matching, so "finished" never grades as correct for
+    "had finished".
+    """
     if not selected or not target:
         return False
     sel, ans = selected.strip().lower(), target.strip().lower()
     if sel == ans:
         return True
 
-    strip_prefix = lambda s: re.sub(r"^[a-d0-9][\).\:\-\s]+", "", s).strip()  # noqa: E731
-    if strip_prefix(sel) == strip_prefix(ans):
+    sel_stripped = _strip_option_prefix(sel)
+    ans_stripped = _strip_option_prefix(ans)
+    if sel_stripped and ans_stripped and sel_stripped == ans_stripped:
         return True
 
-    def letter(s: str) -> str | None:
-        m = re.match(r"^([a-d])[\).\:\-\s]", s)
-        return m.group(1) if m else None
-
-    sel_l = letter(sel)
-    ans_l = ans if len(ans) == 1 else letter(ans)
-    if sel_l and ans_l and sel_l == ans_l:
+    sel_letter = _leading_letter(sel)
+    ans_letter = _leading_letter(ans)
+    if sel_letter and ans_letter and sel_letter == ans_letter:
         return True
 
-    return sel in ans or ans in sel
+    return False

@@ -1,0 +1,195 @@
+"""Server-side quiz persistence + grading.
+
+This is the heart of Phase 4's grading fix: the answer key never leaves the
+server. Chat quizzes are stored as :class:`PracticeQuestion` rows; published
+module questions already live in ``module_questions``. Both are graded here and
+feed mastery, agent memory and adaptive difficulty.
+"""
+
+from __future__ import annotations
+
+import json
+
+from fastapi import HTTPException, status
+from sqlalchemy.orm import Session
+
+from app.models.content import ContentModule, ModuleQuestion
+from app.models.practice import PracticeQuestion
+from app.models.user import User
+from app.schemas.agent import AgentPayload
+from app.schemas.progress import MasteryOut
+from app.schemas.quiz import GradeResult, PublicQuestion, PublicQuiz
+from app.services import adaptive, progress_service
+from app.services.grading import answers_match
+
+
+# --- Persistence -------------------------------------------------------------
+
+def persist_practice_questions(
+    db: Session, *, learner_id: int, session_id: str, payload: AgentPayload
+) -> list[PracticeQuestion]:
+    """Store an on-the-fly chat quiz so it can be graded server-side."""
+    stored: list[PracticeQuestion] = []
+    for idx, question in enumerate(payload.questions):
+        row = PracticeQuestion(
+            learner_id=learner_id,
+            session_id=session_id,
+            position=idx,
+            skill=question.skill,
+            question=question.question,
+            options=json.dumps(question.options),
+            answer=question.answer,
+            explanation=question.explanation,
+        )
+        db.add(row)
+        stored.append(row)
+    if stored:
+        db.commit()
+        for row in stored:
+            db.refresh(row)
+    return stored
+
+
+def public_quiz(title: str, description: str, questions: list[PracticeQuestion]) -> PublicQuiz:
+    return PublicQuiz(
+        title=title or "Interactive Practice",
+        description=description or "",
+        questions=[
+            PublicQuestion(
+                id=q.id,
+                question=q.question,
+                options=json.loads(q.options) if q.options else [],
+                skill=q.skill,
+                position=q.position,
+                source="practice",
+            )
+            for q in sorted(questions, key=lambda q: q.position)
+        ],
+    )
+
+
+# --- Grading -----------------------------------------------------------------
+
+def _mastery_for(progress, skill: str | None) -> MasteryOut | None:
+    if not skill:
+        return None
+    return next((s for s in progress.skills if s.skill == skill), None)
+
+
+def _finalize(
+    db: Session,
+    learner: User,
+    *,
+    is_correct: bool,
+    skill: str | None,
+    given_answer: str,
+    session_id: str | None = None,
+    module_id: int | None = None,
+    module_question_id: int | None = None,
+) -> GradeResult:
+    progress_service.record_attempt(
+        db,
+        learner_id=learner.id,
+        is_correct=is_correct,
+        skill=skill,
+        given_answer=given_answer,
+        session_id=session_id,
+        module_id=module_id,
+        module_question_id=module_question_id,
+    )
+
+    # Long-term agent memory: remember what helps and what hurts.
+    if skill:
+        if is_correct:
+            progress_service.upsert_memory(
+                db, learner_id=learner.id, strategy=f"Responds well to {skill} practice"
+            )
+        else:
+            progress_service.upsert_memory(
+                db, learner_id=learner.id, weakness=f"Needs work on {skill}"
+            )
+
+    progress = progress_service.get_progress(db, learner.id)
+    new_level, changed = adaptive.evaluate_level_change(
+        current_level=learner.level,
+        total_attempts=progress.total_attempts,
+        accuracy=progress.accuracy,
+    )
+    if changed:
+        learner.level = new_level
+        db.commit()
+
+    return GradeResult(
+        question_id=0,
+        source="practice",
+        is_correct=is_correct,
+        correct_answer="",
+        explanation=None,
+        skill=skill,
+        mastery=_mastery_for(progress, skill),
+        level=learner.level,
+        level_changed=changed,
+        xp_awarded=progress_service.XP_PER_CORRECT if is_correct else 0,
+    )
+
+
+def grade_practice(
+    db: Session, learner: User, *, question_id: int, selected: str
+) -> GradeResult:
+    question = db.get(PracticeQuestion, question_id)
+    if question is None or question.learner_id != learner.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
+
+    is_correct = answers_match(selected, question.answer)
+    skill = question.skill or "General"
+    result = _finalize(
+        db,
+        learner,
+        is_correct=is_correct,
+        skill=skill,
+        given_answer=selected,
+        session_id=question.session_id,
+    )
+    return result.model_copy(
+        update={
+            "question_id": question.id,
+            "source": "practice",
+            "correct_answer": question.answer,
+            "explanation": question.explanation,
+        }
+    )
+
+
+def grade_module(
+    db: Session, learner: User, *, question_id: int, selected: str
+) -> GradeResult:
+    question = db.get(ModuleQuestion, question_id)
+    if question is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
+
+    module = db.get(ContentModule, question.module_id)
+    if module is None or module.status != "published":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Question is not available for practice",
+        )
+
+    is_correct = answers_match(selected, question.answer)
+    skill = question.skill or module.topic or module.module_type.title()
+    result = _finalize(
+        db,
+        learner,
+        is_correct=is_correct,
+        skill=skill,
+        given_answer=selected,
+        module_id=module.id,
+        module_question_id=question.id,
+    )
+    return result.model_copy(
+        update={
+            "question_id": question.id,
+            "source": "module",
+            "correct_answer": question.answer,
+            "explanation": question.explanation,
+        }
+    )

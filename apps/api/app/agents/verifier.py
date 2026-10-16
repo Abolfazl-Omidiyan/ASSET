@@ -1,0 +1,169 @@
+"""Verifier agent.
+
+Checks a generated payload for structural correctness and repairs what it can
+(answer text that is really an option letter, answers not present in options,
+missing explanations, wrong question count). Deterministic and free — the
+optional LLM review lives behind ``ENABLE_LLM_VERIFIER``.
+"""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+from app.agents.llm import complete_json
+from app.agents.planner import expected_question_count
+from app.core.config import settings
+from app.schemas.agent import AgentPayload, Question
+from app.services.grading import answers_match
+
+PASS_THRESHOLD = 0.7
+MIN_OPTIONS = 2
+
+
+class VerificationIssue(BaseModel):
+    severity: str  # "error" | "warning"
+    message: str
+    question_index: int | None = None
+
+
+class VerificationResult(BaseModel):
+    score: float
+    passed: bool
+    issues: list[VerificationIssue] = Field(default_factory=list)
+    repaired: bool = False
+    payload: AgentPayload
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+
+def _repair_question(question: Question) -> tuple[Question, list[VerificationIssue]]:
+    issues: list[VerificationIssue] = []
+
+    # Deduplicate options while preserving order.
+    seen: set[str] = set()
+    unique_options: list[str] = []
+    for opt in question.options:
+        key = opt.strip().lower()
+        if key and key not in seen:
+            seen.add(key)
+            unique_options.append(opt.strip())
+    if len(unique_options) != len(question.options):
+        issues.append(
+            VerificationIssue(severity="warning", message="Removed duplicate/empty options")
+        )
+    question.options = unique_options
+
+    # If the answer is an option letter ("B") or prefixed ("B) foo"), resolve it.
+    if question.answer and question.options:
+        if not any(answers_match(question.answer, opt) for opt in question.options):
+            letter = question.answer.strip().lower()[:1]
+            if letter in "abcd":
+                index = ord(letter) - ord("a")
+                if 0 <= index < len(question.options):
+                    question.answer = question.options[index]
+                    issues.append(
+                        VerificationIssue(
+                            severity="warning",
+                            message="Resolved letter answer to option text",
+                        )
+                    )
+
+    if not question.options or len(question.options) < MIN_OPTIONS:
+        issues.append(
+            VerificationIssue(
+                severity="error", message="Question needs at least 2 options"
+            )
+        )
+    elif not question.answer or not any(
+        answers_match(question.answer, opt) for opt in question.options
+    ):
+        issues.append(
+            VerificationIssue(
+                severity="error",
+                message="Correct answer does not match any option",
+                question_index=None,
+            )
+        )
+
+    if not question.explanation:
+        issues.append(
+            VerificationIssue(severity="warning", message="Missing explanation")
+        )
+    if not question.skill:
+        question.skill = question.skill or None
+
+    return question, issues
+
+
+def _llm_review(payload: AgentPayload) -> list[VerificationIssue]:
+    """Optional semantic review (off by default to control cost)."""
+    system = (
+        "You are ASSET's Verifier agent. Review the quiz for factual/linguistic "
+        'errors. Return ONLY strict JSON: {"issues": [{"severity": "warning", '
+        '"message": "..."}]}. Return an empty list if it is correct.'
+    )
+    import json
+
+    user = json.dumps(payload.model_dump(), ensure_ascii=False)[:6000]
+    try:
+        result = complete_json(system, user, temperature=0.0, max_tokens=600, retries=0)
+    except Exception:
+        return []
+    raw_issues = result.data.get("issues")
+    if not isinstance(raw_issues, list):
+        return []
+    return [
+        VerificationIssue(
+            severity=str(item.get("severity") or "warning"),
+            message=str(item.get("message") or "").strip(),
+        )
+        for item in raw_issues
+        if isinstance(item, dict) and str(item.get("message") or "").strip()
+    ]
+
+
+def verify(*, payload: AgentPayload, level: str, module_type: str) -> VerificationResult:
+    issues: list[VerificationIssue] = []
+    repaired = False
+
+    if not payload.text_response.strip():
+        issues.append(VerificationIssue(severity="warning", message="Empty body text"))
+
+    expected = expected_question_count(module_type)
+    if len(payload.questions) != expected:
+        issues.append(
+            VerificationIssue(
+                severity="warning",
+                message=f"Expected {expected} questions, got {len(payload.questions)}",
+            )
+        )
+
+    for idx, question in enumerate(payload.questions):
+        fixed, q_issues = _repair_question(question)
+        for issue in q_issues:
+            if issue.question_index is None:
+                issue = issue.model_copy(update={"question_index": idx})
+            issues.append(issue)
+            if issue.severity == "warning":
+                repaired = True
+        payload.questions[idx] = fixed
+
+    if settings.enable_llm_verifier:
+        issues.extend(_llm_review(payload))
+
+    errors = sum(1 for i in issues if i.severity == "error")
+    warnings = sum(1 for i in issues if i.severity == "warning")
+
+    # Score: start at 1.0, penalize errors hard and warnings lightly.
+    score = max(0.0, 1.0 - (0.35 * errors) - (0.06 * warnings))
+    if not payload.questions:
+        score = min(score, 0.4)
+    score = round(min(0.99, score), 2)
+
+    return VerificationResult(
+        score=score,
+        passed=errors == 0 and score >= PASS_THRESHOLD,
+        issues=issues,
+        repaired=repaired,
+        payload=payload,
+    )

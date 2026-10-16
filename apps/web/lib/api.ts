@@ -86,11 +86,40 @@ export interface AgentPayload {
   questions: Question[];
 }
 
+/** A question safe to show a learner — no answer key. */
+export interface PublicQuestion {
+  id: number;
+  question: string;
+  options: string[];
+  skill?: string | null;
+  position: number;
+  source: string; // "practice" | "module"
+}
+
+export interface PublicQuiz {
+  title: string;
+  description: string;
+  questions: PublicQuestion[];
+}
+
 export interface TutorReply {
   sender: string;
   text: string;
-  quiz: AgentPayload | null;
+  quiz: PublicQuiz | null;
   meta?: Record<string, unknown> | null;
+}
+
+export interface GradeResult {
+  question_id: number;
+  source: string;
+  is_correct: boolean;
+  correct_answer: string;
+  explanation?: string | null;
+  skill?: string | null;
+  mastery?: Mastery | null;
+  level: string;
+  level_changed: boolean;
+  xp_awarded: number;
 }
 
 export interface ChatMessage {
@@ -109,8 +138,9 @@ export interface ModuleQuestion {
   position: number;
   question: string;
   options: string[];
-  answer: string;
+  answer: string | null;
   explanation?: string | null;
+  skill?: string | null;
 }
 
 export interface ContentModule {
@@ -125,6 +155,7 @@ export interface ContentModule {
   status: string;
   created_by: number;
   created_at?: string | null;
+  verification?: Record<string, unknown> | null;
   questions: ModuleQuestion[];
 }
 
@@ -144,7 +175,91 @@ export interface Progress {
   skills: Mastery[];
 }
 
+export interface AgentMemory {
+  weakness_identified?: string | null;
+  successful_strategy?: string | null;
+  interaction_count: number;
+  updated_at?: string | null;
+}
+
+export interface StreamHandlers {
+  onDelta?: (text: string) => void;
+  onQuiz?: (quiz: PublicQuiz) => void;
+  onDone?: (text: string) => void;
+  onError?: (message: string, code?: string) => void;
+}
+
 const API = "/api/v1";
+
+/**
+ * POST an SSE request and dispatch parsed events. EventSource can't POST or set
+ * an Authorization header, so we read the response body stream ourselves.
+ */
+async function streamRequest(
+  path: string,
+  body: unknown,
+  handlers: StreamHandlers,
+): Promise<void> {
+  const tokens = getTokens();
+  const res = await fetch(path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+      ...(tokens?.access_token ? { Authorization: `Bearer ${tokens.access_token}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (!res.ok || !res.body) {
+    let detail = `Request failed (${res.status})`;
+    try {
+      const payload = await res.json();
+      if (payload?.detail) detail = String(payload.detail);
+    } catch {
+      /* not JSON */
+    }
+    if (res.status === 401) {
+      clearSession();
+      if (typeof window !== "undefined") window.location.href = "/login";
+    }
+    handlers.onError?.(detail);
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop() ?? "";
+    for (const frame of frames) {
+      let event = "message";
+      let dataLine = "";
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLine += line.slice(5).trim();
+      }
+      if (!dataLine) continue;
+      let data: Record<string, unknown> = {};
+      try {
+        data = JSON.parse(dataLine) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      if (event === "delta") handlers.onDelta?.(String(data.text ?? ""));
+      else if (event === "quiz") handlers.onQuiz?.(data as unknown as PublicQuiz);
+      else if (event === "done") handlers.onDone?.(String(data.text ?? ""));
+      else if (event === "error")
+        handlers.onError?.(String(data.detail ?? "Agent error"), data.code as string | undefined);
+    }
+  }
+}
 
 export const api = {
   // --- auth ---
@@ -188,6 +303,25 @@ export const api = {
         body: { text, session_id: sessionId },
       });
     },
+    stream(text: string, sessionId: string, handlers: StreamHandlers): Promise<void> {
+      return streamRequest(`${API}/chat/stream`, { text, session_id: sessionId }, handlers);
+    },
+  },
+
+  // --- quiz (server-side grading) ---
+  quiz: {
+    answerPractice(questionId: number, selected: string): Promise<GradeResult> {
+      return request<GradeResult>(`${API}/quiz/practice/${questionId}/answer`, {
+        method: "POST",
+        body: { selected },
+      });
+    },
+    answerModule(questionId: number, selected: string): Promise<GradeResult> {
+      return request<GradeResult>(`${API}/quiz/modules/${questionId}/answer`, {
+        method: "POST",
+        body: { selected },
+      });
+    },
   },
 
   // --- content (teacher) ---
@@ -214,6 +348,9 @@ export const api = {
   progress: {
     me(): Promise<Progress> {
       return request<Progress>(`${API}/progress/me`);
+    },
+    memory(): Promise<AgentMemory> {
+      return request<AgentMemory>(`${API}/progress/memory`);
     },
     record(input: {
       skill?: string;

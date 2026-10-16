@@ -131,7 +131,7 @@ export default function Home() {
                 <GraduationCap className="w-5 h-5" />
                 <span className="text-xs font-bold uppercase tracking-wider text-white">Teacher Mode</span>
               </div>
-              <p className="text-xs text-slate-300 font-mono mb-2">Prompt: "Intermediate past tense exam"</p>
+              <p className="text-xs text-slate-300 font-mono mb-2">Prompt: &quot;Intermediate past tense exam&quot;</p>
               <div className="bg-indigo-950/40 border border-indigo-500/20 p-3 rounded-xl text-[11px] text-indigo-200 font-mono">
                 ✓ Generated 15 questions + interactive fill-in tasks. Published to class feed.
               </div>
@@ -249,7 +249,7 @@ export default function Home() {
             </div>
             <h3 className="text-2xl sm:text-3xl font-extrabold tracking-tight mb-4 text-white">Backed by Academic Research.</h3>
             <p className="text-slate-300 text-sm sm:text-base leading-relaxed max-w-2xl mx-auto font-normal">
-              ASSET isn't just software; it's a research-driven initiative exploring how agentic AI enhances teacher AI competency, reshapes professional identity, and fosters entrepreneurial practices in digital education.
+              ASSET isn&apos;t just software; it&apos;s a research-driven initiative exploring how agentic AI enhances teacher AI competency, reshapes professional identity, and fosters entrepreneurial practices in digital education.
             </p>
           </div>
         </section>

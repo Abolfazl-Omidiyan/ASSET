@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
@@ -14,18 +15,26 @@ from app.schemas.agent import AgentPayload
 from app.schemas.content import ModuleOut, QuestionOut
 
 
-def _serialize(module: ContentModule) -> ModuleOut:
+def _serialize(module: ContentModule, *, include_answers: bool) -> ModuleOut:
     questions = [
         QuestionOut(
             id=q.id,
             position=q.position,
             question=q.question,
             options=json.loads(q.options) if q.options else [],
-            answer=q.answer,
-            explanation=q.explanation,
+            answer=q.answer if include_answers else None,
+            explanation=q.explanation if include_answers else None,
+            skill=q.skill,
         )
         for q in sorted(module.questions, key=lambda q: q.position)
     ]
+    verification: dict[str, Any] | None = None
+    if include_answers and module.verification:
+        try:
+            verification = json.loads(module.verification)
+        except (TypeError, ValueError):
+            verification = None
+
     return ModuleOut(
         id=module.id,
         title=module.title,
@@ -38,8 +47,16 @@ def _serialize(module: ContentModule) -> ModuleOut:
         status=module.status,
         created_by=module.created_by,
         created_at=module.created_at,
+        verification=verification,
         questions=questions,
     )
+
+
+def _can_see_answers(user: User, module: ContentModule) -> bool:
+    """Teachers/admins (and the owning teacher) see the answer key."""
+    if user.role in ("teacher", "admin"):
+        return True
+    return False
 
 
 def create_module(
@@ -52,6 +69,7 @@ def create_module(
     payload: AgentPayload,
     confidence: float = 0.0,
     status: str = "pending",
+    verification: dict[str, Any] | None = None,
 ) -> ModuleOut:
     module = ContentModule(
         title=payload.title or prompt[:60],
@@ -63,6 +81,7 @@ def create_module(
         source_prompt=prompt,
         confidence=confidence,
         status=status,
+        verification=json.dumps(verification) if verification else None,
         created_by=teacher_id,
     )
     db.add(module)
@@ -77,12 +96,13 @@ def create_module(
                 options=json.dumps(q.options),
                 answer=q.answer,
                 explanation=q.explanation,
+                skill=q.skill,
             )
         )
 
     db.commit()
     db.refresh(module)
-    return _serialize(module)
+    return _serialize(module, include_answers=True)
 
 
 def list_modules(
@@ -94,10 +114,11 @@ def list_modules(
     if status:
         stmt = stmt.where(ContentModule.status == status)
     stmt = stmt.order_by(ContentModule.created_at.desc())
-    return [_serialize(m) for m in db.scalars(stmt).all()]
+    include_answers = user.role in ("teacher", "admin")
+    return [_serialize(m, include_answers=include_answers) for m in db.scalars(stmt).all()]
 
 
-def get_module(db: Session, module_id: int) -> ModuleOut:
+def get_module(db: Session, module_id: int, *, user: User) -> ModuleOut:
     module = db.scalar(
         select(ContentModule)
         .options(selectinload(ContentModule.questions))
@@ -105,16 +126,24 @@ def get_module(db: Session, module_id: int) -> ModuleOut:
     )
     if module is None:
         raise HTTPException(status_code=404, detail="Module not found")
-    return _serialize(module)
+
+    include_answers = _can_see_answers(user, module)
+    if not include_answers and module.status != "published":
+        # Learners can only open published modules.
+        raise HTTPException(status_code=404, detail="Module not found")
+    return _serialize(module, include_answers=include_answers)
 
 
-def set_status(db: Session, module_id: int, teacher: User, status: str) -> ModuleOut:
+def set_status(db: Session, module_id: int, teacher: User, new_status: str) -> ModuleOut:
     module = db.get(ContentModule, module_id)
     if module is None:
         raise HTTPException(status_code=404, detail="Module not found")
     if module.created_by != teacher.id and teacher.role != "admin":
-        raise HTTPException(status_code=403, detail="You can only modify your own modules")
-    module.status = status
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only modify your own modules",
+        )
+    module.status = new_status
     db.commit()
     db.refresh(module)
-    return _serialize(module)
+    return _serialize(module, include_answers=True)

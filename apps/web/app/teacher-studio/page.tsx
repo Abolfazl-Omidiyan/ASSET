@@ -38,12 +38,12 @@ export default function TeacherStudioPage() {
     setResult(null);
 
     try {
-      const module = await api.content.generate({
+      const created = await api.content.generate({
         prompt,
         module_type: moduleType,
         level,
       });
-      setResult(module);
+      setResult(created);
     } catch (err) {
       setError(
         err instanceof ApiError

@@ -1,0 +1,62 @@
+"""Generator agent.
+
+Produces the module body + questions grounded in the Planner's plan. Output is
+normalized into an :class:`AgentPayload` so downstream code deals with one shape.
+"""
+
+from __future__ import annotations
+
+import json
+
+from app.agents.llm import LLMResult, complete_json
+from app.agents.planner import ModulePlan, cefr_hint
+from app.schemas.agent import AgentPayload
+from app.services.grading import normalize_agent_payload
+
+_INSTRUCTION = {
+    "quiz": "a graded multiple-choice quiz",
+    "game": "a gamified word challenge",
+    "lesson": "a structured lesson (explanatory text plus check questions)",
+}
+
+_SYSTEM = (
+    "You are ASSET's Curriculum Generator agent.\n"
+    "You write a single learning module from a plan. "
+    "Return ONLY strict JSON with keys: title, description, "
+    "text_response (the lesson/exam body; markdown allowed), questions[]. "
+    "Each question needs: id, question, options (4 choices), answer (the EXACT "
+    "text of one option), explanation, and skill (copy one of the plan skills)."
+)
+
+
+def generate(
+    *,
+    plan: ModulePlan,
+    prompt: str,
+    level: str,
+    module_type: str,
+    extra_guidance: str | None = None,
+) -> tuple[AgentPayload, LLMResult]:
+    """Generate a module payload from a plan."""
+    plan_json = json.dumps(plan.model_dump(), ensure_ascii=False)
+    user_prompt = (
+        f"Produce {_INSTRUCTION.get(module_type, 'a learning activity')} "
+        f"with exactly {plan.question_count} questions.\n"
+        f"Target benchmark: {cefr_hint(level)}\n"
+        f"Approved plan: {plan_json}\n"
+        f"Original teacher request: {prompt}\n"
+    )
+    if extra_guidance:
+        user_prompt += f"\nA previous attempt was rejected. Fix these issues: {extra_guidance}\n"
+
+    result = complete_json(_SYSTEM, user_prompt, temperature=0.6, max_tokens=2000)
+    payload = normalize_agent_payload(result.data)
+
+    # Backfill a title/skill if the model omitted them.
+    if not payload.title or payload.title == "Interactive Practice":
+        payload.title = plan.title
+    if not payload.questions and plan.objectives:
+        payload.text_response = payload.text_response or "\n".join(
+            f"- {objective}" for objective in plan.objectives
+        )
+    return payload, result
