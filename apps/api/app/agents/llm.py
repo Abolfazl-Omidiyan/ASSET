@@ -91,10 +91,11 @@ def complete(
     temperature: float = 0.6,
     max_tokens: int = 1500,
     model: str | None = None,
+    disable_thinking: bool = False,
 ) -> tuple[str, int, int]:
     """Single chat completion. Returns ``(content, prompt_tokens, completion_tokens)``."""
     client = get_client()
-    extra_body = settings.llm_extra_body()
+    extra_body = settings.llm_extra_body(disable_thinking=disable_thinking)
     try:
         completion = client.chat.completions.create(
             model=model or settings.ai_model_name,
@@ -124,6 +125,7 @@ def complete_json(
     max_tokens: int = 1500,
     retries: int | None = None,
     model: str | None = None,
+    disable_thinking: bool = False,
 ) -> LLMResult:
     """Chat completion parsed into a dict, retried on transient failures."""
     attempts = (settings.agent_max_retries if retries is None else retries) + 1
@@ -137,6 +139,7 @@ def complete_json(
                 temperature=temperature,
                 max_tokens=max_tokens,
                 model=model,
+                disable_thinking=disable_thinking,
             )
             data = extract_json(content)
             if data.get("_parse_error"):
@@ -168,10 +171,11 @@ def stream(
     temperature: float = 0.7,
     max_tokens: int | None = None,
     model: str | None = None,
+    disable_thinking: bool = False,
 ) -> Iterator[str]:
     """Yield incremental text deltas for a streaming completion."""
     client = get_client()
-    extra_body = settings.llm_extra_body()
+    extra_body = settings.llm_extra_body(disable_thinking=disable_thinking)
     try:
         stream = client.chat.completions.create(
             model=model or settings.ai_model_name,

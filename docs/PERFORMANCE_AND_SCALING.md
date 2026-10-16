@@ -80,8 +80,12 @@ hidden "reasoning" tokens before any visible content. Levers, in order of impact
 Notes:
 
 - `AI_DISABLE_THINKING` uses the vLLM/NeMo `chat_template_kwargs.thinking=false`
-  convention. Leave it `false` for OpenAI-style APIs (they reject unknown body
-  fields); use `AI_EXTRA_BODY={"reasoning_effort": "low"}` there instead.
+  convention and is scoped to the **tutor chat** (`tutor_turn` /
+  `stream_tutor_reply`). The planner/generator/verifier content pipeline opts out
+  and keeps full reasoning, so fast chat doesn't trade away generation quality.
+  Leave it `false` for OpenAI-style APIs (they reject unknown body fields); use
+  `AI_EXTRA_BODY={"reasoning_effort": "low"}` there instead (`ai_extra_body` is
+  applied to *every* call).
 - `AI_TUTOR_MODEL_NAME` lets you point only the tutor at a faster/cheaper model
   while content generation keeps the smart one. Default: empty (reuse `AI_MODEL_NAME`).
 - Only a handful of the 80+ models listed by a NIM account are actually enabled;

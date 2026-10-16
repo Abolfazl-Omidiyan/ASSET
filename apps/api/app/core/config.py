@@ -182,8 +182,13 @@ class Settings(BaseSettings):
         """Model used for the latency-sensitive tutor chat."""
         return self.ai_tutor_model_name or self.ai_model_name
 
-    def llm_extra_body(self) -> dict[str, Any]:
-        """Provider-specific request-body extras (see ``ai_extra_body``)."""
+    def llm_extra_body(self, *, disable_thinking: bool = False) -> dict[str, Any]:
+        """Provider-specific request-body extras (see ``ai_extra_body``).
+
+        ``disable_thinking`` skips the model's hidden reasoning tokens; callers
+        opt in for latency-sensitive paths (the tutor chat) and leave it off for
+        quality-sensitive ones (the planner/generator/verifier pipeline).
+        """
         body: dict[str, Any] = {}
         if self.ai_extra_body.strip():
             try:
@@ -192,7 +197,7 @@ class Settings(BaseSettings):
                     body.update(parsed)
             except json.JSONDecodeError:
                 pass
-        if self.ai_disable_thinking:
+        if disable_thinking and self.ai_disable_thinking:
             kwargs = dict(body.get("chat_template_kwargs") or {})
             kwargs.setdefault("thinking", False)
             body["chat_template_kwargs"] = kwargs

@@ -134,6 +134,7 @@ def tutor_turn(
         temperature=0.6,
         max_tokens=settings.quiz_max_tokens,
         model=settings.tutor_model,
+        disable_thinking=True,
     )
     payload = normalize_agent_payload(result.data)
     meta = {
@@ -169,7 +170,9 @@ def stream_tutor_reply(
     )
     from app.agents.llm import stream as _stream
 
-    yield from _stream(system_prompt, prompt, temperature=0.7, model=settings.tutor_model)
+    yield from _stream(
+        system_prompt, prompt, temperature=0.7, model=settings.tutor_model, disable_thinking=True
+    )
 
 
 # --- Content pipeline --------------------------------------------------------
