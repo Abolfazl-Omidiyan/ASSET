@@ -1,6 +1,7 @@
 """SQLAlchemy ORM models, grouped by domain."""
 
 from app.db.base import Base
+from app.models.audit import AuditLog
 from app.models.chat import ChatHistory
 from app.models.classroom import Assignment, Classroom, Enrollment
 from app.models.content import ContentModule, ModuleQuestion
@@ -23,4 +24,5 @@ __all__ = [
     "Classroom",
     "Enrollment",
     "Assignment",
+    "AuditLog",
 ]

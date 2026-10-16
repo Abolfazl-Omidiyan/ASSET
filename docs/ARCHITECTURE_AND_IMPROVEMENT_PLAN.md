@@ -25,7 +25,7 @@ production (SQLite for dev) · drive the whole roadmap.
 | 4 — Agent platform | ✅ Done | Planner→Generator→Verifier pipeline (retries/timeouts, verifier repairs); **fully server-side grading** (answer keys never sent to learners); mastery + `LearnerAgentMemory` write/read; adaptive difficulty; SSE streaming tutor; moderation denylist; per-user daily LLM ceiling; agent-step observability (`agent_runs`). |
 | 5 — Classroom loop & analytics | ✅ Done | `classes`/`enrollments`/`assignments` models + join codes; teacher Classroom Control UI (create class, assign published modules); student assignments on the dashboard with inline server-graded practice; real class analytics (skill mastery, hardest items, at-risk learners, roster, completion). |
 | 6 — DevOps, DB & performance | ✅ Done | `docker-compose.yml` (postgres + redis + api + web) + production Dockerfiles; GitHub Actions CI (lint, typecheck, `next build`, `pytest`, `alembic upgrade` on Postgres, image builds); Postgres-ready engine (psycopg3, pooling, UTC sessions); optional Redis for cross-process rate limiting; structured JSON logging + request IDs + liveness/readiness probes. |
-| 7 — Scale & polish | 🚧 In progress | **7A done:** a11y pass (focus rings, reduced-motion, skip link, label association, `role="alert"`, `aria-*`) + i18n foundation (English + Persian/RTL, cookie-based, static-rendering-safe). Next: 7B admin tooling, 7C data export/erasure. |
+| 7 — Scale & polish | 🚧 In progress | **7A done:** a11y pass (focus rings, reduced-motion, skip link, label association, `role="alert"`, `aria-*`) + i18n foundation (English + Persian/RTL, cookie-based, static-rendering-safe). **7B done:** admin role + `ADMIN_EMAILS`/CLI bootstrap, `/api/v1/admin/*` (stats, users, moderation, usage), append-only `audit_logs`, `/admin` console. Next: 7C data export/erasure. |
 
 **Verification so far:** backend `pytest` → 34/34 green (auth + grading + Phase 4
 agent-platform + Phase 5 classroom + Phase 6 infra suites); `next build` succeeds
@@ -98,6 +98,22 @@ loop (completion 100%, avg accuracy 100%). New backend entrypoint:
 - **Compliance decision**: implement a **generic baseline** (data export, account
   erasure, audit log) rather than a regime-specific design; refine later if a
   specific regime (GDPR/KVKK/COPPA) is confirmed.
+
+**Phase 7B notes (admin tooling):** see `docs/ADMIN.md`.
+- **Role model**: self-signup is restricted to `learner`/`teacher` (the API no
+  longer accepts `role="admin"`); admin is granted only via the `ADMIN_EMAILS`
+  allow-list or `python -m app.cli promote` — closing a privilege-escalation hole.
+- **Endpoints**: `/api/v1/admin/{stats,users,modules,usage,audit-logs}` behind
+  `require_role("admin")`; guards against self-demotion; content status changes
+  reuse `content_service`.
+- **Audit log**: new append-only `audit_logs` table (migration `c1a9f3d2e6b7`)
+  via `app/services/audit.py`; records role/level changes, module moderation and
+  CLI actions. Basis for the Phase 7C export/erasure trail.
+- **Cost dashboard**: `/admin/usage` aggregates `agent_runs` per UTC day
+  (runs + prompt/completion tokens).
+- **Config fix**: pydantic-settings (<2.3) JSON-decodes `list` fields before
+  validators; `cors_origins`/`admin_emails` now use a CSV-aware env source so the
+  documented comma-separated format actually works (JSON arrays still accepted).
 
 ### Deliberate follow-ups (tracked, not yet done)
 
@@ -541,7 +557,7 @@ Estimates assume ~1 focused engineer. Each phase ends **green** (app runs, CI pa
 
 ### Phase 7 — Scale & polish (ongoing)
 - [x] **7A** i18n foundation (**English + Persian/RTL**) and an accessibility pass.
-- [ ] **7B** Admin role tools, audit log, cost/usage dashboards.
+- [x] **7B** Admin role tools, audit log, cost/usage dashboards.
 - [ ] **7C** Data-export / account-erasure endpoints (generic compliance baseline).
 - [ ] Load testing; read replicas / caching strategy; cost dashboards.
 

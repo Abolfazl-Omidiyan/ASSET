@@ -18,7 +18,8 @@ ASSET/
 ├─ docker-compose.yml                    # postgres + redis + api + web
 ├─ docs/
 │  ├─ ARCHITECTURE_AND_IMPROVEMENT_PLAN.md   # audit + roadmap
-│  └─ ACCESSIBILITY_AND_I18N.md              # a11y + i18n notes
+│  ├─ ACCESSIBILITY_AND_I18N.md              # a11y + i18n notes
+│  └─ ADMIN.md                               # admin role + tooling
 ├─ .env.example         # variables for `docker compose`
 ├─ .gitignore
 └─ README.md

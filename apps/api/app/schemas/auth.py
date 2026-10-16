@@ -7,13 +7,16 @@ from typing import Literal
 from pydantic import BaseModel, EmailStr, Field
 
 Role = Literal["learner", "teacher", "admin"]
+# Roles a user may self-select at signup. "admin" is granted only via bootstrap
+# (ADMIN_EMAILS) or the CLI — never by the client.
+SignupRole = Literal["learner", "teacher"]
 
 
 class SignupRequest(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
-    role: Role = "learner"
+    role: SignupRole = "learner"
     level: Literal["Beginner", "Intermediate", "Advanced"] = "Beginner"
     goals: str | None = Field(default=None, max_length=1000)
     interests: str | None = Field(default=None, max_length=1000)

@@ -6,14 +6,47 @@ Values come from (in priority order): process environment, then ``apps/api/.env`
 
 from __future__ import annotations
 
+import json
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import (
+    BaseSettings,
+    DotEnvSettingsSource,
+    EnvSettingsSource,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 # apps/api directory (app/core/config.py -> parents[2])
 BASE_DIR = Path(__file__).resolve().parents[2]
+
+# Fields whose env value is a comma-separated string rather than JSON.
+# pydantic-settings (<2.3) JSON-decodes ``list`` fields from the environment
+# *before* field validators run, so we bypass decoding for these and let the
+# validator below split the string.
+_CSV_LIST_FIELDS = frozenset({"cors_origins", "admin_emails"})
+
+
+class _CsvListMixin:
+    def prepare_field_value(
+        self, field_name: str, field: Any, value: Any, value_is_complex: bool
+    ) -> Any:
+        if field_name in _CSV_LIST_FIELDS and isinstance(value, str):
+            return value
+        return super().prepare_field_value(  # type: ignore[misc]
+            field_name, field, value, value_is_complex
+        )
+
+
+class CsvEnvSettingsSource(_CsvListMixin, EnvSettingsSource):
+    """Env source that lets comma-separated list fields skip JSON decoding."""
+
+
+class CsvDotEnvSettingsSource(_CsvListMixin, DotEnvSettingsSource):
+    """``.env`` source mirroring :class:`CsvEnvSettingsSource`."""
 
 
 class Settings(BaseSettings):
@@ -61,6 +94,9 @@ class Settings(BaseSettings):
         "http://127.0.0.1:3000",
     ]
 
+    # --- Admin bootstrap (comma-separated emails auto-promoted to admin) ---
+    admin_emails: list[str] = []
+
     # --- LLM provider (OpenAI-compatible) ---
     ai_base_url: str = "https://api.openai.com/v1"
     ai_api_key: str = ""
@@ -87,14 +123,38 @@ class Settings(BaseSettings):
     # Streaming tutor guardrails.
     stream_max_tokens: int = 800
 
-    @field_validator("cors_origins", mode="before")
     @classmethod
-    def _split_cors_origins(cls, value: object) -> object:
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Use CSV-aware env/.env sources (see ``_CSV_LIST_FIELDS``)."""
+        return (
+            init_settings,
+            CsvEnvSettingsSource(settings_cls),
+            CsvDotEnvSettingsSource(
+                settings_cls,
+                env_file=cls.model_config.get("env_file"),
+                env_file_encoding=cls.model_config.get("env_file_encoding"),
+            ),
+            file_secret_settings,
+        )
+
+    @field_validator("cors_origins", "admin_emails", mode="before")
+    @classmethod
+    def _split_list(cls, value: object) -> object:
         """Accept either a JSON list or a comma-separated string."""
         if isinstance(value, str):
             stripped = value.strip()
             if stripped.startswith("["):
-                return value  # let pydantic parse JSON
+                try:
+                    return json.loads(stripped)
+                except json.JSONDecodeError:
+                    return []
             return [item.strip() for item in stripped.split(",") if item.strip()]
         return value
 

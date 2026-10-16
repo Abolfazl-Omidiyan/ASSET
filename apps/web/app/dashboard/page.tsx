@@ -458,6 +458,16 @@ export default function DashboardPage() {
               <span>{t('dash.classroom', 'Classroom Control')}</span>
             </button>
           )}
+
+          {user.role === 'admin' && (
+            <button
+              onClick={() => router.push('/admin')}
+              className="mt-2 w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-semibold text-amber-200 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 transition"
+            >
+              <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+              <span>Admin Console</span>
+            </button>
+          )}
         </div>
 
         <div className="p-4 m-4 bg-slate-900/60 border border-white/10 rounded-2xl">

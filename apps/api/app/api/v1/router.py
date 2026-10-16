@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from app.api.v1.routers import (
+    admin,
     agents,
     auth,
     chat,
@@ -22,3 +23,4 @@ api_router.include_router(content.router)
 api_router.include_router(quiz.router)
 api_router.include_router(classroom.router)
 api_router.include_router(progress.router)
+api_router.include_router(admin.router)

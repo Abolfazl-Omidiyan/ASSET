@@ -276,6 +276,40 @@ export interface ClassAnalytics {
   roster: RosterEntry[];
 }
 
+export interface AuditLogEntry {
+  id: number;
+  actor_id?: number | null;
+  action: string;
+  target_type?: string | null;
+  target_id?: string | null;
+  detail?: string | null;
+  created_at?: string | null;
+}
+
+export interface AdminStats {
+  total_users: number;
+  users_by_role: Record<string, number>;
+  total_modules: number;
+  modules_by_status: Record<string, number>;
+  published_modules: number;
+  total_attempts: number;
+  total_classes: number;
+  agent_runs_today: number;
+  tokens_today: number;
+}
+
+export interface AdminUserList {
+  total: number;
+  items: AuthUser[];
+}
+
+export interface UsageRow {
+  day: string;
+  runs: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+
 export interface StreamHandlers {
   onDelta?: (text: string) => void;
   onQuiz?: (quiz: PublicQuiz) => void;
@@ -495,6 +529,40 @@ export const api = {
     },
     myAssignments(): Promise<StudentAssignment[]> {
       return request<StudentAssignment[]>(`${API}/assignments/mine`);
+    },
+  },
+
+  // --- admin (admin role only) ---
+  admin: {
+    stats(): Promise<AdminStats> {
+      return request<AdminStats>(`${API}/admin/stats`);
+    },
+    users(params: { role?: string; limit?: number; offset?: number } = {}): Promise<AdminUserList> {
+      const query = new URLSearchParams();
+      if (params.role) query.set("role", params.role);
+      if (params.limit) query.set("limit", String(params.limit));
+      if (params.offset) query.set("offset", String(params.offset));
+      const qs = query.toString();
+      return request<AdminUserList>(`${API}/admin/users${qs ? `?${qs}` : ""}`);
+    },
+    updateUser(userId: number, input: { role?: string; level?: string }): Promise<AuthUser> {
+      return request<AuthUser>(`${API}/admin/users/${userId}`, { method: "PATCH", body: input });
+    },
+    modules(status?: string): Promise<ContentModule[]> {
+      const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+      return request<ContentModule[]>(`${API}/admin/modules${qs}`);
+    },
+    setModuleStatus(moduleId: number, status: string): Promise<ContentModule> {
+      return request<ContentModule>(`${API}/admin/modules/${moduleId}/status`, {
+        method: "PATCH",
+        body: { status },
+      });
+    },
+    usage(days = 14): Promise<UsageRow[]> {
+      return request<UsageRow[]>(`${API}/admin/usage?days=${days}`);
+    },
+    auditLogs(limit = 100): Promise<AuditLogEntry[]> {
+      return request<AuditLogEntry[]>(`${API}/admin/audit-logs?limit=${limit}`);
     },
   },
 };

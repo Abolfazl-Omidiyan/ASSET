@@ -1,0 +1,106 @@
+"""Admin endpoints — platform stats, user administration, moderation, audit log.
+
+Every route is gated by ``require_role("admin")``.
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+
+from app.core.deps import get_db, require_role
+from app.models.user import User
+from app.schemas.admin import (
+    AdminStats,
+    AdminUserList,
+    AuditLogOut,
+    UpdateUserRequest,
+    UsageRow,
+)
+from app.schemas.content import ModuleOut, PublishRequest
+from app.schemas.user import UserOut
+from app.services import admin_service, audit, content_service
+
+router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+@router.get("/stats", response_model=AdminStats)
+def get_stats(
+    _admin: User = Depends(require_role("admin")), db: Session = Depends(get_db)
+) -> AdminStats:
+    return admin_service.stats(db)
+
+
+@router.get("/users", response_model=AdminUserList)
+def get_users(
+    role: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    _admin: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+) -> AdminUserList:
+    total, users = admin_service.list_users(db, role=role, limit=limit, offset=offset)
+    return AdminUserList(total=total, items=[UserOut.model_validate(u) for u in users])
+
+
+@router.patch("/users/{user_id}", response_model=UserOut)
+def update_user(
+    user_id: int,
+    payload: UpdateUserRequest,
+    admin: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+) -> UserOut:
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    updated = admin_service.update_user(
+        db, actor=admin, user=user, role=payload.role, level=payload.level
+    )
+    return UserOut.model_validate(updated)
+
+
+@router.get("/modules", response_model=list[ModuleOut])
+def get_modules(
+    status_filter: str | None = Query(default=None, alias="status"),
+    admin: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+) -> list[ModuleOut]:
+    return content_service.list_modules(db, user=admin, status=status_filter)
+
+
+@router.patch("/modules/{module_id}/status", response_model=ModuleOut)
+def set_module_status(
+    module_id: int,
+    payload: PublishRequest,
+    admin: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+) -> ModuleOut:
+    module = content_service.set_status(db, module_id, admin, payload.status)
+    audit.record(
+        db,
+        actor_id=admin.id,
+        action="admin.module.status_changed",
+        target_type="module",
+        target_id=module_id,
+        detail={"status": payload.status},
+    )
+    return module
+
+
+@router.get("/usage", response_model=list[UsageRow])
+def get_usage(
+    days: int = Query(default=14, ge=1, le=90),
+    _admin: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+) -> list[UsageRow]:
+    return admin_service.usage_by_day(db, days=days)
+
+
+@router.get("/audit-logs", response_model=list[AuditLogOut])
+def get_audit_logs(
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    _admin: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+) -> list[AuditLogOut]:
+    return [AuditLogOut.model_validate(entry) for entry in audit.recent(db, limit, offset)]

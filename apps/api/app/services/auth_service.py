@@ -23,6 +23,10 @@ def get_user_by_email(db: Session, email: str) -> User | None:
     return db.scalar(select(User).where(User.email == email.lower()))
 
 
+def _is_bootstrap_admin(email: str) -> bool:
+    return email.lower() in {e.lower() for e in settings.admin_emails}
+
+
 def register_user(db: Session, payload: SignupRequest) -> User:
     if get_user_by_email(db, payload.email):
         raise HTTPException(status_code=400, detail="Email already registered")
@@ -31,7 +35,7 @@ def register_user(db: Session, payload: SignupRequest) -> User:
         name=payload.name,
         email=payload.email.lower(),
         password_hash=hash_password(payload.password),
-        role=payload.role,
+        role="admin" if _is_bootstrap_admin(payload.email) else payload.role,
         level=payload.level,
         goals=payload.goals,
         interests=payload.interests,
@@ -48,6 +52,11 @@ def authenticate(db: Session, email: str, password: str) -> User:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password"
         )
+    # Keep bootstrap admins promoted (e.g. after an ADMIN_EMAILS change).
+    if user.role != "admin" and _is_bootstrap_admin(user.email):
+        user.role = "admin"
+        db.commit()
+        db.refresh(user)
     return user
 
 
