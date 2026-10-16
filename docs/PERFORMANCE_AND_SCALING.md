@@ -112,3 +112,28 @@ PYTHONPATH=. python scripts/probe_thinking.py             # provider body knobs
   it would show words at ~1s for quiz intents but doubles LLM calls, so it's
   deliberately not enabled.
 
+### SSE through a tunnel or CDN
+
+Exposing the app through a tunnel (ngrok, Cloudflare) or a CDN introduces two
+intermediary behaviours that silently break streaming — the tutor appears to hang
+with no error:
+
+- **gzip on `text/event-stream`.** Compressing the stream withholds every event
+  until the response finishes. `POST /api/v1/chat/stream` therefore sends
+  `Cache-Control: no-cache, no-transform` (and `X-Accel-Buffering: no`) so
+  intermediaries leave the body uncompressed. **Do not remove these headers** when
+  adding another proxy.
+- **A tunnel's browser-warning page** (e.g. ngrok's free "You are about to visit…")
+  can be returned *in place of* the stream, so the client parses HTML as SSE and
+  renders nothing. Visit the URL once and click through to set the bypass cookie.
+
+Verify through the tunnel — expect incremental `status`/`delta` events and no
+`content-encoding: gzip`:
+
+```bash
+PYTHONPATH=. python scripts/bench_stream.py \
+    --email me@example.com --password password123 \
+    --base https://<your-tunnel-host> \
+    --header "ngrok-skip-browser-warning: true"
+```
+

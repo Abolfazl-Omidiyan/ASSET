@@ -231,7 +231,14 @@ def stream_message(
     return StreamingResponse(
         event_stream(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+        # Keep proxies/tunnels (ngrok, Cloudflare, nginx) from buffering or
+        # gzip-compressing the stream: compressing an SSE body delays every
+        # event until the response ends, so the chat would appear to hang.
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 

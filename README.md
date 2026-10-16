@@ -163,6 +163,27 @@ on port 8000, so a single tunnel covers everything (including the streaming AI
 replies). Free ngrok shows a one-time "You are about to visit…" page; your friend
 clicks **Visit Site** once and never sees it again.
 
+### If the chat shows no reply on the public URL
+
+Streaming (SSE) is the fragile part once the app sits behind a tunnel. Two things
+break it, and both look identical — the tutor "thinks" forever and never answers:
+
+1. **The tunnel's warning page.** If a *request* (not just the page load) receives
+   ngrok's "You are about to visit…" HTML instead of the stream, the chat has
+   nothing to render. Load the site and click **Visit Site** once.
+2. **gzip on the stream.** If a proxy gzip-compresses `text/event-stream`, every
+   event is withheld until the response finishes — so the reply never appears.
+   The stream endpoint sends `Cache-Control: no-cache, no-transform` and
+   `X-Accel-Buffering: no` to prevent this; **keep those headers** if you put
+   another proxy or CDN in front.
+
+Sanity-check through the tunnel — you want JSON (not an HTML warning page) and no
+`content-encoding: gzip` on the stream:
+
+```powershell
+curl.exe -s -H "ngrok-skip-browser-warning: true" https://cardboard-matter-thespian.ngrok-free.dev/api/v1/chat/_limits
+```
+
 ### ⚠️ Before you share an open link
 
 The link you chose is open to anyone who has it. Protect yourself:

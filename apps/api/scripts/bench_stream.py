@@ -16,13 +16,20 @@ import time
 import httpx
 
 
-def sse_timeline(base: str, token: str, prompt: str) -> None:
+def sse_timeline(
+    base: str, token: str, prompt: str, extra_headers: dict[str, str] | None = None
+) -> None:
     start = time.perf_counter()
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "text/event-stream",
+    }
+    headers.update(extra_headers or {})
     with httpx.Client(timeout=180.0) as client:
         with client.stream(
             "POST",
             f"{base}/api/v1/chat/stream",
-            headers={"Authorization": f"Bearer {token}", "Accept": "text/event-stream"},
+            headers=headers,
             json={"session_id": "bench", "text": prompt},
         ) as res:
             event = "message"
@@ -49,18 +56,31 @@ def main() -> int:
     ap.add_argument("--password", required=True)
     ap.add_argument("--prompt", default="Quiz me on business vocabulary")
     ap.add_argument("--base", default="http://127.0.0.1:8000")
+    ap.add_argument(
+        "--header",
+        action="append",
+        default=[],
+        metavar="'Key: Value'",
+        help="extra request header (repeatable), e.g. --header 'ngrok-skip-browser-warning: true'",
+    )
     args = ap.parse_args()
+
+    extra_headers: dict[str, str] = {}
+    for raw in args.header:
+        key, _, value = raw.partition(":")
+        extra_headers[key.strip()] = value.strip()
 
     with httpx.Client(timeout=60.0) as client:
         r = client.post(
             f"{args.base}/api/v1/auth/login",
             json={"email": args.email, "password": args.password},
+            headers=extra_headers,
         )
         r.raise_for_status()
         token = r.json()["tokens"]["access_token"]
 
     print(f"prompt: {args.prompt!r}  ({args.base})")
-    sse_timeline(args.base, token, args.prompt)
+    sse_timeline(args.base, token, args.prompt, extra_headers)
     return 0
 
 
