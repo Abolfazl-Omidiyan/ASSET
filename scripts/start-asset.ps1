@@ -77,7 +77,7 @@ if (-not $NoTunnel) {
         Write-Warning "ngrok not found. Install it with: winget install --id Ngrok.Ngrok -e"
     }
     elseif ($Domain) {
-        Start-AssetWindow "ASSET tunnel" "& '$ngrok' http --domain=$Domain 3000"
+        Start-AssetWindow "ASSET tunnel" "& '$ngrok' http --url=https://$Domain 3000"
         Write-Host "Public URL: https://$Domain" -ForegroundColor Green
     }
     else {

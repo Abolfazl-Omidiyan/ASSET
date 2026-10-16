@@ -13,10 +13,12 @@ const nextConfig: NextConfig = {
   output: "standalone",
   // Next.js blocks cross-origin requests to dev assets unless the request's
   // Origin hostname is listed here. `*` matches exactly one hostname label, so
-  // `*.ngrok-free.app` covers the free static domain you get from ngrok.
+  // these cover the free static domains ngrok hands out (`*.ngrok-free.app` and
+  // the newer `*.ngrok-free.dev`).
   allowedDevOrigins: [
     "*.trycloudflare.com",
     "*.ngrok-free.app",
+    "*.ngrok-free.dev",
     ...extraDevOrigins,
     "localhost",
     "127.0.0.1",

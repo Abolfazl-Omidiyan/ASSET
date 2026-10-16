@@ -89,7 +89,7 @@ npm run dev
 **3) Public link (optional)** — see [Sharing publicly](#sharing-publicly-with-a-permanent-url-ngrok)
 
 ```powershell
-ngrok http --domain=YOUR-DOMAIN.ngrok-free.app 3000
+ngrok http --url=https://YOUR-DOMAIN.ngrok-free.dev 3000
 ```
 
 Then open <http://localhost:3000> — or your public URL to test from another device.
@@ -129,28 +129,34 @@ stays the same forever.
 ### One-time setup
 
 ```powershell
-# 1. Install ngrok (already done on this machine)
+# 1. Install ngrok and keep it current (v3.39+ supports --url and *.ngrok-free.dev)
 winget install --id Ngrok.Ngrok -e
+ngrok update
 
-# 2. Connect your account — copy the token from
-#    https://dashboard.ngrok.com/get-started/your-authtoken
+# 2. Connect your account. The authtoken is the long string on
+#    https://dashboard.ngrok.com/get-started/your-authtoken — it starts with "2".
+#    (Don't use a *domain id* here: those start with "rd_".)
 ngrok config add-authtoken YOUR_TOKEN_HERE
 ```
 
 3. Claim your free permanent domain: <https://dashboard.ngrok.com/domains> →
-   **New Domain**. You'll get something like `asset-demo.ngrok-free.app` — that is
-   the part that never changes.
-4. No config needed for that domain: `next.config.ts` already trusts
-   `*.ngrok-free.app`. For any *other* hostname, list it in
-   `apps/web/.env.local` as `DEV_ALLOWED_ORIGINS=your.host` and restart `npm run dev`.
+   **New Domain**. You'll get something like
+   `cardboard-matter-thespian.ngrok-free.dev` — that hostname is the part that never
+   changes.
+4. No config needed: `next.config.ts` already trusts `*.ngrok-free.app` and
+   `*.ngrok-free.dev`. For any *other* hostname, list it in `apps/web/.env.local` as
+   `DEV_ALLOWED_ORIGINS=your.host` and restart `npm run dev`.
 
 ### Every day
 
 ```powershell
-ngrok http --domain=asset-demo.ngrok-free.app 3000
+ngrok http --url=https://cardboard-matter-thespian.ngrok-free.dev 3000
 ```
 
-Send your friend: **https://asset-demo.ngrok-free.app**
+Send your friend: **https://cardboard-matter-thespian.ngrok-free.dev**
+
+> On ngrok older than 3.39, `--url` doesn't exist; use
+> `ngrok http --domain=cardboard-matter-thespian.ngrok-free.dev 3000` instead.
 
 Only **port 3000** is exposed on purpose — the web app proxies `/api/*` to the API
 on port 8000, so a single tunnel covers everything (including the streaming AI
@@ -175,7 +181,7 @@ If you change your mind and want *only* your friend to get in, ngrok can gate th
 URL with a Google login — no code changes:
 
 ```powershell
-ngrok http --domain=asset-demo.ngrok-free.app --oauth=google `
+ngrok http --url=https://cardboard-matter-thespian.ngrok-free.dev --oauth=google `
     --oauth-allow-email=friend@gmail.com 3000
 ```
 
