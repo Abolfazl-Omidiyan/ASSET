@@ -3,7 +3,7 @@ import Link from 'next/link';
 export default function TermsPage() {
   return (
     <div className="min-h-screen bg-[#07091e] text-slate-100 p-8 flex flex-col justify-between">
-      <div className="max-w-3xl mx-auto w-full py-12">
+      <div id="main-content" className="max-w-3xl mx-auto w-full py-12">
         <Link href="/" className="text-xs font-mono text-rose-400 hover:underline mb-6 inline-block">← Back to Home</Link>
         <h1 className="text-4xl font-extrabold tracking-tight mb-6">Terms of Service</h1>
         <div className="space-y-4 text-slate-300 text-sm leading-relaxed">

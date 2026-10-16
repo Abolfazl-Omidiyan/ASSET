@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 
 import { api, ApiError, type ContentModule } from '@/lib/api';
 import { isAuthenticated, getUser } from '@/lib/auth';
+import LocaleSwitcher from '@/components/LocaleSwitcher';
 
 export default function TeacherStudioPage() {
   const [prompt, setPrompt] = useState('');
@@ -77,15 +78,18 @@ export default function TeacherStudioPage() {
             Prompt-to-content pipeline with confidence scoring &amp; publishing
           </p>
         </div>
-        <button
-          onClick={() => router.push('/dashboard')}
-          className="text-sm bg-slate-900 border border-slate-800 px-4 py-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 transition"
-        >
-          Back to Dashboard
-        </button>
+        <div className="flex items-center gap-3">
+          <LocaleSwitcher />
+          <button
+            onClick={() => router.push('/dashboard')}
+            className="text-sm bg-slate-900 border border-slate-800 px-4 py-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 transition"
+          >
+            Back to Dashboard
+          </button>
+        </div>
       </nav>
 
-      <main className="max-w-4xl mx-auto w-full space-y-6">
+      <main id="main-content" className="max-w-4xl mx-auto w-full space-y-6">
         <div className="bg-slate-900 border border-slate-800 p-6 rounded-2xl shadow-xl">
           <h2 className="text-lg font-bold mb-2 text-indigo-300">🪄 Prompt-to-Content Agent Workflow</h2>
           <p className="text-slate-400 text-sm mb-6">
@@ -95,10 +99,11 @@ export default function TeacherStudioPage() {
 
           <form onSubmit={handleGenerate} className="space-y-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">
+              <label htmlFor="studio-prompt" className="block text-xs font-semibold text-slate-400 uppercase mb-1">
                 Teacher Curriculum Prompt
               </label>
               <textarea
+                id="studio-prompt"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="e.g., Create an intermediate grammar quiz focusing on the past perfect tense with real-world travel examples..."
@@ -110,10 +115,11 @@ export default function TeacherStudioPage() {
 
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">
+                <label htmlFor="studio-format" className="block text-xs font-semibold text-slate-400 uppercase mb-1">
                   Content Format
                 </label>
                 <select
+                  id="studio-format"
                   value={moduleType}
                   onChange={(e) => setModuleType(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 text-white text-sm focus:outline-none focus:border-indigo-500"
@@ -124,10 +130,11 @@ export default function TeacherStudioPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">
+                <label htmlFor="studio-level" className="block text-xs font-semibold text-slate-400 uppercase mb-1">
                   Target Proficiency Level
                 </label>
                 <select
+                  id="studio-level"
                   value={level}
                   onChange={(e) => setLevel(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 text-white text-sm focus:outline-none focus:border-indigo-500"
@@ -142,6 +149,7 @@ export default function TeacherStudioPage() {
             <button
               type="submit"
               disabled={loading}
+              aria-busy={loading}
               className="w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 py-3.5 rounded-xl font-semibold transition shadow-lg shadow-indigo-600/20 text-sm"
             >
               {loading ? 'Agent is reasoning & orchestrating content...' : 'Execute Agent Generation'}
@@ -149,7 +157,7 @@ export default function TeacherStudioPage() {
           </form>
 
           {error && (
-            <div className="mt-4 bg-red-500/10 border border-red-500/30 text-red-400 p-3 rounded-xl text-xs">
+            <div role="alert" className="mt-4 bg-red-500/10 border border-red-500/30 text-red-400 p-3 rounded-xl text-xs">
               {error}
             </div>
           )}

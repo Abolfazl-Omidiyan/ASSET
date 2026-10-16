@@ -6,6 +6,8 @@ import Link from 'next/link';
 
 import { api, ApiError } from '@/lib/api';
 import { setSession } from '@/lib/auth';
+import { useI18n } from '@/lib/i18n/provider';
+import LocaleSwitcher from '@/components/LocaleSwitcher';
 
 export default function LoginPage() {
   const [email, setEmail] = useState('');
@@ -13,6 +15,7 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const router = useRouter();
+  const { t } = useI18n();
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -27,7 +30,7 @@ export default function LoginPage() {
       const message =
         err instanceof ApiError
           ? err.message
-          : 'Unable to reach the API. Make sure the FastAPI server is running.';
+          : t('login.errorFallback', 'Unable to reach the API. Make sure the FastAPI server is running.');
       setError(message);
     } finally {
       setLoading(false);
@@ -36,21 +39,36 @@ export default function LoginPage() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6 selection:bg-indigo-500 selection:text-white">
-      <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-2xl">
-        <h2 className="text-3xl font-extrabold mb-2 text-center text-indigo-400">Welcome Back</h2>
-        <p className="text-slate-400 text-center mb-6 text-xs">Log in to your ASSET AI account</p>
+      <main id="main-content" className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-2xl">
+        <div className="flex justify-end mb-2">
+          <LocaleSwitcher />
+        </div>
+        <h1 className="text-3xl font-extrabold mb-2 text-center text-indigo-400">
+          {t('login.title', 'Welcome Back')}
+        </h1>
+        <p className="text-slate-400 text-center mb-6 text-xs">
+          {t('login.subtitle', 'Log in to your ASSET AI account')}
+        </p>
 
         {error && (
-          <div className="bg-red-500/10 border border-red-500/30 text-red-400 p-3 rounded-xl text-xs mb-4">
+          <div
+            role="alert"
+            className="bg-red-500/10 border border-red-500/30 text-red-400 p-3 rounded-xl text-xs mb-4"
+          >
             {error}
           </div>
         )}
 
         <form onSubmit={handleLogin} className="space-y-4 text-xs">
           <div>
-            <label className="block font-semibold text-slate-300 uppercase mb-1">Email Address</label>
+            <label htmlFor="login-email" className="block font-semibold text-slate-300 uppercase mb-1">
+              {t('login.email', 'Email Address')}
+            </label>
             <input
+              id="login-email"
+              name="email"
               type="email"
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
@@ -59,9 +77,14 @@ export default function LoginPage() {
             />
           </div>
           <div>
-            <label className="block font-semibold text-slate-300 uppercase mb-1">Password</label>
+            <label htmlFor="login-password" className="block font-semibold text-slate-300 uppercase mb-1">
+              {t('login.password', 'Password')}
+            </label>
             <input
+              id="login-password"
+              name="password"
               type="password"
+              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
@@ -72,19 +95,20 @@ export default function LoginPage() {
           <button
             type="submit"
             disabled={loading}
+            aria-busy={loading}
             className="w-full bg-indigo-600 hover:bg-indigo-500 font-bold py-3 rounded-xl transition shadow-lg shadow-indigo-600/20 text-xs disabled:opacity-50"
           >
-            {loading ? 'Logging In...' : 'Log In'}
+            {loading ? t('login.submitting', 'Logging In...') : t('login.submit', 'Log In')}
           </button>
         </form>
 
         <p className="text-center text-xs text-slate-400 mt-6">
-          Don&apos;t have an account?{' '}
+          {t('login.noAccount', "Don't have an account?")}{' '}
           <Link href="/signup" className="text-indigo-400 hover:underline">
-            Sign up
+            {t('login.signupLink', 'Sign up')}
           </Link>
         </p>
-      </div>
+      </main>
     </div>
   );
 }

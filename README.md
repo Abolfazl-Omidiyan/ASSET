@@ -17,7 +17,8 @@ ASSET/
 ├─ .github/workflows/ci.yml              # lint · typecheck · build · pytest · docker
 ├─ docker-compose.yml                    # postgres + redis + api + web
 ├─ docs/
-│  └─ ARCHITECTURE_AND_IMPROVEMENT_PLAN.md   # audit + roadmap
+│  ├─ ARCHITECTURE_AND_IMPROVEMENT_PLAN.md   # audit + roadmap
+│  └─ ACCESSIBILITY_AND_I18N.md              # a11y + i18n notes
 ├─ .env.example         # variables for `docker compose`
 ├─ .gitignore
 └─ README.md

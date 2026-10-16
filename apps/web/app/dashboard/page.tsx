@@ -38,6 +38,8 @@ import {
   type StudentAssignment,
 } from '@/lib/api';
 import { clearSession, getUser, setUser, isAuthenticated, type AuthUser } from '@/lib/auth';
+import { useI18n } from '@/lib/i18n/provider';
+import LocaleSwitcher from '@/components/LocaleSwitcher';
 
 type Tab = 'hub' | 'library' | 'companion' | 'progress' | 'profile' | 'settings';
 
@@ -67,6 +69,7 @@ interface PanelState {
 
 export default function DashboardPage() {
   const router = useRouter();
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<Tab>('hub');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -385,13 +388,13 @@ export default function DashboardPage() {
   const skillColor = (index: number) =>
     ['bg-indigo-500', 'bg-purple-500', 'bg-emerald-500', 'bg-amber-500'][index % 4];
 
-  const navItems: { id: Tab; label: string; icon: typeof Home }[] = [
-    { id: 'hub', label: 'Learning Hub', icon: Home },
-    { id: 'library', label: 'Content Library & Quality', icon: BookOpen },
-    { id: 'companion', label: 'AI Companion', icon: Bot },
-    { id: 'progress', label: 'Progress & Analytics', icon: BarChart2 },
-    { id: 'profile', label: 'Learner Profile & Goals', icon: UserCheck },
-    { id: 'settings', label: 'Settings', icon: Settings },
+  const navItems: { id: Tab; labelKey: string; label: string; icon: typeof Home }[] = [
+    { id: 'hub', labelKey: 'nav.hub', label: 'Learning Hub', icon: Home },
+    { id: 'library', labelKey: 'nav.library', label: 'Content Library & Quality', icon: BookOpen },
+    { id: 'companion', labelKey: 'nav.companion', label: 'AI Companion', icon: Bot },
+    { id: 'progress', labelKey: 'nav.progress', label: 'Progress & Analytics', icon: BarChart2 },
+    { id: 'profile', labelKey: 'nav.profile', label: 'Learner Profile & Goals', icon: UserCheck },
+    { id: 'settings', labelKey: 'nav.settings', label: 'Settings', icon: Settings },
   ];
 
   return (
@@ -412,8 +415,12 @@ export default function DashboardPage() {
                 ASSET <span className="text-rose-400 font-normal">AI</span>
               </span>
             </div>
-            <button onClick={() => setSidebarOpen(false)} className="md:hidden text-slate-400 hover:text-white">
-              <X className="w-5 h-5" />
+            <button
+              onClick={() => setSidebarOpen(false)}
+              aria-label={t('dash.closeSidebar', 'Close sidebar')}
+              className="md:hidden text-slate-400 hover:text-white"
+            >
+              <X className="w-5 h-5" aria-hidden="true" />
             </button>
           </div>
 
@@ -428,14 +435,15 @@ export default function DashboardPage() {
                     setActiveTab(item.id);
                     setSidebarOpen(false);
                   }}
+                  aria-current={isActive ? 'page' : undefined}
                   className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-semibold transition ${
                     isActive
                       ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-lg shadow-indigo-600/25 ring-1 ring-indigo-400/30'
                       : 'text-slate-400 hover:bg-white/[0.04] hover:text-white'
                   }`}
                 >
-                  <Icon className="w-4 h-4" />
-                  <span>{item.label}</span>
+                  <Icon className="w-4 h-4" aria-hidden="true" />
+                  <span>{t(item.labelKey, item.label)}</span>
                 </button>
               );
             })}
@@ -446,8 +454,8 @@ export default function DashboardPage() {
               onClick={() => router.push('/classroom')}
               className="mt-4 w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-semibold text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 transition"
             >
-              <Users className="w-4 h-4" />
-              <span>Classroom Control</span>
+              <Users className="w-4 h-4" aria-hidden="true" />
+              <span>{t('dash.classroom', 'Classroom Control')}</span>
             </button>
           )}
         </div>
@@ -458,7 +466,7 @@ export default function DashboardPage() {
               {avatar}
             </div>
             <div className="overflow-hidden">
-              <p className="text-[10px] uppercase font-mono text-indigo-400 tracking-wider">Logged in as</p>
+              <p className="text-[10px] uppercase font-mono text-indigo-400 tracking-wider">{t('dash.loggedInAs', 'Logged in as')}</p>
               <p className="text-xs font-bold text-white truncate">{user.name}</p>
             </div>
           </div>
@@ -470,8 +478,8 @@ export default function DashboardPage() {
             onClick={handleLogout}
             className="mt-3 w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-[11px] font-semibold text-slate-300 hover:text-white bg-white/[0.03] hover:bg-rose-600/20 border border-white/10 transition"
           >
-            <LogOut className="w-3.5 h-3.5" />
-            Log out
+            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+            {t('dash.logout', 'Log out')}
           </button>
         </div>
       </aside>
@@ -480,16 +488,25 @@ export default function DashboardPage() {
       <div className="flex-1 flex flex-col h-screen min-w-0 overflow-hidden bg-gradient-to-b from-[#030712] via-[#090d1a] to-[#04060f]">
         <header className="shrink-0 z-40 bg-slate-950/70 border-b border-white/10 px-6 lg:px-8 py-3.5 flex flex-col sm:flex-row justify-between items-center gap-4">
           <div className="flex items-center gap-4 w-full sm:w-auto">
-            <button onClick={() => setSidebarOpen(true)} className="md:hidden text-slate-300 hover:text-white">
-              <Menu className="w-6 h-6" />
+            <button
+              onClick={() => setSidebarOpen(true)}
+              aria-label={t('dash.openSidebar', 'Open sidebar')}
+              className="md:hidden text-slate-300 hover:text-white"
+            >
+              <Menu className="w-6 h-6" aria-hidden="true" />
             </button>
             <div>
-              <h1 className="text-sm font-bold text-white">Welcome back, {user.name}! 🚀</h1>
-              <p className="text-[11px] text-slate-400">Autonomous Pedagogical Agent Active</p>
+              <h1 className="text-sm font-bold text-white">
+                {t('dash.welcome', 'Welcome back, {name}! 🚀', { name: user.name })}
+              </h1>
+              <p className="text-[11px] text-slate-400">
+                {t('dash.agentActive', 'Autonomous Pedagogical Agent Active')}
+              </p>
             </div>
           </div>
 
           <div className="flex items-center gap-4 w-full sm:w-auto justify-between sm:justify-end">
+            <LocaleSwitcher />
             <div className="flex items-center gap-3 bg-slate-900/90 border border-white/10 px-4 py-1.5 rounded-2xl shadow-inner text-xs font-mono">
               <div className="flex items-center gap-1.5 text-amber-400">
                 <Flame className="w-4 h-4 fill-amber-400" />
@@ -510,6 +527,7 @@ export default function DashboardPage() {
         </header>
 
         <main
+          id="main-content"
           className={`flex-1 min-h-0 ${
             activeTab === 'companion' ? 'overflow-hidden p-4 sm:p-6 flex flex-col' : 'overflow-y-auto p-6 lg:p-10'
           }`}
@@ -597,6 +615,7 @@ export default function DashboardPage() {
                       <input
                         value={joinCode}
                         onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                        aria-label="Class code"
                         placeholder="CLASS CODE"
                         maxLength={12}
                         className="w-36 bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-mono tracking-widest text-white placeholder-slate-600 focus:outline-none focus:ring-1 focus:ring-emerald-500"
@@ -646,6 +665,7 @@ export default function DashboardPage() {
                       <input
                         value={joinCode}
                         onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                        aria-label="Join another class (code)"
                         placeholder="Join another class (code)"
                         maxLength={12}
                         className="flex-1 bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-mono tracking-widest text-white placeholder-slate-600 focus:outline-none focus:ring-1 focus:ring-emerald-500"
@@ -896,6 +916,7 @@ export default function DashboardPage() {
                       value={inputMessage}
                       onChange={(e) => setInputMessage(e.target.value)}
                       onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
+                      aria-label="Message the AI companion"
                       placeholder="Ask your guide anything (e.g. 'Play Word Game', 'Give me a quiz')..."
                       className="flex-1 bg-slate-950/80 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                     />
@@ -1021,8 +1042,9 @@ export default function DashboardPage() {
 
                 <form onSubmit={handleSaveProfile} className="space-y-4 text-xs">
                   <div>
-                    <label className="block font-semibold text-slate-400 uppercase mb-1">Current Proficiency Level</label>
+                    <label htmlFor="profile-level" className="block font-semibold text-slate-400 uppercase mb-1">Current Proficiency Level</label>
                     <input
+                      id="profile-level"
                       type="text"
                       disabled
                       value={user.level}
@@ -1030,8 +1052,9 @@ export default function DashboardPage() {
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-400 uppercase mb-1">Personal Learning Goals</label>
+                    <label htmlFor="profile-goals" className="block font-semibold text-slate-400 uppercase mb-1">Personal Learning Goals</label>
                     <textarea
+                      id="profile-goals"
                       rows={3}
                       value={editGoals}
                       onChange={(e) => setEditGoals(e.target.value)}
@@ -1039,8 +1062,9 @@ export default function DashboardPage() {
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-400 uppercase mb-1">Personal Interests</label>
+                    <label htmlFor="profile-interests" className="block font-semibold text-slate-400 uppercase mb-1">Personal Interests</label>
                     <input
+                      id="profile-interests"
                       type="text"
                       value={editInterests}
                       onChange={(e) => setEditInterests(e.target.value)}

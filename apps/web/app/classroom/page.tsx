@@ -13,9 +13,12 @@ import {
   type ContentModule,
 } from '@/lib/api';
 import { getUser, isAuthenticated } from '@/lib/auth';
+import { useI18n } from '@/lib/i18n/provider';
+import LocaleSwitcher from '@/components/LocaleSwitcher';
 
 export default function ClassroomPage() {
   const router = useRouter();
+  const { t } = useI18n();
 
   const [classes, setClasses] = useState<Classroom[]>([]);
   const [modules, setModules] = useState<ContentModule[]>([]);
@@ -119,12 +122,15 @@ export default function ClassroomPage() {
     <div className="min-h-screen bg-slate-950 text-white p-6 lg:p-10">
       <nav className="max-w-6xl mx-auto w-full flex flex-wrap justify-between items-center gap-3 mb-8 border-b border-slate-800 pb-4">
         <div>
-          <h1 className="text-xl font-bold text-indigo-400">ASSET | Classroom Control</h1>
+          <h1 className="text-xl font-bold text-indigo-400">
+            ASSET | {t('classroom.title', 'Classroom Control')}
+          </h1>
           <p className="text-xs text-slate-400">
             Create classes, assign published modules and monitor real analytics
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex items-center gap-2">
+          <LocaleSwitcher />
           <button
             onClick={() => router.push('/teacher-studio')}
             className="text-sm bg-slate-900 border border-slate-800 px-4 py-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 transition"
@@ -135,18 +141,21 @@ export default function ClassroomPage() {
             onClick={() => router.push('/dashboard')}
             className="text-sm bg-slate-900 border border-slate-800 px-4 py-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 transition"
           >
-            Dashboard
+            {t('classroom.backToDashboard', 'Dashboard')}
           </button>
         </div>
       </nav>
 
       {error && (
-        <div className="max-w-6xl mx-auto mb-6 bg-red-500/10 border border-red-500/30 text-red-400 p-3 rounded-xl text-xs">
+        <div
+          role="alert"
+          className="max-w-6xl mx-auto mb-6 bg-red-500/10 border border-red-500/30 text-red-400 p-3 rounded-xl text-xs"
+        >
           {error}
         </div>
       )}
 
-      <main className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <main id="main-content" className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left: classes + create */}
         <section className="space-y-6">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
@@ -157,12 +166,14 @@ export default function ClassroomPage() {
               <input
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
+                aria-label="Class name"
                 placeholder="Class name (e.g. Business English A2)"
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm focus:outline-none focus:border-indigo-500"
               />
               <input
                 value={newDesc}
                 onChange={(e) => setNewDesc(e.target.value)}
+                aria-label="Short description (optional)"
                 placeholder="Short description (optional)"
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm focus:outline-none focus:border-indigo-500"
               />

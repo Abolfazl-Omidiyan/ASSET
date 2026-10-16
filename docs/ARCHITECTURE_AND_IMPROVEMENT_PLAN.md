@@ -25,7 +25,7 @@ production (SQLite for dev) · drive the whole roadmap.
 | 4 — Agent platform | ✅ Done | Planner→Generator→Verifier pipeline (retries/timeouts, verifier repairs); **fully server-side grading** (answer keys never sent to learners); mastery + `LearnerAgentMemory` write/read; adaptive difficulty; SSE streaming tutor; moderation denylist; per-user daily LLM ceiling; agent-step observability (`agent_runs`). |
 | 5 — Classroom loop & analytics | ✅ Done | `classes`/`enrollments`/`assignments` models + join codes; teacher Classroom Control UI (create class, assign published modules); student assignments on the dashboard with inline server-graded practice; real class analytics (skill mastery, hardest items, at-risk learners, roster, completion). |
 | 6 — DevOps, DB & performance | ✅ Done | `docker-compose.yml` (postgres + redis + api + web) + production Dockerfiles; GitHub Actions CI (lint, typecheck, `next build`, `pytest`, `alembic upgrade` on Postgres, image builds); Postgres-ready engine (psycopg3, pooling, UTC sessions); optional Redis for cross-process rate limiting; structured JSON logging + request IDs + liveness/readiness probes. |
-| 7 — Scale & polish | ⏳ Next | i18n, a11y audit, admin tooling, GDPR/data-export. |
+| 7 — Scale & polish | 🚧 In progress | **7A done:** a11y pass (focus rings, reduced-motion, skip link, label association, `role="alert"`, `aria-*`) + i18n foundation (English + Persian/RTL, cookie-based, static-rendering-safe). Next: 7B admin tooling, 7C data export/erasure. |
 
 **Verification so far:** backend `pytest` → 34/34 green (auth + grading + Phase 4
 agent-platform + Phase 5 classroom + Phase 6 infra suites); `next build` succeeds
@@ -85,6 +85,19 @@ loop (completion 100%, avg accuracy 100%). New backend entrypoint:
   third job builds both Docker images.
 - **Deferred**: `pgvector`/RAG is intentionally not added yet (no RAG in the
   agent pipeline); add the extension when RAG lands in Phase 7.
+
+**Phase 7A notes (accessibility + i18n):** see `docs/ACCESSIBILITY_AND_I18N.md`.
+- **a11y**: global `:focus-visible` ring + `prefers-reduced-motion` handling and a
+  skip link in `app/globals.css` / `app/layout.tsx`; `htmlFor`/`id` label
+  association; `role="alert"` error banners; `aria-label`/`aria-hidden` on
+  icon-only controls; `aria-current` on nav; `aria-busy` on async submit.
+- **i18n**: dependency-free provider (`lib/i18n/`) using `useSyncExternalStore`
+  over a locale cookie, so pages stay **statically prerendered**. Catalogs are
+  **English + Persian** (`fa`, RTL). `t(key, fallback)` keeps untranslated UI
+  working, so migration is incremental. `<html lang/dir>` stay in sync.
+- **Compliance decision**: implement a **generic baseline** (data export, account
+  erasure, audit log) rather than a regime-specific design; refine later if a
+  specific regime (GDPR/KVKK/COPPA) is confirmed.
 
 ### Deliberate follow-ups (tracked, not yet done)
 
@@ -527,8 +540,9 @@ Estimates assume ~1 focused engineer. Each phase ends **green** (app runs, CI pa
   *(pgvector deferred with RAG to Phase 7.)*
 
 ### Phase 7 — Scale & polish (ongoing)
-- [ ] i18n (UI strings + RTL), formal a11y audit, performance budget.
-- [ ] Admin role tools, audit log, data-export/GDPR endpoints.
+- [x] **7A** i18n foundation (**English + Persian/RTL**) and an accessibility pass.
+- [ ] **7B** Admin role tools, audit log, cost/usage dashboards.
+- [ ] **7C** Data-export / account-erasure endpoints (generic compliance baseline).
 - [ ] Load testing; read replicas / caching strategy; cost dashboards.
 
 ---
