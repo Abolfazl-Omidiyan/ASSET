@@ -2,10 +2,19 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { ArrowLeft, CheckCircle2, Sparkles, Wand2 } from 'lucide-react';
 
 import { api, ApiError, type ContentModule } from '@/lib/api';
 import { isAuthenticated, getUser } from '@/lib/auth';
+import Brand from '@/components/Brand';
 import LocaleSwitcher from '@/components/LocaleSwitcher';
+import ThemeToggle from '@/components/ThemeToggle';
+import { Card, CardHeader } from '@/components/ui/Card';
+import { TextAreaField, SelectField } from '@/components/ui/Field';
+import Button from '@/components/ui/Button';
+import Badge from '@/components/ui/Badge';
+import Alert from '@/components/ui/Alert';
+import PageHeader from '@/components/ui/PageHeader';
 
 export default function TeacherStudioPage() {
   const [prompt, setPrompt] = useState('');
@@ -70,170 +79,163 @@ export default function TeacherStudioPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-white flex flex-col p-8">
-      <nav className="max-w-4xl mx-auto w-full flex justify-between items-center mb-8 border-b border-slate-800 pb-4">
-        <div>
-          <h1 className="text-xl font-bold text-indigo-400">ASSET | Teacher Agent Studio</h1>
-          <p className="text-xs text-slate-400">
-            Prompt-to-content pipeline with confidence scoring &amp; publishing
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          <LocaleSwitcher />
-          <button
-            onClick={() => router.push('/dashboard')}
-            className="text-sm bg-slate-900 border border-slate-800 px-4 py-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 transition"
-          >
-            Back to Dashboard
-          </button>
-        </div>
-      </nav>
+    <div className="min-h-screen bg-background text-foreground">
+      <div className="mx-auto w-full max-w-4xl px-5 py-8 sm:px-8">
+        <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
+          <Brand />
+          <div className="flex items-center gap-2">
+            <LocaleSwitcher />
+            <ThemeToggle />
+            <Button variant="secondary" size="sm" onClick={() => router.push('/dashboard')}>
+              <ArrowLeft className="h-4 w-4" />
+              Back to Dashboard
+            </Button>
+          </div>
+        </header>
 
-      <main id="main-content" className="max-w-4xl mx-auto w-full space-y-6">
-        <div className="bg-slate-900 border border-slate-800 p-6 rounded-2xl shadow-xl">
-          <h2 className="text-lg font-bold mb-2 text-indigo-300">🪄 Prompt-to-Content Agent Workflow</h2>
-          <p className="text-slate-400 text-sm mb-6">
-            Write a curriculum prompt. The agent formats, scripts and structures a custom learning
-            experience, then stores it as a reviewable module.
-          </p>
+        <PageHeader
+          className="mb-8"
+          title="Teacher Agent Studio"
+          subtitle="Prompt-to-content pipeline with confidence scoring & publishing"
+          actions={
+            <Badge tone="brand">
+              <Sparkles className="h-3 w-3" />
+              Autonomous agent
+            </Badge>
+          }
+        />
 
-          <form onSubmit={handleGenerate} className="space-y-4">
-            <div>
-              <label htmlFor="studio-prompt" className="block text-xs font-semibold text-slate-400 uppercase mb-1">
-                Teacher Curriculum Prompt
-              </label>
-              <textarea
+        <main id="main-content" className="space-y-6">
+          <Card className="p-6">
+            <CardHeader
+              icon={<Wand2 className="h-5 w-5" />}
+              title="Prompt-to-Content Workflow"
+              description="Write a curriculum prompt. The agent formats, scripts and structures a custom learning experience, then stores it as a reviewable module."
+            />
+
+            <form onSubmit={handleGenerate} className="mt-6 space-y-5">
+              <TextAreaField
                 id="studio-prompt"
+                label="Teacher Curriculum Prompt"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="e.g., Create an intermediate grammar quiz focusing on the past perfect tense with real-world travel examples..."
                 rows={3}
                 required
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl p-4 text-white focus:outline-none focus:border-indigo-500 text-sm"
               />
-            </div>
 
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="studio-format" className="block text-xs font-semibold text-slate-400 uppercase mb-1">
-                  Content Format
-                </label>
-                <select
+              <div className="grid gap-4 sm:grid-cols-2">
+                <SelectField
                   id="studio-format"
+                  label="Content Format"
                   value={moduleType}
                   onChange={(e) => setModuleType(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 text-white text-sm focus:outline-none focus:border-indigo-500"
                 >
                   <option value="quiz">Interactive Quiz</option>
                   <option value="game">Mini-Game Challenge</option>
                   <option value="lesson">Structured Lesson</option>
-                </select>
-              </div>
-              <div>
-                <label htmlFor="studio-level" className="block text-xs font-semibold text-slate-400 uppercase mb-1">
-                  Target Proficiency Level
-                </label>
-                <select
+                </SelectField>
+                <SelectField
                   id="studio-level"
+                  label="Target Proficiency Level"
                   value={level}
                   onChange={(e) => setLevel(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 text-white text-sm focus:outline-none focus:border-indigo-500"
                 >
                   <option value="Beginner">Beginner</option>
                   <option value="Intermediate">Intermediate</option>
                   <option value="Advanced">Advanced</option>
-                </select>
+                </SelectField>
               </div>
-            </div>
 
-            <button
-              type="submit"
-              disabled={loading}
-              aria-busy={loading}
-              className="w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 py-3.5 rounded-xl font-semibold transition shadow-lg shadow-indigo-600/20 text-sm"
-            >
-              {loading ? 'Agent is reasoning & orchestrating content...' : 'Execute Agent Generation'}
-            </button>
-          </form>
+              <Button type="submit" size="lg" loading={loading}>
+                {loading
+                  ? 'Agent is reasoning & orchestrating content...'
+                  : 'Execute Agent Generation'}
+              </Button>
 
-          {error && (
-            <div role="alert" className="mt-4 bg-red-500/10 border border-red-500/30 text-red-400 p-3 rounded-xl text-xs">
-              {error}
-            </div>
-          )}
-        </div>
+              {error && (
+                <Alert tone="error" className="mt-4">
+                  {error}
+                </Alert>
+              )}
+            </form>
+          </Card>
 
-        {result && (
-          <div className="bg-slate-900 border border-emerald-500/30 p-6 rounded-2xl shadow-xl">
-            <div className="flex justify-between items-center mb-4">
-              <h3 className="text-emerald-400 font-bold text-lg">✅ Agent Review &amp; Approval Sandbox</h3>
-              <div className="flex items-center gap-2">
-                <span className="text-xs bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 px-3 py-1 rounded-full uppercase font-semibold">
-                  {result.level}
-                </span>
-                <span
-                  className={`text-xs px-3 py-1 rounded-full uppercase font-semibold border ${
-                    result.status === 'published'
-                      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                      : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
-                  }`}
-                >
-                  {result.status}
-                </span>
+          {result && (
+            <Card className="border-emerald-500/30 p-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <h3 className="flex items-center gap-2 text-lg font-bold text-emerald-600 dark:text-emerald-400">
+                  <CheckCircle2 className="h-5 w-5" />
+                  Agent Review &amp; Approval Sandbox
+                </h3>
+                <div className="flex items-center gap-2">
+                  <Badge tone="success">{result.level}</Badge>
+                  <Badge tone={result.status === 'published' ? 'success' : 'warning'}>
+                    {result.status}
+                  </Badge>
+                </div>
               </div>
-            </div>
 
-            <h4 className="text-xl font-extrabold text-white mb-2">{result.title}</h4>
-            <p className="text-slate-400 text-xs mb-2">
-              AI confidence: <span className="text-emerald-300 font-bold">{confidencePct}%</span> ·{' '}
-              {result.questions.length} question(s)
-            </p>
-            {result.summary && <p className="text-slate-300 text-sm mb-4">{result.summary}</p>}
+              <h4 className="mb-2 text-xl font-extrabold text-foreground">{result.title}</h4>
+              <p className="mb-2 text-xs text-muted">
+                AI confidence:{' '}
+                <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                  {confidencePct}%
+                </span>{' '}
+                · {result.questions.length} question(s)
+              </p>
+              {result.summary && <p className="mb-4 text-sm text-muted">{result.summary}</p>}
 
-            <div className="bg-slate-950 p-5 rounded-xl border border-slate-800 text-sm text-slate-200 mb-6 whitespace-pre-wrap leading-relaxed">
-              {result.body}
-            </div>
+              <div className="mb-6 whitespace-pre-wrap rounded-xl border border-border bg-background p-5 text-sm leading-relaxed text-foreground">
+                {result.body}
+              </div>
 
-            {result.questions.length > 0 && (
-              <div className="space-y-3 mb-6">
-                {result.questions.map((q, i) => (
-                  <div key={q.id} className="bg-slate-950/80 p-4 rounded-xl border border-indigo-500/20">
-                    <p className="font-bold text-indigo-200 mb-2 text-sm">
-                      Q{i + 1}. {q.question}
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {q.options.map((opt, oi) => (
-                        <span
-                          key={oi}
-                          className={`text-xs px-3 py-1.5 rounded-lg border ${
-                            opt === q.answer
-                              ? 'border-emerald-500/40 text-emerald-300 bg-emerald-500/5'
-                              : 'border-slate-700 text-slate-300'
-                          }`}
-                        >
-                          {opt}
-                        </span>
-                      ))}
+              {result.questions.length > 0 && (
+                <div className="mb-6 space-y-3">
+                  {result.questions.map((q, i) => (
+                    <div
+                      key={q.id}
+                      className="rounded-xl border border-indigo-500/20 bg-background/60 p-4"
+                    >
+                      <p className="mb-2 text-sm font-bold text-indigo-700 dark:text-indigo-200">
+                        Q{i + 1}. {q.question}
+                      </p>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {q.options.map((opt, oi) => (
+                          <span
+                            key={oi}
+                            className={`rounded-lg border px-3 py-1.5 text-xs ${
+                              opt === q.answer
+                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                : 'border-border text-muted'
+                            }`}
+                          >
+                            {opt}
+                          </span>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
-            )}
+                  ))}
+                </div>
+              )}
 
-            <button
-              onClick={handlePublish}
-              disabled={publishing || result.status === 'published'}
-              className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 py-3.5 rounded-xl font-semibold transition shadow-lg shadow-emerald-600/20 text-sm"
-            >
-              {result.status === 'published'
-                ? '✓ Published to Students'
-                : publishing
-                  ? 'Publishing...'
-                  : 'Approve & Publish Module to Students'}
-            </button>
-          </div>
-        )}
-      </main>
+              <Button
+                variant="success"
+                size="lg"
+                onClick={handlePublish}
+                loading={publishing}
+                disabled={result.status === 'published'}
+              >
+                {result.status === 'published'
+                  ? '✓ Published to Students'
+                  : publishing
+                    ? 'Publishing...'
+                    : 'Approve & Publish Module to Students'}
+              </Button>
+            </Card>
+          )}
+        </main>
+      </div>
     </div>
   );
 }

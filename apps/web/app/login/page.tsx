@@ -9,7 +9,9 @@ import { api, ApiError } from '@/lib/api';
 import { setSession } from '@/lib/auth';
 import { useI18n } from '@/lib/i18n/provider';
 import AuthShell, { AuthHeading } from '@/components/auth/AuthShell';
-import TextField from '@/components/auth/TextField';
+import { TextField } from '@/components/ui/Field';
+import Alert from '@/components/ui/Alert';
+import Button from '@/components/ui/Button';
 
 export default function LoginPage() {
   const [email, setEmail] = useState('');
@@ -47,12 +49,9 @@ export default function LoginPage() {
       />
 
       {error && (
-        <div
-          role="alert"
-          className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300"
-        >
+        <Alert tone="error" className="mb-4">
           {error}
-        </div>
+        </Alert>
       )}
 
       <form onSubmit={handleLogin} className="space-y-4">
@@ -82,19 +81,14 @@ export default function LoginPage() {
           placeholder="••••••••"
         />
 
-        <button
-          type="submit"
-          disabled={loading}
-          aria-busy={loading}
-          className="w-full rounded-xl bg-gradient-to-r from-indigo-600 to-rose-600 py-3 text-sm font-bold text-white shadow-lg shadow-indigo-600/25 transition hover:from-indigo-500 hover:to-rose-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400 disabled:cursor-not-allowed disabled:opacity-50"
-        >
+        <Button type="submit" size="lg" loading={loading}>
           {loading ? t('login.submitting', 'Logging In...') : t('login.submit', 'Log In')}
-        </button>
+        </Button>
       </form>
 
-      <p className="mt-6 text-center text-xs text-slate-400">
+      <p className="mt-6 text-center text-xs text-muted">
         {t('login.noAccount', "Don't have an account?")}{' '}
-        <Link href="/signup" className="font-semibold text-indigo-400 hover:text-indigo-300 hover:underline">
+        <Link href="/signup" className="font-semibold text-indigo-600 hover:text-indigo-500 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300">
           {t('login.signupLink', 'Sign up')}
         </Link>
       </p>
