@@ -97,6 +97,10 @@ class Settings(BaseSettings):
     # --- Admin bootstrap (comma-separated emails auto-promoted to admin) ---
     admin_emails: list[str] = []
 
+    # --- Data retention (days; purge deletes rows older than this) ---
+    retention_chat_days: int = 365
+    retention_agent_run_days: int = 365
+
     # --- LLM provider (OpenAI-compatible) ---
     ai_base_url: str = "https://api.openai.com/v1"
     ai_api_key: str = ""

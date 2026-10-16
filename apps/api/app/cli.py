@@ -17,7 +17,7 @@ from sqlalchemy import select
 
 from app.db.session import SessionLocal
 from app.models.user import User
-from app.services import audit
+from app.services import audit, retention
 
 
 def _set_role(email: str, role: str, action: str) -> int:
@@ -53,12 +53,35 @@ def main(argv: list[str] | None = None) -> int:
     demote = sub.add_parser("demote", help="Remove admin from a user")
     demote.add_argument("email")
 
+    purge = sub.add_parser("purge", help="Delete rows older than the retention window")
+    purge.add_argument("--chat-days", type=int, default=None)
+    purge.add_argument("--agent-run-days", type=int, default=None)
+
     args = parser.parse_args(argv)
     if args.command == "promote":
         return _set_role(args.email, "admin", "cli.user.promoted")
     if args.command == "demote":
         return _set_role(args.email, "teacher", "cli.user.demoted")
+    if args.command == "purge":
+        return _purge(args.chat_days, args.agent_run_days)
     parser.error("unknown command")
+
+
+def _purge(chat_days: int | None, agent_run_days: int | None) -> int:
+    db = SessionLocal()
+    try:
+        purged = retention.purge(db, chat_days=chat_days, agent_run_days=agent_run_days)
+        audit.record(
+            db,
+            actor_id=None,
+            action="cli.maintenance.purged",
+            target_type="retention",
+            detail={"purged": purged},
+        )
+        print(f"purged: {purged}")
+        return 0
+    finally:
+        db.close()
 
 
 if __name__ == "__main__":

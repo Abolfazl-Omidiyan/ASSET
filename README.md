@@ -19,7 +19,8 @@ ASSET/
 ├─ docs/
 │  ├─ ARCHITECTURE_AND_IMPROVEMENT_PLAN.md   # audit + roadmap
 │  ├─ ACCESSIBILITY_AND_I18N.md              # a11y + i18n notes
-│  └─ ADMIN.md                               # admin role + tooling
+│  ├─ ADMIN.md                               # admin role + tooling
+│  └─ DATA_AND_PRIVACY.md                    # export / erasure / retention
 ├─ .env.example         # variables for `docker compose`
 ├─ .gitignore
 └─ README.md

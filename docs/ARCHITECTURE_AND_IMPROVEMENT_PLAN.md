@@ -25,7 +25,7 @@ production (SQLite for dev) · drive the whole roadmap.
 | 4 — Agent platform | ✅ Done | Planner→Generator→Verifier pipeline (retries/timeouts, verifier repairs); **fully server-side grading** (answer keys never sent to learners); mastery + `LearnerAgentMemory` write/read; adaptive difficulty; SSE streaming tutor; moderation denylist; per-user daily LLM ceiling; agent-step observability (`agent_runs`). |
 | 5 — Classroom loop & analytics | ✅ Done | `classes`/`enrollments`/`assignments` models + join codes; teacher Classroom Control UI (create class, assign published modules); student assignments on the dashboard with inline server-graded practice; real class analytics (skill mastery, hardest items, at-risk learners, roster, completion). |
 | 6 — DevOps, DB & performance | ✅ Done | `docker-compose.yml` (postgres + redis + api + web) + production Dockerfiles; GitHub Actions CI (lint, typecheck, `next build`, `pytest`, `alembic upgrade` on Postgres, image builds); Postgres-ready engine (psycopg3, pooling, UTC sessions); optional Redis for cross-process rate limiting; structured JSON logging + request IDs + liveness/readiness probes. |
-| 7 — Scale & polish | 🚧 In progress | **7A done:** a11y pass (focus rings, reduced-motion, skip link, label association, `role="alert"`, `aria-*`) + i18n foundation (English + Persian/RTL, cookie-based, static-rendering-safe). **7B done:** admin role + `ADMIN_EMAILS`/CLI bootstrap, `/api/v1/admin/*` (stats, users, moderation, usage), append-only `audit_logs`, `/admin` console. Next: 7C data export/erasure. |
+| 7 — Scale & polish | 🚧 In progress | **7A done:** a11y pass (focus rings, reduced-motion, skip link, label association, `role="alert"`, `aria-*`) + i18n foundation (English + Persian/RTL, cookie-based, static-rendering-safe). **7B done:** admin role + `ADMIN_EMAILS`/CLI bootstrap, `/api/v1/admin/*` (stats, users, moderation, usage), append-only `audit_logs`, `/admin` console. **7C done:** `/users/me/export`, `DELETE /users/me` erasure, retention purge. Remaining: load testing, caching strategy. |
 
 **Verification so far:** backend `pytest` → 34/34 green (auth + grading + Phase 4
 agent-platform + Phase 5 classroom + Phase 6 infra suites); `next build` succeeds
@@ -114,6 +114,20 @@ loop (completion 100%, avg accuracy 100%). New backend entrypoint:
 - **Config fix**: pydantic-settings (<2.3) JSON-decodes `list` fields before
   validators; `cors_origins`/`admin_emails` now use a CSV-aware env source so the
   documented comma-separated format actually works (JSON arrays still accepted).
+
+**Phase 7C notes (data export / erasure / retention):** see `docs/DATA_AND_PRIVACY.md`.
+- **Export**: `GET /users/me/export` returns one JSON document covering profile,
+  attempts, mastery, agent memory, chat, practice questions, classes, authored
+  modules, agent usage and the user's audit trail (`export_schema_version`); the
+  export is itself audited (`user.exported`).
+- **Erasure**: `DELETE /users/me` deletes personal data and anonymizes what must
+  survive (`agent_runs.user_id`, `audit_logs.actor_id` → null), writing a
+  `user.erased` audit entry without PII. Deletion order respects FKs (Postgres-safe).
+- **Retention**: `app/services/retention.py` + `python -m app.cli purge` and
+  `POST /admin/maintenance/purge` (both audited); windows from
+  `RETENTION_CHAT_DAYS` / `RETENTION_AGENT_RUN_DAYS`.
+- **UI**: Settings → *Data & privacy* has "Download my data" and a confirmed
+  "Delete my account".
 
 ### Deliberate follow-ups (tracked, not yet done)
 
@@ -558,7 +572,7 @@ Estimates assume ~1 focused engineer. Each phase ends **green** (app runs, CI pa
 ### Phase 7 — Scale & polish (ongoing)
 - [x] **7A** i18n foundation (**English + Persian/RTL**) and an accessibility pass.
 - [x] **7B** Admin role tools, audit log, cost/usage dashboards.
-- [ ] **7C** Data-export / account-erasure endpoints (generic compliance baseline).
+- [x] **7C** Data-export / account-erasure endpoints (generic compliance baseline).
 - [ ] Load testing; read replicas / caching strategy; cost dashboards.
 
 ---

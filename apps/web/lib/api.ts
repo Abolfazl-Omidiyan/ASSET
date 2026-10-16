@@ -417,6 +417,19 @@ export const api = {
     return request<AuthUser>(`${API}/users/me`, { method: "PATCH", body: input });
   },
 
+  /** Download everything ASSET stores about the current user (JSON). */
+  exportMyData(): Promise<Record<string, unknown>> {
+    return request<Record<string, unknown>>(`${API}/users/me/export`);
+  },
+
+  /** Irreversibly erase the current user's account and personal data. */
+  deleteMyAccount(): Promise<{ message: string; erased: Record<string, number> }> {
+    return request<{ message: string; erased: Record<string, number> }>(
+      `${API}/users/me`,
+      { method: "DELETE" },
+    );
+  },
+
   // --- chat ---
   chat: {
     sessions(): Promise<SessionSummary[]> {

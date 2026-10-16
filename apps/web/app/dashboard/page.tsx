@@ -27,10 +27,13 @@ import {
   Loader2,
   Users,
   ClipboardList,
+  Download,
+  Trash2,
 } from 'lucide-react';
 
 import {
   api,
+  ApiError,
   type ContentModule,
   type Progress,
   type PublicQuiz,
@@ -89,6 +92,10 @@ export default function DashboardPage() {
   const [editGoals, setEditGoals] = useState('');
   const [editInterests, setEditInterests] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
+  const [dataBusy, setDataBusy] = useState(false);
+  const [dataMsg, setDataMsg] = useState('');
+  const [dataError, setDataError] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const [pipelineItems, setPipelineItems] = useState<ContentModule[]>([]);
   const [progress, setProgress] = useState<Progress | null>(null);
@@ -383,6 +390,42 @@ export default function DashboardPage() {
   const handleLogout = () => {
     clearSession();
     router.replace('/login');
+  };
+
+  const handleExportData = async () => {
+    setDataBusy(true);
+    setDataError('');
+    setDataMsg('');
+    try {
+      const payload = await api.exportMyData();
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `asset-export-user-${user.id}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setDataMsg('Your data export has been downloaded.');
+    } catch (err) {
+      setDataError(err instanceof ApiError ? err.message : 'Could not export your data.');
+    } finally {
+      setDataBusy(false);
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    setDataBusy(true);
+    setDataError('');
+    try {
+      await api.deleteMyAccount();
+      clearSession();
+      router.replace('/login');
+    } catch (err) {
+      setDataError(err instanceof ApiError ? err.message : 'Could not delete your account.');
+      setDataBusy(false);
+    }
   };
 
   const skillColor = (index: number) =>
@@ -1114,6 +1157,74 @@ export default function DashboardPage() {
                       Authenticated as {user.email || user.name}
                     </span>
                   </p>
+                </div>
+              </div>
+
+              <div className="bg-slate-900/60 border border-white/10 p-8 rounded-3xl backdrop-blur-xl shadow-2xl">
+                <h2 className="text-lg font-bold text-white mb-2">Data &amp; privacy</h2>
+                <p className="text-xs text-slate-400 mb-6">
+                  Download a copy of everything we store about you, or permanently erase your
+                  account and personal data. Erasure is irreversible.
+                </p>
+
+                {dataError && (
+                  <p
+                    role="alert"
+                    className="mb-4 text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-xl p-3"
+                  >
+                    {dataError}
+                  </p>
+                )}
+                {dataMsg && (
+                  <p className="mb-4 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-3">
+                    {dataMsg}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={handleExportData}
+                    disabled={dataBusy}
+                    aria-busy={dataBusy}
+                    className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white transition"
+                  >
+                    <Download aria-hidden="true" className="w-3.5 h-3.5" />
+                    Download my data
+                  </button>
+
+                  {!confirmDelete ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(true)}
+                      disabled={dataBusy}
+                      className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-red-600/90 hover:bg-red-500 disabled:opacity-50 text-white transition"
+                    >
+                      <Trash2 aria-hidden="true" className="w-3.5 h-3.5" />
+                      Delete my account
+                    </button>
+                  ) : (
+                    <span className="flex flex-wrap items-center gap-3">
+                      <span className="text-xs text-slate-300">Delete permanently?</span>
+                      <button
+                        type="button"
+                        onClick={handleDeleteAccount}
+                        disabled={dataBusy}
+                        aria-busy={dataBusy}
+                        className="px-3 py-2 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white transition"
+                      >
+                        Yes, erase everything
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(false)}
+                        disabled={dataBusy}
+                        className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 transition"
+                      >
+                        Cancel
+                      </button>
+                    </span>
+                  )}
                 </div>
               </div>
             </div>

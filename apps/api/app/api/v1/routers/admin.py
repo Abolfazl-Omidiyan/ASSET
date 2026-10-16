@@ -17,9 +17,10 @@ from app.schemas.admin import (
     UpdateUserRequest,
     UsageRow,
 )
+from app.schemas.account import PurgeResult
 from app.schemas.content import ModuleOut, PublishRequest
 from app.schemas.user import UserOut
-from app.services import admin_service, audit, content_service
+from app.services import admin_service, audit, content_service, retention
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -104,3 +105,25 @@ def get_audit_logs(
     db: Session = Depends(get_db),
 ) -> list[AuditLogOut]:
     return [AuditLogOut.model_validate(entry) for entry in audit.recent(db, limit, offset)]
+
+
+@router.post("/maintenance/purge", response_model=PurgeResult)
+def run_retention_purge(
+    chat_days: int | None = Query(default=None, ge=0, le=3650),
+    agent_run_days: int | None = Query(default=None, ge=0, le=3650),
+    admin: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+) -> PurgeResult:
+    """Delete chat/agent-run rows older than the retention window.
+
+    Omit the query params to use the configured retention defaults.
+    """
+    purged = retention.purge(db, chat_days=chat_days, agent_run_days=agent_run_days)
+    audit.record(
+        db,
+        actor_id=admin.id,
+        action="admin.maintenance.purged",
+        target_type="retention",
+        detail={"purged": purged, "chat_days": chat_days, "agent_run_days": agent_run_days},
+    )
+    return PurgeResult(purged=purged)

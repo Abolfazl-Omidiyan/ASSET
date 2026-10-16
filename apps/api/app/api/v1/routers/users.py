@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user, get_db
 from app.models.user import User
+from app.schemas.account import AccountDeleted
 from app.schemas.user import UserOut, UserUpdate
+from app.services import account_service, audit
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -30,3 +34,31 @@ def update_me(
     db.commit()
     db.refresh(current_user)
     return current_user
+
+
+@router.get("/me/export")
+def export_me(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Download everything ASSET holds about the caller as a JSON document."""
+    payload = account_service.export_user(db, current_user)
+    audit.record(
+        db,
+        actor_id=current_user.id,
+        action="user.exported",
+        target_type="user",
+        target_id=current_user.id,
+    )
+    return payload
+
+
+@router.delete("/me", response_model=AccountDeleted)
+def delete_me(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AccountDeleted:
+    """Erase the caller's account and personal data (irreversible)."""
+    erased = account_service.erase_user(db, current_user)
+    return AccountDeleted(erased=erased)
+
