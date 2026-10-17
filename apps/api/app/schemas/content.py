@@ -42,7 +42,8 @@ class ModuleOut(BaseModel):
 
 class GenerateContentRequest(BaseModel):
     prompt: str = Field(min_length=3, max_length=4000)
-    module_type: str = Field(default="quiz", pattern="^(quiz|game|lesson)$")
+    # listening = agent-curated audio card (deterministic, no LLM call).
+    module_type: str = Field(default="quiz", pattern="^(quiz|game|lesson|reading|listening)$")
     level: str = Field(default="Intermediate")
 
 

@@ -22,6 +22,8 @@ import {
   PlusCircle,
   Send,
   Sparkles,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   Volume2,
   VolumeX,
@@ -29,7 +31,7 @@ import {
 } from "lucide-react";
 
 import WordOrderGame from "@/components/WordOrderGame";
-import type { PublicQuiz, SessionSummary } from "@/lib/api";
+import { api, type PublicQuiz, type SessionSummary } from "@/lib/api";
 import {
   createRecognition,
   isSpeechRecognitionSupported,
@@ -156,9 +158,28 @@ export default function CompanionTab({
   const [listening, setListening] = useState(false);
   const [speakReplies, setSpeakReplies] = useState(false);
   const [speechError, setSpeechError] = useState("");
+  // 8D: which agent messages this browser already rated (client-only detail).
+  const [rated, setRated] = useState<Record<string, "thumb_up" | "thumb_down">>({});
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const wasTypingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const rateMessage = (msg: ChatMessageItem, kind: "thumb_up" | "thumb_down") => {
+    if (rated[msg.id]) return; // one verdict per message
+    setRated((prev) => ({ ...prev, [msg.id]: kind }));
+    // Fire-and-forget: the improvement loop only needs the signal.
+    void api.feedback
+      .send({
+        kind,
+        context: {
+          session_id: currentSessionId,
+          excerpt: msg.text.slice(0, 120),
+        },
+      })
+      .catch(() => {
+        /* feedback must never interrupt the chat */
+      });
+  };
 
   const pickAttachment = (file: File | undefined) => {
     if (!file) return;
@@ -383,6 +404,43 @@ export default function CompanionTab({
                               state={state}
                               onSelect={(option) => onAnswer(qKey, option, q)}
                             />
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {!isTeacher && msg.sender !== "user" && (
+                      <div className="mt-3 flex items-center gap-1.5 border-t border-border pt-2.5">
+                        <span className="me-1 text-[9px] font-semibold uppercase tracking-wider text-muted">
+                          Help the tutor learn
+                        </span>
+                        {(
+                          [
+                            ["thumb_up", ThumbsUp],
+                            ["thumb_down", ThumbsDown],
+                          ] as const
+                        ).map(([kind, Icon]) => {
+                          const picked = rated[msg.id] === kind;
+                          return (
+                            <button
+                              key={kind}
+                              type="button"
+                              onClick={() => rateMessage(msg, kind)}
+                              disabled={Boolean(rated[msg.id]) && !picked}
+                              aria-label={
+                                kind === "thumb_up" ? "Helpful reply" : "Not helpful reply"
+                              }
+                              aria-pressed={picked}
+                              className={`flex h-6 w-6 items-center justify-center rounded-lg border transition ${
+                                picked
+                                  ? kind === "thumb_up"
+                                    ? "border-success bg-success-soft text-success"
+                                    : "border-danger bg-danger-soft text-danger"
+                                  : "border-border text-muted hover:border-brand/40 hover:bg-brand-soft hover:text-brand-ink"
+                              } disabled:opacity-50`}
+                            >
+                              <Icon className="h-3 w-3" aria-hidden="true" />
+                            </button>
                           );
                         })}
                       </div>

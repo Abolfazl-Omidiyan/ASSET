@@ -32,6 +32,11 @@ import LevelBadge from '@/components/ui/LevelBadge';
 import PageHeader from '@/components/ui/PageHeader';
 import ProgressBar from '@/components/ui/ProgressBar';
 
+/** Audio modules carry their playable mp3 URL directly in `body`. */
+function isAudioUrl(value: string | null | undefined): value is string {
+  return Boolean(value && /^https?:\/\/[^\s]+\.(mp3|ogg|wav|m4a)(\?.*)?$/i.test(value.trim()));
+}
+
 const PIPELINE = [
   {
     icon: Wand2,
@@ -145,7 +150,7 @@ export default function TeacherStudioPage() {
                 label="Curriculum prompt"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder="e.g. An intermediate grammar quiz on the past perfect, using real travel examples…"
+                placeholder="e.g. An intermediate grammar quiz on the past perfect, using real travel examples… Listening modules may name a story (the hare and the tortoise) or stay open — the agent picks the track."
                 rows={4}
                 required
               />
@@ -160,6 +165,8 @@ export default function TeacherStudioPage() {
                   <option value="quiz">Interactive Quiz</option>
                   <option value="game">Mini-Game Challenge</option>
                   <option value="lesson">Structured Lesson</option>
+                  <option value="reading">Reading Passage</option>
+                  <option value="listening">Listening Audio (curated)</option>
                 </SelectField>
                 <SelectField
                   id="studio-level"
@@ -274,9 +281,21 @@ export default function TeacherStudioPage() {
                 <p className="mt-5 text-xs leading-relaxed text-muted">{result.summary}</p>
               )}
 
-              <div className="md mt-5 max-h-96 overflow-y-auto whitespace-pre-wrap rounded-2xl border border-border bg-surface-2 p-5 text-foreground">
-                {result.body}
-              </div>
+              {result.module_type === "listening" && isAudioUrl(result.body) ? (
+                <div className="mt-5 rounded-2xl border border-border bg-surface-2 p-5">
+                  <audio
+                    controls
+                    preload="metadata"
+                    src={result.body}
+                    className="w-full"
+                    aria-label="Curated listening audio"
+                  />
+                </div>
+              ) : (
+                <div className="md mt-5 max-h-96 overflow-y-auto whitespace-pre-wrap rounded-2xl border border-border bg-surface-2 p-5 text-foreground">
+                  {result.body}
+                </div>
+              )}
 
               {result.questions.length > 0 && (
                 <div className="mt-6 space-y-3">

@@ -5,6 +5,14 @@ from app.models.audit import AuditLog
 from app.models.chat import ChatHistory
 from app.models.classroom import Assignment, Classroom, Enrollment
 from app.models.content import ContentModule, ModuleQuestion
+from app.models.iteration import (
+    EvalCase,
+    EvalRun,
+    FeedbackEvent,
+    ImprovementProposal,
+    PolicyVersion,
+    PromptVersion,
+)
 from app.models.observability import AgentRun
 from app.models.practice import PracticeQuestion
 from app.models.progress import AgentMemory, Attempt, LearnerAgentMemory, SkillMastery
@@ -26,4 +34,10 @@ __all__ = [
     "Enrollment",
     "Assignment",
     "AuditLog",
+    "PromptVersion",
+    "PolicyVersion",
+    "EvalCase",
+    "EvalRun",
+    "FeedbackEvent",
+    "ImprovementProposal",
 ]

@@ -1,8 +1,10 @@
 /**
  * Session storage helpers.
  *
- * Tokens live in localStorage for now (dev-friendly). A later hardening pass
- * moves the refresh token to an httpOnly cookie + adds middleware gating.
+ * Only the short-lived access token lives in localStorage. The refresh token
+ * is an httpOnly, SameSite=Lax cookie set by the API (see /auth/login and
+ * /auth/refresh), so scripts and extensions cannot replay it. A non-httpOnly
+ * marker cookie (`asset_auth`) is used purely for optimistic route gating.
  */
 
 export type Role = "learner" | "teacher" | "admin";
@@ -21,7 +23,8 @@ export interface AuthUser {
 
 export interface TokenPair {
   access_token: string;
-  refresh_token: string;
+  /** No longer issued in bodies — retained for old persisted sessions. */
+  refresh_token?: string;
   token_type: string;
   expires_in: number;
 }
@@ -53,10 +56,13 @@ export function getTokens(): TokenPair | null {
   }
 }
 
-export function setSession(tokens: TokenPair, user: AuthUser): void {
+export function setSession(tokens: TokenPair, user: AuthUser | null): void {
   if (!isBrowser()) return;
   window.localStorage.setItem(TOKENS_KEY, JSON.stringify(tokens));
-  window.localStorage.setItem(USER_KEY, JSON.stringify(user));
+  // `user: null` preserves the stored profile — used by the silent refresh path.
+  if (user) {
+    window.localStorage.setItem(USER_KEY, JSON.stringify(user));
+  }
   setAuthCookie(true);
 }
 

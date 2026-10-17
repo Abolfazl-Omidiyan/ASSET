@@ -9,7 +9,7 @@ from app.agents import moderation, orchestrator
 from app.core.deps import get_current_user, get_db, require_role
 from app.models.user import User
 from app.schemas.content import GenerateContentRequest, ModuleOut, PublishRequest
-from app.services import content_service, observability
+from app.services import content_service, listening_service, observability
 
 router = APIRouter(prefix="/content", tags=["content"])
 
@@ -21,6 +21,35 @@ def generate_content(
     db: Session = Depends(get_db),
 ) -> ModuleOut:
     """Run the Planner → Generator → Verifier pipeline and persist the module."""
+    if payload.module_type == "listening":
+        # Curated audio card: the listening agent assembles it from the
+        # verified public-domain catalog — deterministic, auditable, and free
+        # (no LLM pipeline), so it also skips the token-cost ceiling.
+        verdict = moderation.check(payload.prompt)
+        if verdict.flagged:
+            raise HTTPException(status_code=400, detail=verdict.reason)
+
+        track, agent_payload = listening_service.teacher_module(
+            db, level=payload.level, prompt=payload.prompt
+        )
+        content_verdict = moderation.check_agent_payload(agent_payload)
+        if content_verdict.flagged:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Generated content was rejected by moderation: {content_verdict.reason}",
+            )
+        return content_service.create_module(
+            db,
+            teacher_id=teacher.id,
+            prompt=f"listening:{track.key} · {payload.prompt}",
+            module_type="listening",
+            level=payload.level,
+            payload=agent_payload,
+            confidence=0.99,
+            status="pending",
+            verification=listening_service.teacher_verification(track),
+        )
+
     observability.check_ceiling(db, teacher.id)
 
     verdict = moderation.check(payload.prompt)

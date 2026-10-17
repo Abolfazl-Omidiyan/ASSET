@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -16,7 +16,7 @@ from app.core.security import (
     verify_password,
 )
 from app.models.user import User
-from app.schemas.auth import SignupRequest, TokenPair
+from app.schemas.auth import AccessTokenOut, SignupRequest
 
 
 def get_user_by_email(db: Session, email: str) -> User | None:
@@ -60,15 +60,46 @@ def authenticate(db: Session, email: str, password: str) -> User:
     return user
 
 
-def issue_tokens(user: User) -> TokenPair:
-    return TokenPair(
+def issue_credentials(user: User) -> tuple[AccessTokenOut, str]:
+    """Issue a credential pair for a user.
+
+    Returns ``(access_token_out, refresh_token_str)``. The caller (router) puts
+    the access token in the response body and the refresh token into an
+    httpOnly cookie — the browser never sees the refresh token in JavaScript.
+    """
+    access = AccessTokenOut(
         access_token=create_access_token(user.id),
-        refresh_token=create_refresh_token(user.id),
         expires_in=settings.access_token_ttl_min * 60,
+    )
+    return access, create_refresh_token(user.id)
+
+
+def set_refresh_cookie(response: Response, refresh_token: str) -> None:
+    """Store the refresh JWT as an httpOnly, SameSite=Lax cookie.
+
+    ``HttpOnly`` keeps it out of JavaScript (localStorage cannot be scraped),
+    ``SameSite=Lax`` blocks the classic cross-site POST replay, and the lifetime
+    matches the refresh-token TTL so the cookie outlives every access token.
+    """
+    response.set_cookie(
+        key=settings.refresh_cookie_name,
+        value=refresh_token,
+        max_age=settings.refresh_token_ttl_days * 86400,
+        path="/",
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="lax",
     )
 
 
-def refresh_tokens(db: Session, refresh_token: str) -> tuple[TokenPair, User]:
+def clear_refresh_cookie(response: Response) -> None:
+    response.delete_cookie(key=settings.refresh_cookie_name, path="/")
+
+
+def refresh_credentials(
+    db: Session, refresh_token: str
+) -> tuple[AccessTokenOut, str, User]:
+    """Validate a refresh token and mint a fresh rotated pair."""
     try:
         payload = decode_token(refresh_token, expected_type="refresh")
     except TokenError as exc:
@@ -79,4 +110,5 @@ def refresh_tokens(db: Session, refresh_token: str) -> tuple[TokenPair, User]:
     user = db.get(User, int(payload["sub"]))
     if user is None:
         raise HTTPException(status_code=401, detail="User no longer exists")
-    return issue_tokens(user), user
+    access, new_refresh = issue_credentials(user)
+    return access, new_refresh, user

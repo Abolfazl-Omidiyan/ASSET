@@ -17,6 +17,7 @@ _INSTRUCTION = {
     "quiz": "a graded multiple-choice quiz",
     "game": "a gamified word challenge",
     "lesson": "a structured lesson (explanatory text plus check questions)",
+    "reading": "a level-matched reading passage followed by comprehension questions",
 }
 
 _SYSTEM = (

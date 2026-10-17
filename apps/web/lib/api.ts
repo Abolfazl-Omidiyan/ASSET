@@ -6,7 +6,7 @@
  * automatically from the stored session.
  */
 
-import { clearSession, getTokens, type AuthUser, type TokenPair } from "./auth";
+import { clearSession, getTokens, getUser, setSession, type AuthUser, type TokenPair } from "./auth";
 
 export class ApiError extends Error {
   status: number;
@@ -24,10 +24,48 @@ interface RequestOptions {
   method?: string;
   body?: unknown;
   auth?: boolean;
+  /** Internal: this call is already a refresh retry — never recurse. */
+  _isRetry?: boolean;
+}
+
+/**
+ * Silent-session refresh (single-flight).
+ *
+ * When a call comes back 401, the access token may just have expired. The
+ * httpOnly `asset_refresh` cookie is still in the jar, so one POST to
+ * /auth/refresh slides the session forward and the original call is retried
+ * once. Concurrent 401s share a single in-flight refresh instead of stampeding
+ * the endpoint. If the refresh itself fails, the session is really dead:
+ * clear + redirect (the pre-existing behaviour).
+ */
+let refreshInFlight: Promise<boolean> | null = null;
+
+async function refreshExpiredSession(): Promise<boolean> {
+  if (!refreshInFlight) {
+    refreshInFlight = (async () => {
+      try {
+        const res = await fetch("/api/v1/auth/refresh", {
+          method: "POST",
+          cache: "no-store",
+        });
+        if (!res.ok) return false;
+        const pair = (await res.json()) as TokenPair;
+        const tokens = getTokens();
+        if (!tokens) return false; // logged out elsewhere — do not resurrect
+        setSession({ ...tokens, ...pair }, getUser());
+        return true;
+      } catch {
+        return false;
+      } finally {
+        refreshInFlight = null;
+      }
+    })();
+  }
+  return refreshInFlight;
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = "GET", body, auth = true } = options;
+  const { method = "GET", body, auth = true, _isRetry = false } = options;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
 
   if (auth) {
@@ -44,7 +82,12 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     cache: "no-store",
   });
 
-  if (res.status === 401 && auth) {
+  // Access token expired but the refresh cookie is alive → refresh + retry once.
+  if (res.status === 401 && auth && !_isRetry) {
+    const refreshed = await refreshExpiredSession();
+    if (refreshed) {
+      return request<T>(path, { ...options, _isRetry: true });
+    }
     clearSession();
     if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
       window.location.href = "/login";
@@ -195,6 +238,107 @@ export interface Mastery {
   score: number;
   attempts: number;
   correct: number;
+}
+
+// --- 8C self-improvement console ------------------------------------------------
+
+export interface PromptVersionInfo {
+  id: number | null;
+  key: string;
+  version: number;
+  template: string;
+  notes?: string | null;
+  active: boolean;
+}
+
+export interface PolicyVersionInfo {
+  id: number;
+  version: number;
+  params: { difficulty_bias?: Record<string, number> } & Record<string, unknown>;
+  note?: string | null;
+  active: boolean;
+}
+
+export interface EvalCheck {
+  check: string;
+  passed: boolean;
+  detail?: string;
+}
+
+export interface EvalRunInfo {
+  id: number;
+  case_id: number;
+  case_name: string;
+  passed: boolean;
+  score: number;
+  judge_score?: number | null;
+  checks: EvalCheck[];
+  created_at?: string | null;
+}
+
+export interface EvalCaseStat {
+  case_id: number;
+  case_name: string;
+  runs: number;
+  passed: number;
+  last_score?: number | null;
+}
+
+export interface EvalSummary {
+  total_runs: number;
+  passed: number;
+  avg_score?: number | null;
+  cases: EvalCaseStat[];
+  recent: EvalRunInfo[];
+}
+
+export interface FeedbackSummary {
+  window_days: number;
+  total: number;
+  by_kind: Record<string, number>;
+  by_skill: Record<string, Record<string, number>>;
+  recent: Array<{
+    id: number;
+    kind: string;
+    skill?: string | null;
+    context?: Record<string, unknown> | null;
+    created_at?: string | null;
+  }>;
+}
+
+export interface ImprovementProposal {
+  id: number;
+  kind: string;
+  status: "proposed" | "applied_automatically" | "applied" | "rejected";
+  rationale: string;
+  evidence?: Record<string, unknown> | null;
+  payload?: { skill?: string; key?: string } & Record<string, unknown> | null;
+  applied_prompt_version_id?: number | null;
+  applied_policy_version_id?: number | null;
+  decided_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface ImprovementsSnapshot {
+  prompts: PromptVersionInfo[];
+  policy: PolicyVersionInfo[];
+  evals: EvalSummary;
+  feedback: FeedbackSummary;
+  proposals: ImprovementProposal[];
+}
+
+export interface ReflectResult {
+  created: number;
+  applied_automatically: number;
+  policy_version_id?: number | null;
+  proposals: Array<{ id: number; kind: string; status: string; rationale: string }>;
+}
+
+export interface EvalRunResult {
+  runs: number;
+  passed: number;
+  avg_score?: number | null;
+  run_ids?: number[];
 }
 
 export interface Progress {
@@ -486,6 +630,16 @@ export const api = {
     return request<AuthUser>(`${API}/auth/me`);
   },
 
+  /** Ask the server to clear the httpOnly refresh cookie (fire-and-forget). */
+  async logout(): Promise<void> {
+    // Best-effort: even if the network hiccups, the local session is cleared.
+    try {
+      await request<{ message: string }>(`${API}/auth/logout`, { method: "POST", auth: false });
+    } catch {
+      /* ignore */
+    }
+  },
+
   updateMe(
     input: Partial<Pick<AuthUser, "name" | "level" | "level_locked" | "goals" | "interests">>,
   ): Promise<AuthUser> {
@@ -553,6 +707,50 @@ export const api = {
   listening: {
     start(): Promise<ListeningStartResult> {
       return request<ListeningStartResult>(`${API}/listening/start`, { method: "POST" });
+    },
+  },
+
+  // --- feedback (8D signal capture) ---
+  feedback: {
+    send(input: {
+      kind: "thumb_up" | "thumb_down" | "explain_again";
+      skill?: string | null;
+      context?: Record<string, unknown> | null;
+    }): Promise<{ id: number; kind: string }> {
+      return request<{ id: number; kind: string }>(`${API}/feedback`, {
+        method: "POST",
+        body: input,
+      });
+    },
+  },
+
+  // --- improvements (8C self-improvement console: prompts/policy/evals) ---
+  improvements: {
+    snapshot(): Promise<ImprovementsSnapshot> {
+      return request<ImprovementsSnapshot>(`${API}/agents/improvements/snapshot`);
+    },
+    reflect(): Promise<ReflectResult> {
+      return request<ReflectResult>(`${API}/agents/improvements/reflect`, { method: "POST" });
+    },
+    decide(input: {
+      proposal_id: number;
+      decision: "apply" | "reject";
+      template?: string;
+      notes?: string;
+    }): Promise<{ id: number; status: string }> {
+      return request<{ id: number; status: string }>(`${API}/agents/improvements/decide`, {
+        method: "POST",
+        body: input,
+      });
+    },
+    activatePrompt(key: string, version: number): Promise<{ id: number | null; key: string; version: number; active: boolean }> {
+      return request<{ id: number | null; key: string; version: number; active: boolean }>(
+        `${API}/agents/prompts/activate`,
+        { method: "POST", body: { key, version } },
+      );
+    },
+    runEvals(input: { limit?: number; judge?: boolean } = {}): Promise<EvalRunResult> {
+      return request<EvalRunResult>(`${API}/agents/evals/run`, { method: "POST", body: input });
     },
   },
 

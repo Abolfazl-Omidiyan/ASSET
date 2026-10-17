@@ -23,8 +23,10 @@ from dataclasses import dataclass, field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.models.content import ContentModule
 from app.models.practice import PracticeQuestion
 from app.models.user import User
+from app.schemas.agent import AgentPayload, Question
 from app.schemas.quiz import PublicQuiz
 from app.services import quiz_service
 
@@ -447,4 +449,83 @@ def start(db: Session, user: User) -> dict:
     return {"track": payload_track, "quiz": quiz.model_dump(), "pick_reason": reason}
 
 
-__all__ = ["start", "TRACKS", "QUESTION_BANK", "LISTENING_SKILL", "SESSION_ID", "LEVEL_RANK"]
+# --- Teacher-curated library modules (deterministic, zero LLM cost) ------------
+
+_STOP_WORDS = {"the", "and", "a", "of", "an", "to", "in", "its", "his", "her", "was"}
+
+
+def teacher_module(db: Session, *, level: str, prompt: str) -> tuple[ListeningTrack, AgentPayload]:
+    """Curate a listening module for the Content Library — no LLM call.
+
+    Deterministic and auditable:
+
+    - track names in the teacher's brief win (word overlap with the catalog),
+    - otherwise pick the level-matched track not yet curated in the library
+      (by ``mp3_url``), cycling through the catalog in order when all are used.
+
+    The payload's ``text_response`` becomes the module body — a direct mp3 URL
+    the practice UI renders as an audio player — and the authored question bank
+    (with answers/explanations) rides ``payload.questions``, so grading flows
+    through the existing server-side module endpoint unchanged.
+    """
+    rank = LEVEL_RANK.get(level, 2)
+
+    wanted: ListeningTrack | None = None
+    if prompt:
+        low = prompt.lower()
+        best_words = 0
+        for candidate in TRACKS:
+            words = [
+                w
+                for w in candidate.title.lower().replace(".", " ").split()
+                if w not in _STOP_WORDS and len(w) >= 3
+            ]
+            hits = sum(1 for w in words if w in low)
+            if hits > best_words:
+                wanted, best_words = candidate, hits
+        if best_words < 2:
+            wanted = None  # a lone generic word is not a track request
+
+    used_urls: set[str] = {
+        str(url)
+        for url in db.scalars(select(ContentModule.body).where(ContentModule.module_type == "listening"))
+        if url
+    }
+    pool = [t for t in TRACKS if t.mp3_url not in used_urls] or list(TRACKS)
+    track = wanted if wanted is not None else min(pool, key=lambda t: (abs(t.level - rank),))
+
+    questions = [
+        Question(id=idx + 1, skill=LISTENING_SKILL, **raw)
+        for idx, raw in enumerate(QUESTION_BANK[track.key])
+    ]
+    minutes = max(1, track.seconds // 60)
+    stamp = f"{track.source_note} · {minutes}:{track.seconds % 60:02d} audio"
+    payload = AgentPayload(
+        title=track.title,
+        description=stamp,
+        text_response=track.mp3_url,
+        kind="mcq",
+        questions=questions,
+    )
+    return track, payload
+
+
+def teacher_verification(track: ListeningTrack) -> dict:
+    """Verifier-shaped report for the deterministic listening pick."""
+    return {
+        "status": "verified",
+        "score": 0.99,
+        "passed": True,
+        "repaired": False,
+        "issues": [],
+        "plan": {
+            "title": track.title,
+            "objectives": ["Listen for gist", "Extract explicit details"],
+            "skills": [LISTENING_SKILL],
+            "vocabulary": list(track.topics),
+            "question_count": len(QUESTION_BANK[track.key]),
+        },
+    }
+
+
+__all__ = ["start", "TRACKS", "QUESTION_BANK", "LISTENING_SKILL", "SESSION_ID", "LEVEL_RANK", "teacher_module", "teacher_verification"]

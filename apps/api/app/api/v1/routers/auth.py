@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.core import cache
@@ -10,11 +10,11 @@ from app.core.config import settings
 from app.core.deps import get_current_user, get_db
 from app.models.user import User
 from app.schemas.auth import (
+    AccessTokenOut,
     AuthResponse,
     LoginRequest,
     RefreshRequest,
     SignupRequest,
-    TokenPair,
 )
 from app.schemas.user import UserOut
 from app.services import auth_service
@@ -29,7 +29,7 @@ def signup(payload: SignupRequest, db: Session = Depends(get_db)) -> User:
 
 @router.post("/login", response_model=AuthResponse)
 def login(
-    payload: LoginRequest, request: Request, db: Session = Depends(get_db)
+    payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)
 ) -> AuthResponse:
     # Throttle *failed* attempts per (email, client): successful logins never
     # consume the budget, so normal users are unaffected.
@@ -45,18 +45,45 @@ def login(
     except HTTPException:
         cache.increment(limit_key, settings.login_rate_window_s)
         raise
-    return AuthResponse(tokens=auth_service.issue_tokens(user), user=UserOut.model_validate(user))
+
+    access, refresh = auth_service.issue_credentials(user)
+    # The refresh JWT rides as an httpOnly cookie — never in the body.
+    auth_service.set_refresh_cookie(response, refresh)
+    return AuthResponse(tokens=access, user=UserOut.model_validate(user))
 
 
-@router.post("/refresh", response_model=TokenPair)
-def refresh(payload: RefreshRequest, db: Session = Depends(get_db)) -> TokenPair:
-    tokens, _user = auth_service.refresh_tokens(db, payload.refresh_token)
-    return tokens
+@router.post("/refresh", response_model=AccessTokenOut)
+def refresh(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    payload: RefreshRequest | None = None,
+) -> AccessTokenOut:
+    """Rotate credentials: validate the refresh token, then issue a new pair.
+
+    The browser sends the refresh token as the httpOnly ``asset_refresh``
+    cookie (set at login/refresh). Non-browser clients may still POST it inline
+    in ``{"refresh_token": "..."}`` (legacy local variant). A fresh refresh
+    cookie is always set so the session slides forward.
+    """
+    token = request.cookies.get(settings.refresh_cookie_name) or (
+        payload.refresh_token if payload else ""
+    )
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing refresh token (no cookie and no body token)",
+        )
+    access, new_refresh, _user = auth_service.refresh_credentials(db, token)
+    auth_service.set_refresh_cookie(response, new_refresh)
+    return access
 
 
 @router.post("/logout")
-def logout() -> dict[str, str]:
-    # Stateless JWT: the client discards its tokens. Kept for a consistent API.
+def logout(response: Response) -> dict[str, str]:
+    # Stateless JWT: the client discards its access token; the server clears
+    # the httpOnly refresh cookie so the browser session is truly gone.
+    auth_service.clear_refresh_cookie(response)
     return {"message": "Logged out"}
 
 

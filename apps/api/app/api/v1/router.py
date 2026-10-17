@@ -9,6 +9,8 @@ from app.api.v1.routers import (
     chat,
     classroom,
     content,
+    feedback,
+    iteration,
     listening,
     progress,
     quiz,
@@ -25,4 +27,6 @@ api_router.include_router(quiz.router)
 api_router.include_router(classroom.router)
 api_router.include_router(progress.router)
 api_router.include_router(listening.router)
+api_router.include_router(iteration.router)
+api_router.include_router(feedback.router)
 api_router.include_router(admin.router)

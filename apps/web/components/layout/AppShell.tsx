@@ -16,8 +16,9 @@ import Brand from "@/components/Brand";
 import ThemeToggle from "@/components/ThemeToggle";
 import Avatar from "@/components/ui/Avatar";
 import { clearSession, getUser, type AuthUser } from "@/lib/auth";
+import { api } from "@/lib/api";
 
-export type ShellNavKey = "hub" | "studio" | "classroom" | "admin";
+export type ShellNavKey = "hub" | "studio" | "classroom" | "improvements" | "admin";
 
 const NAV_ITEMS: ReadonlyArray<{
   key: ShellNavKey;
@@ -28,6 +29,7 @@ const NAV_ITEMS: ReadonlyArray<{
   { key: "hub", href: "/dashboard", label: "Hub", roles: ["learner", "teacher", "admin"] },
   { key: "studio", href: "/teacher-studio", label: "Studio", roles: ["teacher", "admin"] },
   { key: "classroom", href: "/classroom", label: "Classroom", roles: ["teacher", "admin"] },
+  { key: "improvements", href: "/improvements", label: "Improvements", roles: ["teacher", "admin"] },
   { key: "admin", href: "/admin", label: "Admin", roles: ["admin"] },
 ];
 
@@ -61,6 +63,7 @@ export default function AppShell({
   const items = NAV_ITEMS.filter((item) => item.roles.includes(role));
 
   const logout = () => {
+    void api.logout(); // also clears the httpOnly refresh cookie server-side
     clearSession();
     router.replace("/login");
   };

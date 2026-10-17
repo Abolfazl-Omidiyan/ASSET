@@ -17,6 +17,7 @@ from app.models.user import User
 from app.schemas.chat import ChatMessageIn, ChatMessageOut, SessionSummary, TutorReply
 from app.services import (
     chat_service,
+    iteration_service,
     memory_service,
     observability,
     progress_service,
@@ -81,6 +82,8 @@ def send_message(
         text += f"\n\n[Attached image: {payload.attachment.name}]"
     chat_service.add_message(db, current_user.id, payload.session_id, "user", text)
 
+    render_prompt = _prompt_renderer(db)
+
     if payload.attachment:
         # Photo turn: a conversational reply that reacts to the image.
         agent_text, meta = orchestrator.image_tutor_reply(
@@ -92,6 +95,7 @@ def send_message(
             memory_context=_memory_context(db, current_user, payload.text),
             role=current_user.role,
             images=[payload.attachment.data],
+            render_prompt=render_prompt,
         )
         chat_service.add_message(
             db,
@@ -132,6 +136,7 @@ def send_message(
         memory_context=_memory_context(db, current_user, payload.text),
         role=current_user.role,
         directive=_quiz_directive(db, current_user, agent_kind=activity_kind),
+        render_prompt=render_prompt,
     )
 
     observability.record_run(
@@ -176,13 +181,18 @@ def send_message(
     )
 
 
+def _prompt_renderer(db: Session):
+    """Bind the DB to the versioned-prompt renderer for this request (8C)."""
+    return lambda key, vars: iteration_service.render_prompt(db, key, vars)
+
+
 def _quiz_directive(db: Session, user: User, *, agent_kind: str | None) -> str | None:
     """Build the memory-driven directive for an activity turn.
 
     Reads the learner's weakest skill (from real mastery records) and the kind
     of the previous activity (the agent's own memory of what it last served),
     so every generated game/quiz aims at what needs work and differs from the
-    previous one.
+    previous one. The 8C policy layer may add a focus-weight line on top.
     """
     if getattr(user, "role", "learner") != "learner":
         return None
@@ -192,12 +202,18 @@ def _quiz_directive(db: Session, user: User, *, agent_kind: str | None) -> str |
         key=lambda s: s.score,
         default=None,
     )
-    return orchestrator.memory_directive(
+    directive = orchestrator.memory_directive(
         weakest_skill=weak.skill if weak else None,
         weakest_mastery=weak.score if weak else None,
         last_kind=chat_service.last_activity_kind(db, user.id),
         kind=agent_kind,
     )
+    policy_line = iteration_service.policy_directive(
+        db, skill=weak.skill if weak else None, kind=agent_kind
+    )
+    if policy_line:
+        directive = f"{directive}\n{policy_line}" if directive else policy_line
+    return directive
 
 
 def _sse(event: str, data: dict) -> str:
@@ -240,6 +256,7 @@ def stream_message(
         if payload.attachment
         else _quiz_directive(db, current_user, agent_kind=activity_kind)
     )
+    render = _prompt_renderer(db)
 
     snapshot = {
         "user_id": current_user.id,
@@ -274,6 +291,7 @@ def stream_message(
                         memory_context=snapshot["memory_context"],
                         role=snapshot["role"],
                         images=[snapshot["attachment"]["data"]],
+                        render_prompt=render,
                     ):
                         buffer.append(chunk)
                         yield _sse("delta", {"text": chunk})
@@ -288,6 +306,7 @@ def stream_message(
                             memory_context=snapshot["memory_context"],
                             role=snapshot["role"],
                             images=None,
+                            render_prompt=render,
                         )
                         buffer = [fallback]
                         yield _sse("delta", {"text": fallback})
@@ -323,6 +342,7 @@ def stream_message(
                     memory_context=snapshot["memory_context"],
                     role=snapshot["role"],
                     directive=snapshot["directive"],
+                    render_prompt=render,
                 )
                 observability.record_run(
                     session,
@@ -371,6 +391,7 @@ def stream_message(
                 interests=snapshot["interests"],
                 memory_context=snapshot["memory_context"],
                 role=snapshot["role"],
+                render_prompt=render,
             ):
                 buffer.append(chunk)
                 yield _sse("delta", {"text": chunk})

@@ -25,11 +25,17 @@ from app.agents.providers import AgentError
 from app.agents.skills import Skill, SkillContext
 from app.core.config import settings
 from app.schemas.agent import AgentPayload
+from app.services import iteration_service
 from app.services.grading import normalize_agent_payload
 
 logger = logging.getLogger("asset.agents.orchestrator")
 
 StepCallback = Callable[[dict], None]
+
+# Versioned-prompt renderer: (key, vars) -> str, DB-backed via
+# :mod:`app.services.iteration_service`; ``None`` falls back to the in-code
+# defaults so tests and offline flows need no database.
+PromptRenderer = Callable[[str, dict[str, str]], str]
 
 
 def wants_quiz(text: str) -> bool:
@@ -55,24 +61,10 @@ def wants_game(text: str) -> bool:
 
 
 # Rules that keep the tutor a *conversation partner* rather than a drill machine.
-# These are deliberately blunt: an earlier version injected the learner's goals,
-# interests and stored weaknesses on every single turn, which caused the model to
-# drag every conversation back to word order and to business/law topics.
-_CONVERSATION_RULES = (
-    "\nHOW TO TUTOR — these rules outrank any background notes below:\n"
-    "- Follow the learner's lead. If they want to talk about a story, a film, an "
-    "idea, their work or their day, do exactly that — in English — and let the "
-    "language work happen naturally inside the conversation.\n"
-    "- Never steer the conversation back to word order, to a previous exercise, or "
-    "to an earlier topic. Never ask whether they have 'a sentence to analyse'.\n"
-    "- Never claim you can only produce word-order or grammar exercises. You can "
-    "discuss literature, culture, science, business, or anything else the learner "
-    "raises — at length if they want to.\n"
-    "- Only offer or produce an exercise when the learner asks for one. If a "
-    "requested activity is described below, that is them asking — follow it.\n"
-    "- Answer the learner's actual message. Do not pad replies with unsolicited "
-    "grammar tips or repeated example sentences.\n"
-)
+# Versioned since Phase 8C: the block lives in ``iteration_service`` as the
+# ``tutor.rules`` prompt version (in-code default + DB-overridable), so teachers
+# can audit and revise how the tutor behaves without a deploy.
+
 
 # How the tutor should *speak* at each level. ``CEFR_GUIDE`` describes the content
 # a level implies; this describes the register of the reply itself. Learners
@@ -106,7 +98,11 @@ def _tutor_system_prompt(
     memory_context: str | None,
     skill: Skill | None = None,
     role: str = "learner",
+    render_prompt: PromptRenderer | None = None,
 ) -> str:
+    # Versioned prompts (8C): the persona + tutor rules come from the prompt
+    # registry, falling back to the in-code defaults when no renderer is bound.
+    render = render_prompt or iteration_service.default_render
     if role in ("teacher", "admin"):
         system_prompt = (
             f"You are ASSET's AI teaching assistant working with {name}, a teacher.\n"
@@ -115,14 +111,14 @@ def _tutor_system_prompt(
             "colleague: do not quiz the teacher and do not track their 'level'.\n"
         )
     else:
-        system_prompt = (
-            f"You are ASSET's AI Language Guide tutoring {name}.\n"
-            f"Learner level: {level} — {CEFR_GUIDE.get(level, CEFR_GUIDE['Intermediate'])}\n"
-            f"Speak like this: {_LEVEL_VOICE.get(level, _LEVEL_VOICE['Intermediate'])}\n"
-            "Pitch everything one small step above that level (i+1) so the "
-            "conversation stretches the learner without losing them. If they write "
-            "comfortably above their level, follow them up; if they struggle, drop "
-            "back down immediately rather than repeating the same sentence.\n"
+        system_prompt = render(
+            "tutor.persona",
+            {
+                "name": name,
+                "level": level,
+                "cefr": CEFR_GUIDE.get(level, CEFR_GUIDE["Intermediate"]),
+                "voice": _LEVEL_VOICE.get(level, _LEVEL_VOICE["Intermediate"]),
+            },
         )
         # Only state goals/interests the learner actually set. Hardcoded defaults
         # ("Professional English mastery", "General technology & business") were
@@ -132,7 +128,7 @@ def _tutor_system_prompt(
         if interests:
             system_prompt += f"Learner interests: '{interests}'\n"
 
-    system_prompt += _CONVERSATION_RULES
+    system_prompt += render("tutor.rules", {})
 
     if memory_context:
         system_prompt += (
@@ -193,6 +189,7 @@ def tutor_turn(
     role: str = "learner",
     directive: str | None = None,
     images: list[str] | None = None,
+    render_prompt: PromptRenderer | None = None,
 ) -> tuple[AgentPayload, dict]:
     """Student-facing tutor reply (conversational turns + on-demand activities)."""
     system_prompt = _tutor_system_prompt(
@@ -203,6 +200,7 @@ def tutor_turn(
         memory_context=memory_context,
         skill=skill,
         role=role,
+        render_prompt=render_prompt,
     )
     if directive:
         system_prompt += f"\n{directive}\n"
@@ -236,6 +234,7 @@ def structured_turn(
     skill: Skill | None = None,
     role: str = "learner",
     directive: str | None = None,
+    render_prompt: PromptRenderer | None = None,
 ) -> tuple[AgentPayload, dict]:
     """Produce a structured activity, preferring a skill's deterministic handler.
 
@@ -264,6 +263,7 @@ def structured_turn(
         skill=skill,
         role=role,
         directive=directive,
+        render_prompt=render_prompt,
     )
 
 
@@ -277,6 +277,7 @@ def stream_tutor_reply(
     memory_context: str | None = None,
     role: str = "learner",
     images: list[str] | None = None,
+    render_prompt: PromptRenderer | None = None,
 ) -> Iterator[str]:
     """Yield a plain-text conversational reply (no quiz JSON) for streaming."""
     system_prompt = _tutor_system_prompt(
@@ -286,6 +287,7 @@ def stream_tutor_reply(
         interests=interests,
         memory_context=memory_context,
         role=role,
+        render_prompt=render_prompt,
     )
     system_prompt += (
         "Reply conversationally in markdown, as a person would. Adapt your length to "
@@ -324,6 +326,7 @@ def image_tutor_reply(
     memory_context: str | None = None,
     role: str = "learner",
     images: list[str] | None = None,
+    render_prompt: PromptRenderer | None = None,
 ) -> tuple[str, dict]:
     """Buffered conversational reply for a turn that carries an image.
 
@@ -337,6 +340,7 @@ def image_tutor_reply(
         interests=interests,
         memory_context=memory_context,
         role=role,
+        render_prompt=render_prompt,
     )
     system_prompt += (
         "\n\nThe learner attached an image. Look at it carefully and react to "

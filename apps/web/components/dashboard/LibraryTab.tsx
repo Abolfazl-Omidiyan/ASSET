@@ -9,6 +9,8 @@ import { useMemo, useState } from "react";
 import {
   BookOpen,
   ClipboardList,
+  FileText,
+  Headphones,
   Search,
   ShieldCheck,
   Sparkles,
@@ -35,6 +37,8 @@ const TYPE_ICONS: Record<string, LucideIcon> = {
   quiz: ClipboardList,
   game: Sparkles,
   lesson: BookOpen,
+  reading: FileText,
+  listening: Headphones,
 };
 
 const STATUS_TONES = {

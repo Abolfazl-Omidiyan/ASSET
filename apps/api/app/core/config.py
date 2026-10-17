@@ -88,6 +88,13 @@ class Settings(BaseSettings):
     access_token_ttl_min: int = 30
     refresh_token_ttl_days: int = 14
 
+    # --- Refresh-token cookie hardening ---
+    # The refresh JWT is issued ONLY as an httpOnly cookie (never in the JSON
+    # body), so XSS-stored scripts and localStorage scrapes cannot replay it.
+    # SameSite=Lax blocks cross-site sending; flip cookie_secure on behind TLS.
+    refresh_cookie_name: str = "asset_refresh"
+    cookie_secure: bool = False
+
     # --- CORS (comma-separated in .env) ---
     cors_origins: list[str] = [
         "http://localhost:3000",

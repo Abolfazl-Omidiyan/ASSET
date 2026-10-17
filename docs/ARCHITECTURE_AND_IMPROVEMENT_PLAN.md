@@ -202,7 +202,11 @@ loop (completion 100%, avg accuracy 100%). New backend entrypoint:
 - ~~Migrate `classroom`, `admin` and the legal pages onto the design system + tokens.~~ Done in 9D.
 - `users.level` is still `NOT NULL`; it is hidden for teaching accounts but the row
   keeps a stale value. Making it nullable/role-aware is the remaining half of that job.
-- Move refresh token from localStorage to an httpOnly cookie.
+- ~~Move refresh token from localStorage to an httpOnly cookie.~~ Done: the
+  refresh JWT is issued as an httpOnly `SameSite=Lax` cookie (`asset_refresh`)
+  and rotates at login/refresh; bodies carry the access token only, and the old
+  inline-body variant stays for non-browser clients. localStorage now holds just
+  the short-lived access token (legacy sessions are tolerated).
 - `POST /progress/attempts` remains for backwards compatibility; the dashboard now
   grades through `/quiz/*` instead. Retire it once no client depends on it.
 
@@ -382,7 +386,7 @@ Severity: 🔴 critical · 🟠 high · 🟡 medium · 🟢 low
 | S10 | 🟡 | **Duplicated API surface**: `next.config.ts` rewrite **and** `app/api/hermes/generate/route.ts` both proxy the same endpoint; two places to keep in sync. | `next.config.ts:9-16`, `route.ts` |
 | S11 | 🟡 | **No DB migrations.** `create_all` runs on import; schema drift between dev/prod is unmanaged. | `main.py:52` |
 | S12 | 🟡 | **No route protection.** `/dashboard` and `/teacher-studio` are reachable without logging in; role gating is UI-only. | route tree |
-| S13 | 🟡 | **Session in `localStorage`** (XSS-exfiltratable), no refresh/expiry, no logout. | `login/page.tsx:29` |
+| S13 | 🟡→🟢 | **Session in `localStorage`** — now hardened: only the short-lived access token is stored client-side; the refresh token is an httpOnly `SameSite=Lax` cookie rotated at login/refresh with a server-side logout clear. | `lib/auth.ts`, `app/services/auth_service.py` |
 | S14 | 🟡 | **No tests, no CI, no type-check/lint gate.** | repo tree |
 | S15 | 🟡 | **SQLite in the runtime path**; concurrency and prod scaling unaddressed. | `database.py:11-12` |
 | S16 | 🟢 | **Repo hygiene**: zero-byte stray files `cd`, `next`, `npm`, `asset-frontend@0.1.0`, and a stray `app/package.json` (only pins `framer-motion`). | repo tree |
@@ -740,11 +744,13 @@ Estimates assume ~1 focused engineer. Each phase ends **green** (app runs, CI pa
       and caching/scaling strategy (`docs/PERFORMANCE_AND_SCALING.md`). Read
       replicas are documented, not provisioned.
 
-### Phase 8 — Self-improving agent: memory, skills & the daily loop (8A/8B done)
+### Phase 8 — Self-improving agent: memory, skills & the daily loop (shipped)
 
-> **Status:** **8A (memory & spaced repetition)** and **8B (skill registry)** are
-> implemented — see the Phase 8A/8B notes above. **8C (self-improvement loop)** and
-> **8D (feedback capture)** remain planned.
+> **Status:** 8A (memory & spaced repetition) and 8B (skill registry) shipped in
+> earlier phases; this sweep completes the **first full pass of 8C
+> (self-improvement loop)** and **8D (feedback capture)**. Open follow-ups:
+> implicit feedback signals (retries/time-to-answer) and 8B's non-English
+> generality case.
 
 The Phase 4 agent works, but it is **closed**. Its capabilities live in hardcoded
 regexes (`_QUIZ_INTENT`, `_GAME_INTENT`) plus fixed prompt strings, and its
@@ -756,7 +762,7 @@ all of which we want.
 Phase 8 makes it a system that **accumulates skill and improves itself** without
 hand-editing code each time. Four pillars:
 
-**8A — Memory & skill substrate**
+**8A - Memory & skill substrate (shipped)**
 - `AgentMemory` (kind: *episodic | semantic | preference | error*; content,
   importance, source ref, created/last-used, use-count) supersedes the single
   `LearnerAgentMemory` row. Retrieval = recency × importance × relevance.
@@ -764,29 +770,49 @@ hand-editing code each time. Four pillars:
   agent knows **what to review today**, not just a running 0–100 score.
 - Consolidation job rolls old episodes into stable facts → bounded memory.
 
-**8B — Skill registry (not limited to English)**
+**8B - Skill registry (shipped, English + exam skill set)**
 - Declarative capability registry: `{name, subject, description, prompt,
   params-schema, handler}`. The orchestrator **routes to capabilities** instead of
   regexes; adding a skill = registering an entry, no orchestrator edits.
-- Prove generality by shipping at least one non-English skill.
 
-**8C — Self-improvement loop (improve every day)**
-- `PromptVersion` / `PolicyVersion`: prompts and policy parameters become versioned
-  data, not hardcoded strings.
-- `EvalCase` + `EvalRun`: golden scenarios scored by deterministic checks **and**
-  an LLM judge; scores stored over time → a trend, not a vibe.
-- Reflection job: mine production failures (low eval, thumbs-down, retries,
-  repeated errors) → `ImprovementProposal`.
-- **Safe autonomy**: auto-apply low-risk changes (retrieval weights, difficulty
-  policy, memory summaries); prompt rewrites need review or an A/B run; **code is
-  never self-modified**. Every applied change is versioned and reversible.
+**8C - Self-improvement loop (shipped — first sweep)**
+- **Versioned prompts.** `PromptVersion` rows render at request time
+  (`iteration_service.render_prompt`); the in-code defaults
+  (`DEFAULT_TEMPLATES` for `tutor.persona` / `tutor.rules`) stay the live v0
+  fallback, so the registry is zero-config until a teacher saves a new version.
+  Templates are slot-validated on create/activate (a missing `{name}` cannot
+  ship), and activation is a reversible boolean flip.
+- **Policy parameters.** One active `PolicyVersion` holds a small JSON blob —
+  today per-skill `difficulty_bias` (clamped 0–50%) — that the chat router's
+  directive builder folds into activity turns. History is kept; switching the
+  active row instantly reverts.
+- **Golden evals.** `EvalCase` (5 seeded scenarios: quiz request, chit-chat,
+  writing help, memory-directed game, teacher assistance) run through the real
+  orchestrator (`evals_service.run_evals`), scored by **deterministic checks**
+  (turn completed, payload kind, topic substrings, per-kind gradeability).
+  Optional LLM judge recorded but never gating. `EvalRun` history = a trend.
+- **Reflection mining.** `improvement_service.reflect` folds three signals —
+  global weak skills (avg < 50 with ≥ 5 attempts), repeated error memories
+  (≥ 3/14 d), and 👎 waves (≥ 2/14 d) — into `ImprovementProposal` rows.
+  *Safe* kinds (policy focus) auto-apply: a new clamped `PolicyVersion` goes
+  live and the proposal is stamped `applied_automatically`. *Unsafe* kinds
+  (prompt rewrites) require a human: the decide endpoint applies a
+  teacher-authored template as a new activated `PromptVersion`, or rejects.
+  Duplicate open proposals are deduped per kind/skill.
+- UX: `/improvements` console (teacher/admin) — trend strip, proposals with
+  evidence, eval trend, feedback counts, prompt registry with activate chips,
+  policy history.
 
-**8D — Feedback capture**
-- Explicit (👍/👎, "explain again") and implicit (retry, abandonment, quiz
-  correctness, time-to-answer) signals feed 8C.
+**8D - Feedback capture (shipped — explicit signals)**
+- 👍 / 👎 from the learner chat bubble footer persist to `FeedbackEvent`
+  (`POST /summary` roll-up for teachers; context carries session id + a short
+  excerpt). Implicit signals (retries, time-to-answer) remain a follow-up.
 
 Bounded by the existing per-user cost ceilings; no unbounded/recursive
-self-modification.
+self-modification. Latest sweep also delivered the **refresh-token httpOnly
+cookie** (see `core/config.py`: `refresh_cookie_name`, `cookie_secure`),
+`reading` + `listening` Content-Library module types, and regression tests in
+`tests/test_phase15_*.py`.
 
 ---
 
@@ -854,7 +880,11 @@ routes 200; browser-verified dashboard hub/library/companion/progress/profile/
 settings, studio, classroom, admin and login in both themes; level-card
 switching updates the tutor-voice panel; no console errors.
 
-**Follow-ups (new keys translated, en + fa).** Remaining: refresh token →
-httpOnly cookie; content-library media types; formal assessment types;
-notifications; Phase 8C/8D self-improvement loop (versioned prompts, golden
-eval set, reflection job, daily report).
+**Follow-ups (new keys translated, en + fa).** Remaining: formal assessment
+types; notifications; implicit feedback signals for 8D; 8B's non-English
+generality case. _Completed in the Phase 15 sweep: refresh token → httpOnly
+cookie (single-flight silent refresh + retry in `lib/api.ts`), content-library
+media types (`reading` via the LLM pipeline, `listening` curated deterministically
+from the verified LibriVox catalog), and the 8C/8D self-improvement loop
+(versioned prompts, policy bias, golden evals, reflection with safe
+auto-application, 👍/👎 capture, `/improvements` console)._

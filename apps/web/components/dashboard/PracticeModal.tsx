@@ -3,7 +3,7 @@
 /** Full-screen practice overlay for an assigned module (server-graded, no answer key). */
 
 import { AnimatePresence, motion } from "framer-motion";
-import { X } from "lucide-react";
+import { FileText, Headphones, X } from "lucide-react";
 
 import type { ContentModule } from "@/lib/api";
 import McqCard from "./McqCard";
@@ -54,6 +54,34 @@ export default function PracticeModal({
             </div>
 
             <div className="space-y-4">
+              {module.module_type === "listening" && isAudioUrl(module.body) && (
+                <div className="rounded-2xl border border-border bg-brand/5 p-4">
+                  <div className="mb-2 flex items-center gap-2 text-xs font-bold text-foreground">
+                    <Headphones className="h-4 w-4" aria-hidden="true" />
+                    Listen first, then answer
+                  </div>
+                  <audio
+                    controls
+                    preload="metadata"
+                    src={module.body}
+                    className="w-full"
+                    aria-label="Listening module audio"
+                  />
+                </div>
+              )}
+
+              {module.module_type === "reading" && module.body && (
+                <div className="rounded-2xl border border-border bg-brand/5 p-4">
+                  <div className="mb-2 flex items-center gap-2 text-xs font-bold text-foreground">
+                    <FileText className="h-4 w-4" aria-hidden="true" />
+                    Read the passage, then answer
+                  </div>
+                  <div className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">
+                    {module.body}
+                  </div>
+                </div>
+              )}
+
               {module.questions.map((q, qIdx) => (
                 <McqCard
                   key={q.id}
@@ -70,4 +98,8 @@ export default function PracticeModal({
       )}
     </AnimatePresence>
   );
+}
+
+function isAudioUrl(value: string | null | undefined): value is string {
+  return Boolean(value && /^https?:\/\/[^\s]+\.(mp3|ogg|wav|m4a)(\?.*)?$/i.test(value.trim()));
 }

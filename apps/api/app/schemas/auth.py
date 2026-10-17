@@ -28,7 +28,9 @@ class LoginRequest(BaseModel):
 
 
 class RefreshRequest(BaseModel):
-    refresh_token: str
+    # Legacy inline variant for non-browser clients (CLIs / test harnesses).
+    # Browsers lean on the httpOnly cookie instead — see /auth/refresh.
+    refresh_token: str = ""
 
 
 class TokenPair(BaseModel):
@@ -38,9 +40,22 @@ class TokenPair(BaseModel):
     expires_in: int  # access token lifetime in seconds
 
 
+class AccessTokenOut(BaseModel):
+    """What a browser client may hold: the short-lived access token only.
+
+    The long-lived refresh token never appears in a response body — it is
+    delivered as an httpOnly, SameSite=Lax cookie by the login/refresh
+    endpoints.
+    """
+
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int  # access token lifetime in seconds
+
+
 class AuthResponse(BaseModel):
     message: str = "Login successful"
-    tokens: TokenPair
+    tokens: AccessTokenOut
     user: "UserOut"
 
 
