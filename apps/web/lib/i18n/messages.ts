@@ -1,10 +1,8 @@
-/**
- * Translation catalogs. Keys are flat, dotted strings; `{placeholder}` tokens are
- * interpolated at render time. English doubles as the fallback dictionary, so a
- * key present here is also the string shown when another locale omits it.
+﻿/**
+ * Translation catalog. Keys are flat, dotted strings; `{placeholder}` tokens are
+ * interpolated at render time. English is the only shipped locale — when another
+ * locale returns, add its catalog here and the provider shape already supports it.
  */
-
-import type { Locale } from "./config";
 
 const en = {
   // Shared
@@ -87,77 +85,4 @@ const en = {
 
 export type MessageKey = keyof typeof en;
 
-const fa: Partial<Record<MessageKey, string>> = {
-  "common.language": "زبان",
-
-  "auth.headline": "تسلط بر انگلیسی، با هدایت هوش مصنوعی‌ای که با شما هماهنگ می‌شود.",
-  "auth.subhead":
-    "ASSET یک مربی خودمختار را با جعبه‌ابزار کامل کلاس درس ترکیب می‌کند تا زبان‌آموزان همان چیزی را تمرین کنند که واقعاً به آن نیاز دارند.",
-  "auth.feature1": "مربی‌ای که پیشرفت هر زبان‌آموز را به خاطر می‌سپارد",
-  "auth.feature2": "درس، آزمون و بازی به‌صورت درخواستی ساخته می‌شود",
-  "auth.feature3": "تحلیل بلادرنگ تسلط برای هر کلاس",
-
-  "login.title": "خوش آمدید",
-  "login.subtitle": "به حساب ASSET AI خود وارد شوید",
-  "login.email": "ایمیل",
-  "login.password": "گذرواژه",
-  "login.submit": "ورود",
-  "login.submitting": "در حال ورود...",
-  "login.noAccount": "حساب کاربری ندارید؟",
-  "login.signupLink": "ثبت‌نام",
-  "login.errorFallback": "اتصال به API برقرار نشد. مطمئن شوید سرور FastAPI در حال اجراست.",
-
-  "signup.title": "ایجاد حساب",
-  "signup.subtitle": "برای شروع مسیر یادگیری شخصی‌سازی‌شده به ASSET AI بپیوندید",
-  "signup.name": "نام و نام خانوادگی",
-  "signup.email": "ایمیل",
-  "signup.password": "گذرواژه",
-  "signup.role": "نقش",
-  "signup.level": "سطح مهارت",
-  "signup.submit": "ثبت‌نام",
-  "signup.submitting": "در حال ایجاد حساب...",
-  "signup.haveAccount": "از قبل حساب دارید؟",
-  "signup.loginLink": "ورود",
-  "signup.passwordTooShort": "گذرواژه باید حداقل ۸ کاراکتر باشد.",
-  "signup.errorFallback": "اتصال به API برقرار نشد. مطمئن شوید سرور FastAPI در حال اجراست.",
-  "signup.roleLearnerDesc": "می‌خواهم انگلیسی یاد بگیرم",
-  "signup.roleTeacherDesc": "می‌خواهم تدریس کنم و درس بسازم",
-  "signup.levelHint": "هر زمان می‌توانید آن را از پروفایل خود تغییر دهید.",
-  "role.learner": "زبان‌آموز",
-  "role.teacher": "معلم",
-
-  "nav.hub": "مرکز یادگیری",
-  "nav.library": "کتابخانه محتوا و کیفیت",
-  "nav.companion": "همراه هوش مصنوعی",
-  "nav.progress": "پیشرفت و تحلیل",
-  "nav.profile": "پروفایل و اهداف زبان‌آموز",
-  "nav.settings": "تنظیمات",
-  "dash.classroom": "مدیریت کلاس",
-  "dash.loggedInAs": "واردشده به عنوان",
-  "dash.logout": "خروج",
-  "dash.welcome": "خوش آمدی، {name}! 🚀",
-  "dash.welcomePlain": "خوش برگشتی، زبان‌آموز!",
-  "dash.agentActive": "عامل آموزشی خودمختار فعال است",
-  "dash.closeSidebar": "بستن نوار کناری",
-  "dash.openSidebar": "باز کردن نوار کناری",
-  "dash.streak": "زنجیره",
-  "dash.accuracy": "دقت",
-  "dash.learnerSpace": "فضای زبان‌آموز",
-  "dash.teacherSpace": "فضای آموزش",
-  "dash.teachingAssistant": "دستیار آموزش",
-  "auth.logout": "خروج",
-  "nav.primary": "ناوبری اصلی",
-  "nav.workspace": "فضای کار",
-  "nav.teaching": "آموزش",
-  "nav.account": "حساب",
-  "nav.studio": "استودیو ایجنت",
-  "nav.classroom": "کلاس درس",
-  "nav.admin": "کنسول مدیریت",
-  "nav.legal": "سیاست‌ها",
-
-  "classroom.title": "مدیریت کلاس",
-  "classroom.backToDashboard": "بازگشت به داشبورد",
-  "classroom.createStudio": "ساخت در استودیو",
-};
-
-export const messages: Record<Locale, Partial<Record<MessageKey, string>>> = { en, fa };
+export const messages: Record<string, Partial<Record<MessageKey, string>>> = { en };

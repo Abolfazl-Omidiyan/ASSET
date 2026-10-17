@@ -29,7 +29,6 @@ import {
 } from "lucide-react";
 
 import WordOrderGame from "@/components/WordOrderGame";
-import { useI18n } from "@/lib/i18n/provider";
 import type { PublicQuiz, SessionSummary } from "@/lib/api";
 import {
   createRecognition,
@@ -143,8 +142,7 @@ export default function CompanionTab({
   onSwitchSession: (sessionId: string) => void;
   onAnswer: (qKey: string, option: string, question: PublicQuiz["questions"][number]) => void;
 }) {
-  const { locale } = useI18n();
-  const speechLang = speechLangFor(locale);
+  const speechLang = speechLangFor();
   const isTeacher = role === "teacher" || role === "admin";
   const actions = isTeacher ? TEACHER_ACTIONS : LEARNER_ACTIONS;
 

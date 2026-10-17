@@ -5,7 +5,6 @@
 import { Download, Palette, ShieldCheck, Trash2, TriangleAlert, UserCog } from "lucide-react";
 
 import type { AuthUser } from "@/lib/auth";
-import LocaleSwitcher from "@/components/LocaleSwitcher";
 import ThemeToggle from "@/components/ThemeToggle";
 import { TextField } from "@/components/ui/Field";
 import { Card } from "@/components/ui/Card";
@@ -132,16 +131,6 @@ export default function SettingsTab({
             <p className="mt-0.5 text-[11px] text-muted">Switch between the light and dark palette.</p>
           </div>
           <ThemeToggle />
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface-2 p-4">
-          <div>
-            <p className="text-xs font-bold text-foreground">Interface language</p>
-            <p className="mt-0.5 text-[11px] text-muted">
-              English and Persian are both first-class; Persian switches the layout to RTL.
-            </p>
-          </div>
-          <LocaleSwitcher />
         </div>
       </Card>
 

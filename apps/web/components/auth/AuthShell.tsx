@@ -11,7 +11,6 @@ import { BarChart3, GraduationCap, Sparkles, Workflow } from "lucide-react";
 import type { ReactNode } from "react";
 
 import Brand from "@/components/Brand";
-import LocaleSwitcher from "@/components/LocaleSwitcher";
 import ThemeToggle from "@/components/ThemeToggle";
 import { useI18n } from "@/lib/i18n/provider";
 
@@ -36,7 +35,6 @@ export default function AuthShell({ children }: { children: ReactNode }) {
       <header className="relative z-10 flex items-center justify-between px-6 py-6 lg:px-10">
         <Brand />
         <div className="flex items-center gap-2">
-          <LocaleSwitcher />
           <ThemeToggle />
         </div>
       </header>

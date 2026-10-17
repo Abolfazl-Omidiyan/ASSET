@@ -7,7 +7,7 @@
  * `components/dashboard/*`. The tabs are pure views driven by props.
  */
 
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
 import { BarChart2, BookOpen, Bot, Home, Settings, UserCheck } from 'lucide-react';
 
@@ -49,10 +49,55 @@ function makeMessageId(): string {
   return `msg-${Date.now()}-${messageSeq}`;
 }
 
+/**
+ * Desktop sidebar rail state, persisted per device. An external store read
+ * through `useSyncExternalStore` keeps SSR/hydration safe (server sees the
+ * default: open) and satisfies the no-setState-in-effect lint rule.
+ */
+const sidebarStore = {
+  listeners: new Set<() => void>(),
+  memory: null as boolean | null,
+  subscribe(listener: () => void): () => void {
+    sidebarStore.listeners.add(listener);
+    return () => {
+      sidebarStore.listeners.delete(listener);
+    };
+  },
+  getSnapshot(): boolean {
+    if (sidebarStore.memory !== null) return sidebarStore.memory;
+    try {
+      return window.localStorage.getItem('asset_sidebar_collapsed') === '1';
+    } catch {
+      return false; // storage blocked — default (open) holds
+    }
+  },
+  getServerSnapshot(): boolean {
+    return false; // open by default
+  },
+  set(next: boolean): void {
+    sidebarStore.memory = next;
+    try {
+      window.localStorage.setItem('asset_sidebar_collapsed', next ? '1' : '0');
+    } catch {
+      /* persisting is best-effort; the in-memory value already holds */
+    }
+    sidebarStore.listeners.forEach((listener) => listener());
+  },
+};
+
 export default function DashboardPage() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<DashboardTab>('hub');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  // Desktop rail: open by default, remembered per device.
+  const sidebarCollapsed = useSyncExternalStore(
+    sidebarStore.subscribe,
+    sidebarStore.getSnapshot,
+    sidebarStore.getServerSnapshot,
+  );
+  const toggleSidebarCollapsed = useCallback(() => {
+    sidebarStore.set(!sidebarStore.getSnapshot());
+  }, []);
 
   const [user, setUserState] = useState<AuthUser>({
     id: 0,
@@ -539,6 +584,7 @@ export default function DashboardPage() {
     <div className="flex h-screen w-screen overflow-hidden bg-background font-sans text-foreground selection:bg-indigo-500 selection:text-white">
       <Sidebar
         open={sidebarOpen}
+        collapsed={sidebarCollapsed}
         user={user}
         navItems={navItems}
         activeTab={activeTab}
@@ -547,12 +593,19 @@ export default function DashboardPage() {
           setSidebarOpen(false);
         }}
         onClose={() => setSidebarOpen(false)}
+        onToggleCollapse={toggleSidebarCollapsed}
         onNavigate={(path) => router.push(path)}
         onLogout={handleLogout}
       />
 
       <div className="flex h-screen min-w-0 flex-1 flex-col overflow-hidden dark:bg-gradient-to-b dark:from-[#030712] dark:via-[#090d1a] dark:to-[#04060f]">
-        <TopBar user={user} progress={progress} onOpenSidebar={() => setSidebarOpen(true)} />
+        <TopBar
+          user={user}
+          progress={progress}
+          onOpenSidebar={() => setSidebarOpen(true)}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={toggleSidebarCollapsed}
+        />
 
         <main
           id="main-content"

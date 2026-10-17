@@ -3,7 +3,7 @@
 /**
  * The shared chrome for every signed-in page that is not the dashboard: classes,
  * admin and the agent studio. It renders the brand, the role-appropriate primary
- * navigation, theme/locale controls and the account chip, so those pages only
+ * navigation, theme controls and the account chip, so those pages only
  * have to describe their own content.
  */
 
@@ -13,7 +13,6 @@ import Link from "next/link";
 import { LogOut, Menu, X } from "lucide-react";
 
 import Brand from "@/components/Brand";
-import LocaleSwitcher from "@/components/LocaleSwitcher";
 import ThemeToggle from "@/components/ThemeToggle";
 import Avatar from "@/components/ui/Avatar";
 import { clearSession, getUser, type AuthUser } from "@/lib/auth";
@@ -96,7 +95,6 @@ export default function AppShell({
           </nav>
 
           <div className="ms-auto flex items-center gap-2">
-            <LocaleSwitcher className="hidden sm:inline-flex" />
             <ThemeToggle />
             {user && (
               <div className="hidden items-center gap-2.5 rounded-2xl border border-border bg-surface-2 py-1 pe-3.5 ps-1 lg:flex">
@@ -138,7 +136,6 @@ export default function AppShell({
             className="flex flex-wrap gap-1.5 border-t border-border px-5 py-3 md:hidden"
           >
             {items.map((item) => navPill(item, () => setMenuOpen(false)))}
-            <LocaleSwitcher className="ms-auto" />
           </nav>
         )}
       </header>

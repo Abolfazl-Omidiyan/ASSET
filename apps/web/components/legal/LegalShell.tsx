@@ -6,7 +6,6 @@ import { ArrowLeft, Hash } from "lucide-react";
 import LinkedInMark from "@/components/ui/LinkedInMark";
 
 import Brand from "@/components/Brand";
-import LocaleSwitcher from "@/components/LocaleSwitcher";
 import ThemeToggle from "@/components/ThemeToggle";
 import Badge from "@/components/ui/Badge";
 import TableOfContents from "@/components/legal/TableOfContents";
@@ -75,7 +74,6 @@ export default function LegalShell({
         <header className="flex flex-wrap items-center justify-between gap-4">
           <Brand />
           <div className="flex items-center gap-2">
-            <LocaleSwitcher />
             <ThemeToggle />
             <Link
               href="/"

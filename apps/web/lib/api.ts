@@ -143,6 +143,22 @@ export interface ChatAttachment {
   data: string;
 }
 
+/** The listening agent's start payload: one track + its graded questions. */
+export interface ListeningStartResult {
+  track: {
+    id: string;
+    title: string;
+    author: string;
+    mp3_url: string;
+    seconds: number;
+    level: number;
+    topics: string[];
+    source: string;
+  };
+  quiz: PublicQuiz;
+  pick_reason: string;
+}
+
 export interface SessionSummary {
   session_id: string;
   title: string;
@@ -530,6 +546,13 @@ export const api = {
         method: "POST",
         body: { selected },
       });
+    },
+  },
+
+  // --- listening (the listening agent's pick) ---
+  listening: {
+    start(): Promise<ListeningStartResult> {
+      return request<ListeningStartResult>(`${API}/listening/start`, { method: "POST" });
     },
   },
 

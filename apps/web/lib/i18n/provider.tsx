@@ -1,31 +1,17 @@
 "use client";
 
 /**
- * Client-side i18n provider.
+ * Client-side i18n provider — English-only surface.
  *
- * The locale is read from a cookie through an external store (`useSyncExternalStore`),
- * not at server render time, so pages stay statically prerendered — no `cookies()`
- * call that would opt the whole app into dynamic rendering. The server snapshot is
- * always the default locale, so SSR and the initial hydration render agree; React
- * then re-renders with the stored locale after hydration without a mismatch.
+ * The app ships a single locale for efficiency and simplicity: `t()` resolves
+ * from the English catalog (with the call-site fallback as the safety net), so
+ * components keep their generic `t(key, fallback)` calls while the app carries
+ * no language switcher, cookie reads or RTL bookkeeping.
  */
 
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useSyncExternalStore,
-} from "react";
+import { createContext, useContext, useEffect, useMemo } from "react";
 
-import {
-  LOCALE_COOKIE,
-  defaultLocale,
-  isLocale,
-  localeDir,
-  type Locale,
-} from "./config";
+import { localeDir, type Locale } from "./config";
 import { messages } from "./messages";
 
 export type Translate = (
@@ -37,40 +23,11 @@ export type Translate = (
 interface I18nContextValue {
   locale: Locale;
   t: Translate;
-  setLocale: (locale: Locale) => void;
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);
 
-function readCookie(name: string): string | undefined {
-  if (typeof document === "undefined") return undefined;
-  return document.cookie
-    .split("; ")
-    .find((row) => row.startsWith(`${name}=`))
-    ?.split("=")[1];
-}
-
-/** Minimal external store so components re-render when the locale changes. */
-const localeStore = {
-  listeners: new Set<() => void>(),
-  subscribe(listener: () => void): () => void {
-    localeStore.listeners.add(listener);
-    return () => {
-      localeStore.listeners.delete(listener);
-    };
-  },
-  getSnapshot(): Locale {
-    const stored = readCookie(LOCALE_COOKIE);
-    return isLocale(stored) ? stored : defaultLocale;
-  },
-  getServerSnapshot(): Locale {
-    return defaultLocale;
-  },
-  set(next: Locale): void {
-    document.cookie = `${LOCALE_COOKIE}=${next}; path=/; max-age=31536000; samesite=lax`;
-    localeStore.listeners.forEach((listener) => listener());
-  },
-};
+const CATALOG = messages.en as Record<string, string | undefined>;
 
 function interpolate(template: string, vars?: Record<string, string | number>): string {
   if (!vars) return template;
@@ -80,34 +37,18 @@ function interpolate(template: string, vars?: Record<string, string | number>): 
 }
 
 export function I18nProvider({ children }: { children: React.ReactNode }) {
-  const locale = useSyncExternalStore(
-    localeStore.subscribe,
-    localeStore.getSnapshot,
-    localeStore.getServerSnapshot,
+  const t = useMemo<Translate>(
+    () => (key, fallback, vars) => interpolate(CATALOG[key] ?? fallback ?? key, vars),
+    [],
   );
 
-  // Keep the <html> lang/dir attributes in sync for a11y and correct rendering.
+  // Keep the <html> lang/dir attributes correct for a11y (English, LTR).
   useEffect(() => {
-    document.documentElement.lang = locale;
-    document.documentElement.dir = localeDir(locale);
-  }, [locale]);
+    document.documentElement.lang = "en";
+    document.documentElement.dir = localeDir();
+  }, []);
 
-  const setLocale = useCallback((next: Locale) => localeStore.set(next), []);
-
-  const t = useCallback<Translate>(
-    (key, fallback, vars) => {
-      const active = (messages[locale] as Record<string, string | undefined>)[key];
-      const english = (messages[defaultLocale] as Record<string, string | undefined>)[key];
-      const base = active ?? english ?? fallback ?? key;
-      return interpolate(base, vars);
-    },
-    [locale],
-  );
-
-  const value = useMemo<I18nContextValue>(
-    () => ({ locale, t, setLocale }),
-    [locale, t, setLocale],
-  );
+  const value = useMemo<I18nContextValue>(() => ({ locale: "en", t }), [t]);
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }

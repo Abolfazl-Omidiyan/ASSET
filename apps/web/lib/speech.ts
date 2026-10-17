@@ -57,9 +57,9 @@ export function isSpeechSynthesisSupported(): boolean {
   return typeof window !== "undefined" && "speechSynthesis" in window;
 }
 
-/** Map an app locale to a BCP-47 tag the speech engines understand. */
-export function speechLangFor(locale: string): string {
-  return locale.startsWith("fa") ? "fa-IR" : "en-US";
+/** BCP-47 tag for the speech engines. The UI is English-only, so always en-US. */
+export function speechLangFor(): string {
+  return "en-US";
 }
 
 /** A configured recogniser, or ``null`` when the browser has none. */

@@ -27,6 +27,8 @@ import ProgressBar from "@/components/ui/ProgressBar";
 import SectionHeading from "@/components/ui/SectionHeading";
 import Segmented from "@/components/ui/Segmented";
 
+import ListeningLab from "./ListeningLab";
+
 type Filter = "all" | "draft" | "pending" | "published";
 
 const TYPE_ICONS: Record<string, LucideIcon> = {
@@ -79,6 +81,9 @@ export default function LibraryTab({
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
+      {/* The listening agent's own surface: pick → play → graded with reasons */}
+      {role === "learner" && <ListeningLab />}
+
       <SectionHeading
         eyebrow="Agent output"
         title="Content library"

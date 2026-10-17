@@ -2,10 +2,9 @@
 
 /** Dashboard top bar: greeting, streak/XP/level telemetry, locale and theme. */
 
-import { Flame, Menu, Sparkles, Target, Zap } from "lucide-react";
+import { Flame, Menu, PanelLeftClose, PanelLeftOpen, Sparkles, Target, Zap } from "lucide-react";
 import type { ReactNode } from "react";
 
-import LocaleSwitcher from "@/components/LocaleSwitcher";
 import ThemeToggle from "@/components/ThemeToggle";
 import Avatar from "@/components/ui/Avatar";
 import LevelBadge from "@/components/ui/LevelBadge";
@@ -51,10 +50,15 @@ export default function TopBar({
   user,
   progress,
   onOpenSidebar,
+  sidebarCollapsed = false,
+  onToggleSidebar,
 }: {
   user: AuthUser;
   progress: Progress | null;
   onOpenSidebar: () => void;
+  /** Desktop rail state (icon changes accordingly). */
+  sidebarCollapsed?: boolean;
+  onToggleSidebar: () => void;
 }) {
   const { t } = useI18n();
   const isLearner = user.role === "learner";
@@ -118,7 +122,27 @@ export default function TopBar({
       </div>
 
       <div className="flex items-center gap-2 border-s border-border ps-3">
-        <LocaleSwitcher className="hidden lg:inline-flex" />
+        <button
+          type="button"
+          onClick={onToggleSidebar}
+          aria-label={
+            sidebarCollapsed
+              ? t("dash.openSidebar", "Open sidebar")
+              : t("dash.closeSidebar", "Close sidebar")
+          }
+          title={
+            sidebarCollapsed
+              ? t("dash.openSidebar", "Open sidebar")
+              : t("dash.closeSidebar", "Close sidebar")
+          }
+          className="hidden h-8 w-8 items-center justify-center rounded-lg border border-border text-muted transition hover:bg-surface-2 hover:text-foreground md:flex"
+        >
+          {sidebarCollapsed ? (
+            <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+        </button>
         <ThemeToggle />
         <Avatar name={user.name} size="sm" className="hidden sm:inline-flex" />
       </div>

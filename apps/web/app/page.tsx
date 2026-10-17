@@ -571,7 +571,7 @@ function LiveHero() {
       {/* Annotation panels bridging the frame edges — always fully visible */}
       <div
         aria-hidden="true"
-        className="absolute -top-9 start-2 z-20 hidden w-52 -rotate-2 select-none rounded-2xl border border-white/10 bg-frost p-3 shadow-2xl shadow-black/40 backdrop-blur-md lg:block"
+        className="absolute -top-16 start-2 z-20 hidden w-48 -rotate-2 select-none rounded-2xl border border-white/10 bg-frost p-3 shadow-2xl shadow-black/40 backdrop-blur-md lg:block"
       >
         <p className="flex items-center gap-1.5 text-xs font-black text-foreground">
           <Flame /> Streak 5
