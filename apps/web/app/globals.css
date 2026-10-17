@@ -57,6 +57,11 @@
      backdrop (ScrollBackdrop) read through underneath by a few percent. */
   --color-veil: rgb(255 255 255 / 0.82);
 
+  /* Frost: a lighter translucent fill for cards sitting on the live backdrop
+     — the "glass" look, kept as a token because alpha-modifying `surface`
+     would bake the light value in dark mode. */
+  --color-frost: rgb(255 255 255 / 0.62);
+
   /* Motion primitives (all neutralised for prefers-reduced-motion users by the
      global override at the bottom of this file). */
   --animate-float: float 7s ease-in-out infinite;
@@ -187,6 +192,7 @@
 
   --color-glass: rgb(11 18 32 / 0.8);
   --color-veil: rgb(11 18 32 / 0.78);
+  --color-frost: rgb(15 24 44 / 0.6);
 }
 
 /* ---------------------------------------------------------------------------

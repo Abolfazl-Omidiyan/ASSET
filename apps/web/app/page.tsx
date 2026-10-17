@@ -299,14 +299,35 @@ const RISING_DOTS = [
 
 function ScrollBackdrop() {
   const reduce = usePrefersReducedMotion();
+  const baseRef = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const glowA = useRef<HTMLDivElement | null>(null);
   const glowB = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (reduce) return;
+    // The page's colour journey: base near-black → indigo → violet dusk.
+    // (Landing is dark-locked, so these stops shadow the dark theme.)
+    const STOPS: [number, number, number][] = [
+      [3, 7, 18],
+      [9, 12, 42],
+      [19, 15, 49],
+      [28, 13, 42],
+    ];
+    const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+    const paintBase = (progress: number) => {
+      const clamped = Math.min(Math.max(progress, 0), 1) * (STOPS.length - 1);
+      const i = Math.min(Math.floor(clamped), STOPS.length - 2);
+      const t = clamped - i;
+      const [r, g, b] = [0, 1, 2].map((ch) =>
+        Math.round(lerp(STOPS[i][ch], STOPS[i + 1][ch], t)),
+      );
+      if (baseRef.current) baseRef.current.style.backgroundColor = `rgb(${r} ${g} ${b})`;
+    };
     const update = () => {
       const y = window.scrollY;
+      const max = Math.max(document.documentElement.scrollHeight - window.innerHeight, 1);
+      paintBase(y / max);
       if (gridRef.current) {
         // Scrolling drags the grid with the page, slightly slower — the classic
         // "live surface" feel without ever exposing a seam.
@@ -326,6 +347,12 @@ function ScrollBackdrop() {
 
   return (
     <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+      {/* scroll-journeyed base tint */}
+      <div
+        ref={baseRef}
+        className="absolute inset-0 transition-[background-color] duration-300 ease-out will-change-[background-color]"
+        style={{ backgroundColor: 'rgb(3 7 18)' }}
+      />
       <div ref={gridRef} className="absolute inset-x-0 -top-12 bottom-[-46px] bg-grid opacity-[0.14]" />
       <div ref={glowA} className="absolute start-[6%] top-[8%] h-96 w-[34rem] rounded-full bg-brand/10 blur-[140px]" />
       <div ref={glowB} className="absolute end-[-10%] top-[30%] h-96 w-[26rem] rounded-full bg-accent/10 blur-[140px]" />
@@ -524,13 +551,13 @@ function LiveHero() {
       {/* Floating context chips */}
       <span
         aria-hidden="true"
-        className="absolute -start-4 top-16 hidden animate-float items-center gap-1.5 rounded-xl border border-border bg-surface px-2.5 py-1.5 text-[10px] font-bold text-foreground shadow-lg shadow-black/30 lg:flex"
+        className="absolute -start-4 top-16 hidden animate-float items-center gap-1.5 rounded-xl border border-white/10 bg-frost px-2.5 py-1.5 text-[10px] font-bold text-foreground shadow-lg shadow-black/30 backdrop-blur-md lg:flex"
       >
         <Flame /> Streak 5
       </span>
       <span
         aria-hidden="true"
-        className="absolute -end-3 top-40 hidden animate-float-late items-center gap-1.5 rounded-xl border border-border bg-surface px-2.5 py-1.5 text-[10px] font-bold text-foreground shadow-lg shadow-black/30 lg:flex"
+        className="absolute -end-3 top-40 hidden animate-float-late items-center gap-1.5 rounded-xl border border-white/10 bg-frost px-2.5 py-1.5 text-[10px] font-bold text-foreground shadow-lg shadow-black/30 backdrop-blur-md lg:flex"
       >
         <Zap className="h-3 w-3 text-warning" aria-hidden="true" />+10 XP
       </span>
@@ -541,10 +568,10 @@ function LiveHero() {
         <GraduationCap className="h-3 w-3" aria-hidden="true" />B1–B2
       </span>
 
-      <div className="rounded-3xl border border-border bg-surface p-4 shadow-2xl shadow-black/40">
+      <div className="rounded-3xl border border-white/10 bg-frost p-4 shadow-2xl shadow-black/40 backdrop-blur-xl">
         <div className="flex items-center gap-3 border-b border-border pb-3">
           <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-brand-soft bg-brand-soft text-base">
-            ðŸ¤–
+            🤖
           </span>
           <div>
             <p className="text-xs font-bold text-foreground">Personalized Learning Guide</p>
@@ -684,7 +711,7 @@ const GENERATED_KINDS = [
 ];
 
 function Flame() {
-  return <span aria-hidden="true">ðŸ”¥</span>;
+  return <span aria-hidden="true">🔥</span>;
 }
 
 // ---------------------------------------------------------------------------
@@ -749,7 +776,7 @@ const FOR_LEARNERS = [
 function GradientCard({ children, id }: { children: ReactNode; id?: string }) {
   return (
     <div id={id} className="scroll-mt-24 rounded-3xl bg-gradient-to-b from-brand/40 via-border to-border p-px">
-      <article className="flex h-full flex-col rounded-[calc(1.5rem-1px)] border border-transparent bg-surface p-6 transition duration-500 hover:shadow-2xl hover:shadow-brand/10 sm:p-8">
+      <article className="flex h-full flex-col rounded-[calc(1.5rem-1px)] border border-transparent bg-frost p-6 backdrop-blur-md transition duration-500 hover:shadow-2xl hover:shadow-brand/10 sm:p-8">
         {children}
       </article>
     </div>
@@ -779,7 +806,7 @@ export default function Home() {
 
         <div className="relative mx-auto grid w-full max-w-6xl items-center gap-12 px-5 py-16 sm:px-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,30rem)] lg:py-24">
           <Reveal>
-            <span className="inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted">
+            <span className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-frost px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted backdrop-blur-md">
               <Sparkles className="h-3 w-3 text-brand-ink" aria-hidden="true" />
               Autonomous pedagogical agents
             </span>
@@ -833,7 +860,7 @@ export default function Home() {
               </Link>
               <Link
                 href="/login"
-                className="inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-5 py-3 text-sm font-semibold text-foreground transition hover:bg-surface-2"
+                className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-frost px-5 py-3 text-sm font-semibold text-foreground backdrop-blur-md transition hover:bg-surface-2"
               >
                 I already have one
               </Link>
@@ -878,7 +905,7 @@ export default function Home() {
                 {GENERATED_KINDS.map((kind) => (
                   <span
                     key={kind}
-                    className="flex items-center gap-2 whitespace-nowrap rounded-full border border-border bg-surface px-4 py-2 text-xs font-semibold text-muted"
+                    className="flex items-center gap-2 whitespace-nowrap rounded-full border border-white/10 bg-frost px-4 py-2 text-xs font-semibold text-muted"
                   >
                     <Sparkles className="h-3 w-3 text-brand-ink" aria-hidden="true" />
                     {kind}
@@ -921,7 +948,7 @@ export default function Home() {
               {PIPELINE.map(({ step, icon: Icon, title, detail }, index) => (
                 <li key={step} className="h-full">
                   <Reveal delay={index * 120}>
-                    <div className="group relative h-full overflow-hidden rounded-2xl border border-border bg-surface p-5 transition duration-300 hover:border-brand/50 hover:shadow-xl hover:shadow-brand/10">
+                    <div className="group relative h-full overflow-hidden rounded-2xl border border-white/10 bg-frost p-5 backdrop-blur-md transition duration-300 hover:border-brand/50 hover:shadow-xl hover:shadow-brand/10">
                       <span
                         aria-hidden="true"
                         className="pointer-events-none absolute -end-1 -top-3 select-none text-6xl font-black text-border transition duration-300 group-hover:text-brand-soft"
@@ -965,7 +992,7 @@ export default function Home() {
           {FEATURES.map(({ icon: Icon, title, detail, ...extra }) => (
             <article
               key={title}
-              className={`group relative flex flex-col gap-3 overflow-hidden rounded-2xl border border-border bg-surface p-5 transition duration-300 hover:border-brand/40 hover:shadow-xl hover:shadow-brand/10 ${
+              className={`group relative flex flex-col gap-3 overflow-hidden rounded-2xl border border-white/10 bg-frost p-5 backdrop-blur-md transition duration-300 hover:border-brand/40 hover:shadow-xl hover:shadow-brand/10 ${
                 extra.wide ? 'lg:col-span-2' : ''
               }`}
             >
@@ -1073,7 +1100,7 @@ export default function Home() {
 
       {/* -------------------------------------------------------------- CTA */}
       <section className="relative z-10 mx-auto w-full max-w-6xl px-5 py-16 sm:px-8">
-        <div className="relative overflow-hidden rounded-3xl border border-border bg-surface p-8 sm:p-12">
+        <div className="relative overflow-hidden rounded-3xl border border-white/10 bg-frost p-8 shadow-2xl shadow-black/30 backdrop-blur-xl sm:p-12">
           <ParallaxLayer speed={0.18} className="absolute -top-28 start-1/4 h-72 w-[34rem]">
             <span className="block h-full w-full animate-aurora rounded-full bg-gradient-to-r from-brand/25 via-accent/15 to-brand/25 blur-[100px]" />
           </ParallaxLayer>
@@ -1101,7 +1128,7 @@ export default function Home() {
               </Link>
               <Link
                 href="/login"
-                className="inline-flex items-center gap-2 rounded-xl border border-border bg-surface-2 px-5 py-3 text-sm font-semibold text-foreground transition hover:bg-surface"
+                className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-frost px-5 py-3 text-sm font-semibold text-foreground backdrop-blur-md transition hover:bg-surface-2"
               >
                 Sign in
               </Link>
@@ -1131,7 +1158,7 @@ export default function Home() {
               An autonomous pedagogical agent for English acquisition — planning, generating and
               verifying practice for every learner in the room.
             </p>
-            <div className="mt-5 inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-[10px] font-semibold text-muted">
+            <div className="mt-5 inline-flex items-center gap-2 rounded-xl border border-white/10 bg-frost px-3 py-2 text-[10px] font-semibold text-muted">
               <span className="relative flex h-1.5 w-1.5">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-70" />
                 <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-400" />
@@ -1203,7 +1230,7 @@ export default function Home() {
             href="https://www.linkedin.com/in/abolfazl-omidiyan/"
             target="_blank"
             rel="noopener noreferrer"
-            className="group inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-4 py-2 text-xs font-semibold text-foreground transition hover:border-brand/50 hover:shadow-lg hover:shadow-brand/10"
+            className="group inline-flex items-center gap-2 rounded-xl border border-white/10 bg-frost px-4 py-2 text-xs font-semibold text-foreground backdrop-blur-md transition hover:border-brand/50 hover:shadow-lg hover:shadow-brand/10"
           >
             <LinkedInMark className="h-4 w-4 text-brand-ink" />
             Contact me on LinkedIn
