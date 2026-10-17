@@ -8,6 +8,50 @@ kinds ship today:
 | `mcq` (default) | Multiple-choice buttons | "Quiz me on travel words" |
 | `word_order` | Drag-and-drop (or click) word tiles | "Play a word game" |
 
+## Bubbles are typed (Phase 13)
+
+Every agent bubble now carries a coarse display `kind` persisted on
+`chat_history`: `text` (default), `quiz`, `game` or `image`. The dashboard
+renders each with its own chrome (icon badge + label), and the learner's photo
+attachments render as clickable thumbnails on their own bubbles.
+
+**History remembers quizzes.** A generated activity links its practice rows to
+the introducing bubble via `quiz_group` (a short uuid stored on both
+`chat_history` and `practice_questions`). When a session is reloaded,
+`chat_service.get_history` rebuilds the original `PublicQuiz` from that group —
+still answer-key-free — so old quizzes stay replayable after a page refresh.
+
+## Memory-driven direction
+
+Before every structured turn the router builds a memory directive
+(`orchestrator.memory_directive`) from two real signals:
+
+- the learner's **weakest skill** (lowest `score` among skills with attempts,
+  from `progress_service.get_progress`) — the generated activity aims there;
+- the **previous activity's kind** (`chat_service.last_activity_kind`) — the
+  next one must differ in format and angle, so no two identical games in a row.
+
+The directive travels into the generative tutor prompt only (deterministic
+handlers like `math_drill` ignore it).
+
+## Photo practice (image attachments)
+
+`POST /chat/messages` and `/chat/stream` accept an optional `attachment`:
+
+```json
+{"text": "...", "attachment": {"name": "holiday.jpg", "mime": "image/jpeg", "data": "data:image/jpeg;base64,..."}}
+```
+
+Guardrails (enforced in the schema): `mime` must start with `image/`, `data`
+must be a data URL, and the payload is capped at ~2M chars (~1.5 MB); the
+client caps file size at ~1.4 MB and never persists the binary — history only
+archives a `[Attached image: name]` note on the user turn. The agent gets a
+multimodal prompt (`llm.complete`/`stream` accept `images` data URLs) and
+reacts to the picture, then turns it into a describe-in-English moment. Without
+an AI key the buffered path answers with a deterministic description-coach
+reply (`kind: image`, `meta.skill == "image"`), so the photo flow never
+hard-fails locally.
+
 ## Data flow
 
 ```

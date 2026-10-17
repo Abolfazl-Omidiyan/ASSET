@@ -76,8 +76,53 @@ def send_message(
     if verdict.flagged:
         raise HTTPException(status_code=400, detail=verdict.reason)
 
-    chat_service.add_message(db, current_user.id, payload.session_id, "user", payload.text)
+    text = payload.text
+    if payload.attachment:
+        text += f"\n\n[Attached image: {payload.attachment.name}]"
+    chat_service.add_message(db, current_user.id, payload.session_id, "user", text)
 
+    if payload.attachment:
+        # Photo turn: a conversational reply that reacts to the image.
+        agent_text, meta = orchestrator.image_tutor_reply(
+            prompt=payload.text,
+            level=current_user.level,
+            name=current_user.name,
+            goals=current_user.goals,
+            interests=current_user.interests,
+            memory_context=_memory_context(db, current_user, payload.text),
+            role=current_user.role,
+            images=[payload.attachment.data],
+        )
+        chat_service.add_message(
+            db,
+            current_user.id,
+            payload.session_id,
+            "agent",
+            agent_text,
+            kind=chat_service.KIND_IMAGE,
+        )
+        observability.record_run(
+            db,
+            user_id=current_user.id,
+            flow="tutor",
+            step="turn",
+            agent="tutor",
+            prompt_tokens=int(meta.get("prompt_tokens", 0)),
+            completion_tokens=int(meta.get("completion_tokens", 0)),
+        )
+        return TutorReply(
+            text=agent_text,
+            meta={
+                "model": settings.tutor_model,
+                "attempts": meta.get("attempts", 1),
+                "skill": "image",
+            },
+        )
+
+    # Which activity the matched skill implies (for the memory directive).
+    activity_kind = (
+        "word_order" if orchestrator.wants_game(payload.text) else "mcq"
+    ) if orchestrator.wants_quiz(payload.text) else None
     agent_payload, meta = orchestrator.structured_turn(
         prompt=payload.text,
         level=current_user.level,
@@ -86,6 +131,7 @@ def send_message(
         interests=current_user.interests,
         memory_context=_memory_context(db, current_user, payload.text),
         role=current_user.role,
+        directive=_quiz_directive(db, current_user, agent_kind=activity_kind),
     )
 
     observability.record_run(
@@ -98,17 +144,26 @@ def send_message(
         completion_tokens=int(meta.get("completion_tokens", 0)),
     )
 
-    chat_service.add_message(
-        db, current_user.id, payload.session_id, "agent", agent_payload.text_response
-    )
-
     quiz = None
+    quiz_group = chat_service.new_quiz_group() if agent_payload.questions else None
+    chat_service.add_message(
+        db,
+        current_user.id,
+        payload.session_id,
+        "agent",
+        agent_payload.text_response,
+        kind=chat_service.KIND_GAME if agent_payload.kind == "word_order" else chat_service.KIND_QUIZ,
+        quiz_group=quiz_group,
+        quiz_title=agent_payload.title or None,
+        quiz_kind=agent_payload.kind or "mcq",
+    )
     if agent_payload.questions:
         stored = quiz_service.persist_practice_questions(
             db,
             learner_id=current_user.id,
             session_id=payload.session_id,
             payload=agent_payload,
+            quiz_group=quiz_group,
         )
         quiz = quiz_service.public_quiz(
             agent_payload.title, agent_payload.description, stored, agent_payload.kind
@@ -118,6 +173,30 @@ def send_message(
         text=agent_payload.text_response,
         quiz=quiz,
         meta={"model": settings.tutor_model, "attempts": meta.get("attempts", 1)},
+    )
+
+
+def _quiz_directive(db: Session, user: User, *, agent_kind: str | None) -> str | None:
+    """Build the memory-driven directive for an activity turn.
+
+    Reads the learner's weakest skill (from real mastery records) and the kind
+    of the previous activity (the agent's own memory of what it last served),
+    so every generated game/quiz aims at what needs work and differs from the
+    previous one.
+    """
+    if getattr(user, "role", "learner") != "learner":
+        return None
+    progress = progress_service.get_progress(db, user.id)
+    weak = min(
+        (s for s in progress.skills if s.attempts > 0),
+        key=lambda s: s.score,
+        default=None,
+    )
+    return orchestrator.memory_directive(
+        weakest_skill=weak.skill if weak else None,
+        weakest_mastery=weak.score if weak else None,
+        last_kind=chat_service.last_activity_kind(db, user.id),
+        kind=agent_kind,
     )
 
 
@@ -146,7 +225,21 @@ def stream_message(
     if verdict.flagged:
         raise HTTPException(status_code=400, detail=verdict.reason)
 
-    chat_service.add_message(db, current_user.id, payload.session_id, "user", payload.text)
+    text = payload.text
+    if payload.attachment:
+        text += f"\n\n[Attached image: {payload.attachment.name}]"
+    chat_service.add_message(db, current_user.id, payload.session_id, "user", text)
+
+    # All request-scoped work that touches ``db`` happens here, before the SSE
+    # stream starts: mid-stream dependency sessions are not guaranteed to stay
+    # across the response lifetime.
+    will_quiz = orchestrator.wants_quiz(text)
+    activity_kind = "word_order" if orchestrator.wants_game(text) else "mcq"
+    directive = (
+        None
+        if payload.attachment
+        else _quiz_directive(db, current_user, agent_kind=activity_kind)
+    )
 
     snapshot = {
         "user_id": current_user.id,
@@ -157,13 +250,59 @@ def stream_message(
         "interests": current_user.interests,
         "session_id": payload.session_id,
         "text": payload.text,
+        "attachment": payload.attachment.model_dump() if payload.attachment else None,
         "memory_context": _memory_context(db, current_user, payload.text),
+        "will_quiz": will_quiz,
+        "directive": directive,
     }
 
     def event_stream():
         session = SessionLocal()
         try:
             text = snapshot["text"]
+            if snapshot["attachment"]:
+                # Photo turn: a conversational multimodal reply, streamed.
+                yield _sse("status", {"text": "Looking at your photo…"})
+                buffer: list[str] = []
+                try:
+                    for chunk in orchestrator.stream_tutor_reply(
+                        prompt=snapshot["text"],
+                        level=snapshot["level"],
+                        name=snapshot["name"],
+                        goals=snapshot["goals"],
+                        interests=snapshot["interests"],
+                        memory_context=snapshot["memory_context"],
+                        role=snapshot["role"],
+                        images=[snapshot["attachment"]["data"]],
+                    ):
+                        buffer.append(chunk)
+                        yield _sse("delta", {"text": chunk})
+                except AgentError:
+                    if not buffer:
+                        fallback, _meta = orchestrator.image_tutor_reply(
+                            prompt=snapshot["text"],
+                            level=snapshot["level"],
+                            name=snapshot["name"],
+                            goals=snapshot["goals"],
+                            interests=snapshot["interests"],
+                            memory_context=snapshot["memory_context"],
+                            role=snapshot["role"],
+                            images=None,
+                        )
+                        buffer = [fallback]
+                        yield _sse("delta", {"text": fallback})
+                full_text = "".join(buffer).strip() or "Nice photo!"
+                chat_service.add_message(
+                    session,
+                    snapshot["user_id"],
+                    snapshot["session_id"],
+                    "agent",
+                    full_text,
+                    kind=chat_service.KIND_IMAGE,
+                )
+                yield _sse("done", {"text": full_text})
+                return
+
             if orchestrator.wants_quiz(text):
                 # Instant acknowledgement: the structured turn is buffered (no
                 # token deltas), so tell the UI what's happening right away.
@@ -183,6 +322,7 @@ def stream_message(
                     interests=snapshot["interests"],
                     memory_context=snapshot["memory_context"],
                     role=snapshot["role"],
+                    directive=snapshot["directive"],
                 )
                 observability.record_run(
                     session,
@@ -193,9 +333,14 @@ def stream_message(
                     prompt_tokens=int(meta.get("prompt_tokens", 0)),
                     completion_tokens=int(meta.get("completion_tokens", 0)),
                 )
+                quiz_group = chat_service.new_quiz_group() if agent_payload.questions else None
                 chat_service.add_message(
                     session, snapshot["user_id"], snapshot["session_id"], "agent",
                     agent_payload.text_response,
+                    kind=chat_service.KIND_GAME if agent_payload.kind == "word_order" else chat_service.KIND_QUIZ,
+                    quiz_group=quiz_group,
+                    quiz_title=agent_payload.title or None,
+                    quiz_kind=agent_payload.kind or "mcq",
                 )
                 quiz = None
                 if agent_payload.questions:
@@ -204,6 +349,7 @@ def stream_message(
                         learner_id=snapshot["user_id"],
                         session_id=snapshot["session_id"],
                         payload=agent_payload,
+                        quiz_group=quiz_group,
                     )
                     quiz = quiz_service.public_quiz(
                         agent_payload.title, agent_payload.description, stored, agent_payload.kind

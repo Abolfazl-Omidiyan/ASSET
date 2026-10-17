@@ -27,3 +27,12 @@ class ChatHistory(Base):
     sender: Mapped[str] = mapped_column(String(50), nullable=False)  # 'user' | 'agent'
     text: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+
+    # Rich-message support: what produced this bubble and (for agent turns that
+    # generated a quiz/game) the practice-question group bound to it. ``kind`` is
+    # a coarse display hint: "text" | "quiz" | "game" | "image"; history reloads
+    # rebuild the interactive card from ``quiz_group``.
+    kind: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    quiz_group: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    quiz_title: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    quiz_kind: Mapped[str | None] = mapped_column(String(20), nullable=True)

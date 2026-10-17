@@ -11,7 +11,22 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { RefObject } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import ReactMarkdown from "react-markdown";
-import { Clock, Mic, MicOff, PlusCircle, Send, Sparkles, Volume2, VolumeX, X } from "lucide-react";
+import {
+  Clock,
+  Gamepad2,
+  ImageIcon,
+  ListChecks,
+  Mic,
+  MicOff,
+  Paperclip,
+  PlusCircle,
+  Send,
+  Sparkles,
+  Trash2,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
 
 import WordOrderGame from "@/components/WordOrderGame";
 import { useI18n } from "@/lib/i18n/provider";
@@ -69,6 +84,20 @@ const TEACHER_ACTIONS: QuickAction[] = [
 /** A never-changing subscription, used only to detect the client snapshot. */
 const emptySubscribe = () => () => {};
 
+/** Chat bubble "kinds": what produced a message, so each gets its own chrome. */
+function kindBadge(kind?: string | null) {
+  switch (kind) {
+    case "game":
+      return { icon: Gamepad2, label: "Word-order game" };
+    case "quiz":
+      return { icon: ListChecks, label: "Practice quiz" };
+    case "image":
+      return { icon: ImageIcon, label: "Photo practice" };
+    default:
+      return null;
+  }
+}
+
 export default function CompanionTab({
   messages,
   quizState,
@@ -76,11 +105,13 @@ export default function CompanionTab({
   agentStatus,
   feedRef,
   inputMessage,
+  attachment,
   pastSessions,
   currentSessionId,
   historyOpen,
   role,
   onInputChange,
+  onAttachmentChange,
   onSend,
   onNewSession,
   onToggleHistory,
@@ -94,11 +125,17 @@ export default function CompanionTab({
   agentStatus: string;
   feedRef: RefObject<HTMLDivElement | null>;
   inputMessage: string;
+  attachment: { name: string; mime: string; data: string } | null;
   pastSessions: SessionSummary[];
   currentSessionId: string;
   historyOpen: boolean;
   role: string;
   onInputChange: (value: string) => void;
+  onAttachmentChange: (value: {
+    name: string;
+    mime: string;
+    data: string;
+  } | null) => void;
   onSend: (text?: string) => void;
   onNewSession: () => void;
   onToggleHistory: () => void;
@@ -123,6 +160,31 @@ export default function CompanionTab({
   const [speechError, setSpeechError] = useState("");
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const wasTypingRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const pickAttachment = (file: File | undefined) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setSpeechError("Only image files can be attached for now.");
+      return;
+    }
+    // Keep the data URL well under the server's 2M-char guardrail.
+    if (file.size > 1_400_000) {
+      setSpeechError("That image is too large — keep attachments under ~1.4 MB.");
+      return;
+    }
+    setSpeechError("");
+    const reader = new FileReader();
+    reader.onload = () => {
+      onAttachmentChange({
+        name: file.name,
+        mime: file.type || "image/png",
+        data: String(reader.result || ""),
+      });
+    };
+    reader.onerror = () => setSpeechError("Couldn't read that file — please try again.");
+    reader.readAsDataURL(file);
+  };
 
   // Release the microphone and any in-flight speech when the tab unmounts.
   useEffect(
@@ -246,62 +308,91 @@ export default function CompanionTab({
             ref={feedRef}
             className="flex-1 space-y-4 overflow-y-auto overscroll-contain pe-2"
           >
-            {messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`flex ${msg.sender === "user" ? "justify-end" : "justify-start"}`}
-              >
+            {messages.map((msg) => {
+              const badge = msg.sender === "user" ? null : kindBadge(msg.kind);
+              return (
                 <div
-                  className={`max-w-[85%] rounded-2xl px-4 py-3.5 text-xs leading-relaxed ${
-                    msg.sender === "user"
-                      ? "rounded-br-none bg-brand text-white shadow-lg shadow-brand/20"
-                      : "rounded-bl-none border border-border bg-surface-2 text-foreground shadow-sm"
-                  }`}
+                  key={msg.id}
+                  className={`flex ${msg.sender === "user" ? "justify-end" : "justify-start"}`}
                 >
-                  <div className="md max-w-none">
-                    <ReactMarkdown>{msg.text}</ReactMarkdown>
-                  </div>
+                  <div
+                    className={`max-w-[85%] rounded-2xl px-4 py-3.5 text-xs leading-relaxed ${
+                      msg.sender === "user"
+                        ? "rounded-br-none bg-brand text-white shadow-lg shadow-brand/20"
+                        : "rounded-bl-none border border-border bg-surface-2 text-foreground shadow-sm"
+                    }`}
+                  >
+                    {badge && (
+                      <div className="mb-3 flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-brand-ink">
+                        <span className="flex h-5 w-5 items-center justify-center rounded-lg bg-brand-soft">
+                          <badge.icon className="h-3 w-3" aria-hidden="true" />
+                        </span>
+                        {badge.label}
+                      </div>
+                    )}
 
-                  {msg.quiz && msg.quiz.questions && msg.quiz.questions.length > 0 && (
-                    <div className="mt-4 space-y-4 border-t border-border pt-3">
-                      {msg.quiz.title && (
-                        <div className="flex items-center gap-2 text-xs font-bold text-brand-ink">
-                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>{msg.quiz.title}</span>
-                        </div>
-                      )}
+                    {msg.attachment && (
+                      <a
+                        href={msg.attachment.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="mb-2.5 flex max-w-[60%] flex-col gap-1 rounded-xl bg-white/10 p-1.5"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={msg.attachment.url}
+                          alt={msg.attachment.name}
+                          className="h-32 w-auto rounded-lg object-cover"
+                        />
+                        <span className="text-[9px] text-white/80">📎 {msg.attachment.name}</span>
+                      </a>
+                    )}
 
-                      {msg.quiz.questions.map((q, qIdx) => {
-                        const qKey = `${msg.id}_${q.id}`;
-                        const state = quizState[qKey];
+                    <div className="md max-w-none">
+                      <ReactMarkdown>{msg.text}</ReactMarkdown>
+                    </div>
 
-                        if (msg.quiz?.kind === "word_order") {
+                    {msg.quiz && msg.quiz.questions && msg.quiz.questions.length > 0 && (
+                      <div className="mt-4 space-y-4 border-t border-border pt-3">
+                        {msg.quiz.title && (
+                          <div className="flex items-center gap-2 text-xs font-bold text-brand-ink">
+                            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{msg.quiz.title}</span>
+                          </div>
+                        )}
+
+                        {msg.quiz.questions.map((q, qIdx) => {
+                          const qKey = `${msg.id}_${q.id}`;
+                          const state = quizState[qKey];
+
+                          if (msg.quiz?.kind === "word_order") {
+                            return (
+                              <WordOrderGame
+                                key={qKey}
+                                question={q}
+                                index={qIdx}
+                                state={state}
+                                onSubmit={(selected) => onAnswer(qKey, selected, q)}
+                              />
+                            );
+                          }
+
                           return (
-                            <WordOrderGame
+                            <McqCard
                               key={qKey}
                               question={q}
                               index={qIdx}
                               state={state}
-                              onSubmit={(selected) => onAnswer(qKey, selected, q)}
+                              onSelect={(option) => onAnswer(qKey, option, q)}
                             />
                           );
-                        }
-
-                        return (
-                          <McqCard
-                            key={qKey}
-                            question={q}
-                            index={qIdx}
-                            state={state}
-                            onSelect={(option) => onAnswer(qKey, option, q)}
-                          />
-                        );
-                      })}
-                    </div>
-                  )}
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
 
             {isTyping && (
               <div className="flex justify-start">
@@ -343,7 +434,50 @@ export default function CompanionTab({
             </p>
           )}
 
+          {attachment && (
+            <div className="flex shrink-0 items-center gap-2 rounded-xl border border-brand/40 bg-brand-soft px-2.5 py-1.5 text-[10px] font-semibold text-brand-ink">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={attachment.data}
+                alt={attachment.name}
+                className="h-8 w-8 rounded-md object-cover"
+              />
+              <span className="max-w-[10rem] truncate">{attachment.name}</span>
+              <button
+                type="button"
+                onClick={() => onAttachmentChange(null)}
+                aria-label="Remove attachment"
+                className="rounded p-0.5 transition hover:bg-brand/20"
+              >
+                <Trash2 className="h-3 w-3" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
           <div className="flex shrink-0 gap-2 border-t border-border pt-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                pickAttachment(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              aria-label="Attach an image"
+              title="Attach an image (photo practice)"
+              className={`rounded-xl border px-3 py-2.5 transition ${
+                attachment
+                  ? "border-brand-soft bg-brand-soft text-brand-ink"
+                  : "border-border bg-surface-2 text-muted hover:text-foreground"
+              }`}
+            >
+              <Paperclip className="h-4 w-4" aria-hidden="true" />
+            </button>
             <input
               type="text"
               value={inputMessage}

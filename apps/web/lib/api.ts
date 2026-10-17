@@ -130,6 +130,17 @@ export interface ChatMessage {
   sender: string;
   text: string;
   created_at?: string | null;
+  /** Coarse display hint: "text" | "quiz" | "game" | "image" (agent bubbles). */
+  kind?: string | null;
+  /** The interactive card rebuilt from practice history, when applicable. */
+  quiz?: PublicQuiz | null;
+}
+
+/** An image the learner attaches to a chat turn (data URL). */
+export interface ChatAttachment {
+  name: string;
+  mime: string;
+  data: string;
 }
 
 export interface SessionSummary {
@@ -486,14 +497,23 @@ export const api = {
     messages(sessionId: string): Promise<ChatMessage[]> {
       return request<ChatMessage[]>(`${API}/chat/sessions/${encodeURIComponent(sessionId)}/messages`);
     },
-    send(text: string, sessionId: string): Promise<TutorReply> {
+    send(text: string, sessionId: string, attachment?: ChatAttachment | null): Promise<TutorReply> {
       return request<TutorReply>(`${API}/chat/messages`, {
         method: "POST",
-        body: { text, session_id: sessionId },
+        body: { text, session_id: sessionId, attachment: attachment ?? null },
       });
     },
-    stream(text: string, sessionId: string, handlers: StreamHandlers): Promise<void> {
-      return streamRequest(`${API}/chat/stream`, { text, session_id: sessionId }, handlers);
+    stream(
+      text: string,
+      sessionId: string,
+      handlers: StreamHandlers,
+      attachment?: ChatAttachment | null,
+    ): Promise<void> {
+      return streamRequest(
+        `${API}/chat/stream`,
+        { text, session_id: sessionId, attachment: attachment ?? null },
+        handlers,
+      );
     },
   },
 

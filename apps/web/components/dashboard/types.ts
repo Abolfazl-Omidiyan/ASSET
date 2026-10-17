@@ -39,6 +39,10 @@ export interface ChatMessageItem {
   sender: string;
   text: string;
   quiz?: PublicQuiz;
+  /** Coarse display hint: "quiz" | "game" | "image" — drives the bubble chrome. */
+  kind?: string | null;
+  /** Image the user attached (data URL) — rendered as a thumbnail. */
+  attachment?: { name: string; url: string };
 }
 
 /** Question state keyed by quiz key (chat) or question id (practice overlay). */

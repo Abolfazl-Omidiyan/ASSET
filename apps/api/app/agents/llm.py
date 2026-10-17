@@ -84,6 +84,33 @@ def _usage(completion: Any) -> tuple[int, int]:
     )
 
 
+def _messages(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    images: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Build the messages list, attaching images as multimodal content parts.
+
+    ``images`` holds data URLs. When the model is text-only the provider will
+    surface an error and callers fall back to the plain conversation path.
+    """
+    if not images:
+        return [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+    parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
+    for data_url in images:
+        parts.append(
+            {"type": "image_url", "image_url": {"url": data_url, "detail": "auto"}}
+        )
+    return [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": parts},
+    ]
+
+
 def complete(
     system_prompt: str,
     user_prompt: str,
@@ -92,6 +119,7 @@ def complete(
     max_tokens: int = 1500,
     model: str | None = None,
     disable_thinking: bool = False,
+    images: list[str] | None = None,
 ) -> tuple[str, int, int]:
     """Single chat completion. Returns ``(content, prompt_tokens, completion_tokens)``."""
     client = get_client()
@@ -99,10 +127,7 @@ def complete(
     try:
         completion = client.chat.completions.create(
             model=model or settings.ai_model_name,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
+            messages=_messages(system_prompt, user_prompt, images=images),
             temperature=temperature,
             max_tokens=max_tokens,
             **({"extra_body": extra_body} if extra_body else {}),
@@ -172,6 +197,7 @@ def stream(
     max_tokens: int | None = None,
     model: str | None = None,
     disable_thinking: bool = False,
+    images: list[str] | None = None,
 ) -> Iterator[str]:
     """Yield incremental text deltas for a streaming completion."""
     client = get_client()
@@ -179,10 +205,7 @@ def stream(
     try:
         stream = client.chat.completions.create(
             model=model or settings.ai_model_name,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
+            messages=_messages(system_prompt, user_prompt, images=images),
             temperature=temperature,
             max_tokens=max_tokens or settings.stream_max_tokens,
             stream=True,

@@ -137,6 +137,49 @@ export default function ProgressTab({
           </div>
         </Card>
 
+        {/* XP tier card: what XP will unlock (docs/XP_ECONOMY.md) */}
+        <Card className="space-y-3 p-6">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-foreground">What your XP unlocks</h3>
+            <Badge tone="brand">+10 / correct answer</Badge>
+          </div>
+          <ol className="space-y-2.5">
+            {[
+              { at: 0, name: "Explorer", perk: "Chat games, quizzes and memory-tracked feedback" },
+              { at: 300, name: "Steady", perk: "Photo practice in chat + weekly streak freeze" },
+              { at: 1000, name: "Challenger", perk: "Agent-surprise mode + harder game variants" },
+              { at: 2500, name: "Anchor", perk: "Personal weakest-skill drill queue" },
+              { at: 6000, name: "Veteran", perk: "Classroom leaderboard placements (opt-in)" },
+            ].map((tier) => {
+              const reached = (progress?.xp ?? 0) >= tier.at;
+              return (
+                <li key={tier.name} className="flex items-start gap-3">
+                  <span
+                    aria-hidden="true"
+                    className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-lg font-mono text-[9px] font-black ${
+                      reached
+                        ? "bg-gradient-to-r from-brand to-accent text-white"
+                        : "bg-surface-2 text-muted"
+                    }`}
+                  >
+                    {tier.at >= 1000 ? `${tier.at / 1000}k` : tier.at}
+                  </span>
+                  <p className="text-[11px] leading-relaxed">
+                    <span className={reached ? "font-bold text-foreground" : "font-semibold text-muted"}>
+                      {tier.name} —{" "}
+                    </span>
+                    <span className="text-muted">{tier.perk}</span>
+                  </p>
+                </li>
+              );
+            })}
+          </ol>
+          <p className="border-t border-border pt-3 text-[10px] leading-relaxed text-muted">
+            XP never lowers itself and never changes your level — it always stays one honest
+            signal of what you have mastered. Full definition in docs/XP_ECONOMY.md.
+          </p>
+        </Card>
+
         {/* Skill mastery */}
         <Card className="space-y-5 p-6">
           <div className="flex flex-wrap items-center justify-between gap-2">

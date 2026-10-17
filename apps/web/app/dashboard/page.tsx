@@ -97,6 +97,12 @@ export default function DashboardPage() {
   const [agentStatus, setAgentStatus] = useState('');
   const [chatHistoryOpen, setChatHistoryOpen] = useState(false);
   const [pastSessions, setPastSessions] = useState<SessionSummary[]>([]);
+  /** Image waiting to be sent with the next chat message (data URL). */
+  const [pendingAttachment, setPendingAttachment] = useState<{
+    name: string;
+    mime: string;
+    data: string;
+  } | null>(null);
 
   const chatFeedRef = useRef<HTMLDivElement>(null);
   const streamingIdRef = useRef<string | null>(null);
@@ -137,7 +143,13 @@ export default function DashboardPage() {
       const history = await api.chat.messages(sessionId);
       setMessages(
         history.length > 0
-          ? history.map((h) => ({ id: makeMessageId(), sender: h.sender, text: h.text }))
+          ? history.map((h) => ({
+              id: makeMessageId(),
+              sender: h.sender,
+              text: h.text,
+              kind: h.kind ?? null,
+              quiz: h.quiz ?? undefined,
+            }))
           : [{ id: makeMessageId(), sender: 'ai', text: 'Welcome back! What would you like to practice?' }],
       );
     } catch {
@@ -265,16 +277,29 @@ export default function DashboardPage() {
 
   const handleSendMessage = async (textToSend?: string) => {
     const text = (textToSend ?? inputMessage).trim();
-    if (!text) return;
+    if (!text && !pendingAttachment) return;
+
+    const attachment = pendingAttachment;
+    // The thumbnail is shown on the user's bubble without the full payload.
+    const attachmentPreview = attachment
+      ? { name: attachment.name, url: attachment.data }
+      : undefined;
 
     if (!textToSend) setInputMessage('');
-    setMessages((prev) => [...prev, { id: makeMessageId(), sender: 'user', text }]);
+    setPendingAttachment(null);
+    setMessages((prev) => [
+      ...prev,
+      { id: makeMessageId(), sender: 'user', text, attachment: attachmentPreview },
+    ]);
     setIsTyping(true);
     setAgentStatus('');
     // The AI reply accumulates into a single bubble identified by this id.
     streamingIdRef.current = makeMessageId();
 
-    await api.chat.stream(text, currentSessionId, {
+    await api.chat.stream(
+      text || 'I attached a photo — help me talk about it.',
+      currentSessionId,
+      {
       onStatus: (status) => setAgentStatus(status),
       onDelta: (delta) => {
         setAgentStatus('');
@@ -291,14 +316,23 @@ export default function DashboardPage() {
         const streamId = streamingIdRef.current;
         if (!streamId) return;
         setMessages((prev) => {
+          const kind = quiz.kind === 'word_order' ? 'game' : 'quiz';
           if (!prev.some((m) => m.id === streamId)) {
             return [
               ...prev,
-              { id: streamId, sender: 'ai', text: quiz.description || 'Here is your quiz.', quiz },
+              {
+                id: streamId,
+                sender: 'ai',
+                text: quiz.description || 'Here is your quiz.',
+                kind,
+                quiz,
+              },
             ];
           }
           return prev.map((m) =>
-            m.id === streamId ? { ...m, quiz: { ...quiz, questions: [...quiz.questions] } } : m,
+            m.id === streamId
+              ? { ...m, kind, quiz: { ...quiz, questions: [...quiz.questions] } }
+              : m,
           );
         });
       },
@@ -317,7 +351,7 @@ export default function DashboardPage() {
         void api.chat.sessions().then(setPastSessions).catch(() => {});
         void loadProgress();
       },
-    });
+    }, attachment);
 
     setIsTyping(false);
   };
@@ -564,11 +598,13 @@ export default function DashboardPage() {
               agentStatus={agentStatus}
               feedRef={chatFeedRef}
               inputMessage={inputMessage}
+              attachment={pendingAttachment}
               pastSessions={pastSessions}
               currentSessionId={currentSessionId}
               historyOpen={chatHistoryOpen}
               role={user.role}
               onInputChange={setInputMessage}
+              onAttachmentChange={setPendingAttachment}
               onSend={handleSendMessage}
               onNewSession={startNewSession}
               onToggleHistory={() => setChatHistoryOpen(!chatHistoryOpen)}

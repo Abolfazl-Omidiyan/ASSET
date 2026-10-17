@@ -30,7 +30,39 @@ async def lifespan(_app: FastAPI):
     # Convenience for local dev: ensure tables exist. Production uses Alembic.
     if settings.is_sqlite:
         Base.metadata.create_all(bind=engine)
+        _ensure_sqlite_columns()
     yield
+
+
+def _ensure_sqlite_columns() -> None:
+    """Add columns introduced after a dev DB was first created.
+
+    ``create_all`` never alters existing tables, so fresh columns land as
+    ``OperationalError`` on startup. Dev drift stays tiny and additive
+    (production runs Alembic, which owns real migrations), so a guarded
+    ``ALTER TABLE`` per new column is the honest fix.
+    """
+    from sqlalchemy import inspect as sql_inspect
+    from sqlalchemy import text as sql_text
+
+    stamp: dict[str, dict[str, str]] = {
+        "chat_history": {
+            "kind": "VARCHAR(20)",
+            "quiz_group": "VARCHAR(64)",
+            "quiz_title": "VARCHAR(200)",
+            "quiz_kind": "VARCHAR(20)",
+        },
+        "practice_questions": {"quiz_group": "VARCHAR(64)"},
+    }
+    inspector = sql_inspect(engine)
+    with engine.begin() as conn:
+        for table, columns in stamp.items():
+            if not inspector.has_table(table):
+                continue
+            existing = {c["name"] for c in inspector.get_columns(table)}
+            for name, ddl in columns.items():
+                if name not in existing:
+                    conn.execute(sql_text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
 
 
 def create_app() -> FastAPI:

@@ -34,3 +34,7 @@ class PracticeQuestion(Base):
     answer: Mapped[str] = mapped_column(Text, nullable=False)
     explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+
+    # Groups the rows of one generation together so a chat history reload can
+    # rebuild the original interactive card (see ChatHistory.quiz_group).
+    quiz_group: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)

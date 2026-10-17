@@ -32,9 +32,18 @@ from app.services.grading import (
 # --- Persistence -------------------------------------------------------------
 
 def persist_practice_questions(
-    db: Session, *, learner_id: int, session_id: str, payload: AgentPayload
+    db: Session,
+    *,
+    learner_id: int,
+    session_id: str,
+    payload: AgentPayload,
+    quiz_group: str | None = None,
 ) -> list[PracticeQuestion]:
-    """Store an on-the-fly chat quiz so it can be graded server-side."""
+    """Store an on-the-fly chat quiz so it can be graded server-side.
+
+    ``quiz_group`` ties the rows to the chat message that introduced them, so
+    history reloads can rebuild the interactive card.
+    """
     stored: list[PracticeQuestion] = []
     for idx, question in enumerate(payload.questions):
         row = PracticeQuestion(
@@ -46,6 +55,7 @@ def persist_practice_questions(
             options=json.dumps(question.options),
             answer=question.answer,
             explanation=question.explanation,
+            quiz_group=quiz_group,
         )
         db.add(row)
         stored.append(row)

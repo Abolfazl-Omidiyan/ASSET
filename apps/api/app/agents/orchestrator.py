@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from app.agents import generator, planner, skills, verifier
 from app.agents.llm import complete_json
 from app.agents.planner import CEFR_GUIDE, ModulePlan
+from app.agents.providers import AgentError
 from app.agents.skills import Skill, SkillContext
 from app.core.config import settings
 from app.schemas.agent import AgentPayload
@@ -147,6 +148,39 @@ def _tutor_system_prompt(
     return system_prompt
 
 
+def memory_directive(
+    *,
+    weakest_skill: str | None,
+    weakest_mastery: int | None,
+    last_kind: str | None,
+    kind: str | None = None,
+) -> str | None:
+    """A deterministic, memory-driven instruction block for structured turns.
+
+    This is what makes the *next* game differ from the last one: the learner's
+    weakest skill steers the content, and the previous activity's kind steers
+    the format and angle, so two identical requests in a row produce visibly
+    different exercises.
+    """
+    if weakest_skill is None and last_kind is None:
+        return None
+    parts: list[str] = []
+    if weakest_skill:
+        parts.append(
+            f"Memory-driven direction: the learner's weakest skill right now is "
+            f"'{weakest_skill}'"
+            + (f" (mastery {weakest_mastery}/100)" if weakest_mastery is not None else "")
+            + f". Build this {kind or 'activity'} primarily around that skill — target it "
+            "directly at a level one small step above where they currently are."
+        )
+    if last_kind:
+        parts.append(
+            f"The last activity you generated was {last_kind}; make this one clearly "
+            "different in format and angle so the practice stays fresh."
+        )
+    return "\n".join(parts)
+
+
 def tutor_turn(
     *,
     prompt: str,
@@ -157,6 +191,8 @@ def tutor_turn(
     memory_context: str | None = None,
     skill: Skill | None = None,
     role: str = "learner",
+    directive: str | None = None,
+    images: list[str] | None = None,
 ) -> tuple[AgentPayload, dict]:
     """Student-facing tutor reply (conversational turns + on-demand activities)."""
     system_prompt = _tutor_system_prompt(
@@ -168,6 +204,8 @@ def tutor_turn(
         skill=skill,
         role=role,
     )
+    if directive:
+        system_prompt += f"\n{directive}\n"
     result = complete_json(
         system_prompt,
         prompt,
@@ -197,12 +235,14 @@ def structured_turn(
     memory_context: str | None = None,
     skill: Skill | None = None,
     role: str = "learner",
+    directive: str | None = None,
 ) -> tuple[AgentPayload, dict]:
     """Produce a structured activity, preferring a skill's deterministic handler.
 
     ``math_drill`` and friends answer instantly with no model call; anything
     without a handler falls back to the generative tutor path using that skill's
-    own prompt.
+    own prompt. ``directive`` is the memory-driven instruction block (weakest
+    skill / previous activity kind) forwarded to the generative path only.
     """
     skill = skill or skills.match(prompt)
     if skill is not None and skill.handler is not None:
@@ -223,6 +263,7 @@ def structured_turn(
         memory_context=memory_context,
         skill=skill,
         role=role,
+        directive=directive,
     )
 
 
@@ -235,6 +276,7 @@ def stream_tutor_reply(
     interests: str | None,
     memory_context: str | None = None,
     role: str = "learner",
+    images: list[str] | None = None,
 ) -> Iterator[str]:
     """Yield a plain-text conversational reply (no quiz JSON) for streaming."""
     system_prompt = _tutor_system_prompt(
@@ -252,10 +294,95 @@ def stream_tutor_reply(
         "output JSON. If the learner explicitly asks for a quiz or a game, tell them "
         "to tap the practice button — but never push one unprompted."
     )
+    if images:
+        system_prompt += (
+            "\n\nThe learner attached an image. Look at it carefully and react to "
+            "what it actually shows: name what you see, then turn it into a "
+            "speaking/writing moment — ask them to describe it in English, or "
+            "correct and expand the description they wrote alongside it. Keep it "
+            "level-appropriate and encouraging."
+        )
     from app.agents.llm import stream as _stream
 
     yield from _stream(
-        system_prompt, prompt, temperature=0.7, model=settings.tutor_model, disable_thinking=True
+        system_prompt,
+        prompt,
+        temperature=0.7,
+        model=settings.tutor_model,
+        disable_thinking=True,
+        images=images,
+    )
+
+
+def image_tutor_reply(
+    *,
+    prompt: str,
+    level: str,
+    name: str,
+    goals: str | None,
+    interests: str | None,
+    memory_context: str | None = None,
+    role: str = "learner",
+    images: list[str] | None = None,
+) -> tuple[str, dict]:
+    """Buffered conversational reply for a turn that carries an image.
+
+    Falls back to a deterministic description-coach reply when the provider is
+    unavailable, so the photo path never hard-fails in local/no-key setups.
+    """
+    system_prompt = _tutor_system_prompt(
+        level=level,
+        name=name,
+        goals=goals,
+        interests=interests,
+        memory_context=memory_context,
+        role=role,
+    )
+    system_prompt += (
+        "\n\nThe learner attached an image. Look at it carefully and react to "
+        "what it actually shows: name what you see, then turn it into a "
+        "speaking/writing moment — ask them to describe it in English, or "
+        "correct and expand the description they wrote alongside it. Keep it "
+        "level-appropriate and encouraging."
+    )
+    from app.agents.llm import complete as _complete
+
+    try:
+        content, pt, ct = _complete(
+            system_prompt,
+            prompt,
+            temperature=0.7,
+            max_tokens=settings.stream_max_tokens,
+            model=settings.tutor_model,
+            disable_thinking=True,
+            images=images,
+        )
+        return content, {
+            "prompt_tokens": pt,
+            "completion_tokens": ct,
+            "attempts": 1,
+            "skill": "image",
+            "deterministic": False,
+        }
+    except AgentError:
+        return _photo_fallback_text(name), {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "attempts": 1,
+            "skill": "image",
+            "deterministic": True,
+        }
+
+
+def _photo_fallback_text(name: str) -> str:
+    return (
+        "I received the photo you attached.\n\n"
+        "Let's work on it in two quick steps:\n"
+        "1. **Describe** it in English — two or three sentences is perfect. "
+        "What's happening? What stands out most?\n"
+        "2. I'll check your description, polish the grammar, and teach you "
+        "two or three better words for it.\n\n"
+        "Type your description whenever you're ready."
     )
 
 
@@ -368,6 +495,8 @@ __all__ = [
     "tutor_turn",
     "structured_turn",
     "stream_tutor_reply",
+    "image_tutor_reply",
+    "memory_directive",
     "build_module",
     "wants_quiz",
     "wants_game",

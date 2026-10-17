@@ -4,20 +4,52 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.quiz import PublicQuiz
+
+# ~1.5 MB binary → ~2M base64 chars. Keeps a photo attachment from wedging a
+# request body (and the LLM context) while remaining plenty for a snapshot.
+MAX_ATTACHMENT_CHARS = 2_000_000
+
+
+class ChatAttachmentIn(BaseModel):
+    """An image the learner attached to their message (data URL)."""
+
+    name: str = Field(max_length=200)
+    mime: str = Field(max_length=100)
+    data: str = Field(max_length=MAX_ATTACHMENT_CHARS)
+
+    @field_validator("mime")
+    @classmethod
+    def _image_only(cls, value: str) -> str:
+        mime = value.split(";")[0].strip().lower()
+        if not mime.startswith("image/"):
+            raise ValueError("Only image attachments are supported for now.")
+        return mime
+
+    @field_validator("data")
+    @classmethod
+    def _data_url(cls, value: str) -> str:
+        if not value.startswith("data:"):
+            raise ValueError("Attachment must be a data URL.")
+        return value
 
 
 class ChatMessageIn(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     session_id: str = Field(default="main_session", max_length=100)
+    attachment: ChatAttachmentIn | None = None
 
 
 class ChatMessageOut(BaseModel):
     sender: str
     text: str
     created_at: str | None = None
+    # Coarse display hint ("text" | "quiz" | "game" | "image") + the interactive
+    # card rebuilt from practice history, when this bubble introduced one.
+    kind: str | None = None
+    quiz: PublicQuiz | None = None
 
 
 class SessionSummary(BaseModel):
