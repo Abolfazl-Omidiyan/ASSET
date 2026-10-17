@@ -568,10 +568,10 @@ function LiveHero() {
 
   return (
     <div className="relative">
-      {/* Ghost panel BEHIND the frame: the streak story the agents accumulate */}
+      {/* Annotation panels bridging the frame edges — always fully visible */}
       <div
         aria-hidden="true"
-        className="absolute -start-12 top-8 z-0 hidden w-40 -rotate-[5deg] select-none rounded-2xl border border-white/10 bg-frost p-3 shadow-2xl shadow-black/40 backdrop-blur-md lg:block"
+        className="absolute -top-9 start-2 z-20 hidden w-52 -rotate-2 select-none rounded-2xl border border-white/10 bg-frost p-3 shadow-2xl shadow-black/40 backdrop-blur-md lg:block"
       >
         <p className="flex items-center gap-1.5 text-xs font-black text-foreground">
           <Flame /> Streak 5
@@ -580,10 +580,9 @@ function LiveHero() {
           +10 XP per kept streak — every graded answer feeds the mastery record.
         </p>
       </div>
-      {/* Ghost panel BEHIND the frame: the pipeline watermark */}
       <div
         aria-hidden="true"
-        className="absolute -end-10 bottom-10 z-0 hidden rotate-[4deg] select-none rounded-2xl border border-white/10 bg-frost px-3.5 py-2.5 shadow-2xl shadow-black/40 backdrop-blur-md lg:block"
+        className="absolute -bottom-8 end-2 z-20 hidden rotate-[2deg] select-none rounded-2xl border border-white/10 bg-frost px-3.5 py-2.5 shadow-2xl shadow-black/40 backdrop-blur-md lg:block"
       >
         <p className="font-mono text-[9.5px] font-bold tracking-wider text-muted">
           plan → write → verify → remember
@@ -591,10 +590,10 @@ function LiveHero() {
         <p className="mt-0.5 font-mono text-[8.5px] text-brand-ink">verified result or nothing ships</p>
       </div>
 
-      {/* Floating context chips (above the frame) */}
+      {/* Floating context chips bridging the side edges (above the frame) */}
       <span
         aria-hidden="true"
-        className={`absolute -end-3 top-40 z-20 hidden animate-float-late items-center gap-1.5 rounded-xl border border-white/10 bg-frost px-2.5 py-1.5 text-[10px] font-bold text-foreground shadow-lg shadow-black/30 backdrop-blur-md transition-all duration-500 lg:flex ${
+        className={`absolute -end-4 top-28 z-30 hidden animate-float-late items-center gap-1.5 rounded-xl border border-white/10 bg-frost px-2.5 py-1.5 text-[10px] font-bold text-foreground shadow-lg shadow-black/30 backdrop-blur-md transition-all duration-500 lg:flex ${
           shownStage === 3 ? 'scale-105 shadow-warning/20' : 'opacity-80'
         }`}
       >
@@ -602,7 +601,7 @@ function LiveHero() {
       </span>
       <span
         aria-hidden="true"
-        className="absolute -start-6 bottom-14 z-20 hidden animate-float-late items-center gap-1.5 rounded-xl border border-brand-soft bg-brand-soft px-2.5 py-1.5 text-[10px] font-bold text-brand-ink shadow-lg shadow-brand/20 lg:flex"
+        className="absolute -start-4 bottom-16 z-30 hidden animate-float-late items-center gap-1.5 rounded-xl border border-brand-soft bg-brand-soft px-2.5 py-1.5 text-[10px] font-bold text-brand-ink shadow-lg shadow-brand/20 lg:flex"
       >
         <GraduationCap className="h-3 w-3" aria-hidden="true" />B1–B2
       </span>
@@ -889,9 +888,31 @@ export default function Home() {
 
         <div className="relative mx-auto grid w-full max-w-6xl items-center gap-12 px-5 py-16 sm:px-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,30rem)] lg:py-24">
           <Reveal>
-            <span className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-frost px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted backdrop-blur-md">
-              <Sparkles className="h-3 w-3 text-brand-ink" aria-hidden="true" />
-              Autonomous pedagogical agents
+            <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-2 rounded-full border border-white/10 bg-frost py-1.5 pe-4 shadow-lg shadow-black/20 backdrop-blur-md ps-2">
+              {/* live dot */}
+              <span className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted ps-1">
+                <span className="relative flex h-2 w-2" aria-hidden="true">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-70" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+                </span>
+                Autonomous pedagogical agents
+              </span>
+              <span aria-hidden="true" className="h-4 w-px bg-white/15" />
+              {/* the four agents breathing in sequence */}
+              <span className="flex items-center gap-1.5" aria-hidden="true">
+                <span className="flex items-center gap-1">
+                  {[0, 1, 2, 3].map((dot) => (
+                    <span
+                      key={dot}
+                      className="h-1.5 w-1.5 animate-pulse rounded-full bg-gradient-to-r from-brand-ink to-accent-ink"
+                      style={{ animationDelay: `${dot * 340}ms` }}
+                    />
+                  ))}
+                </span>
+                <span className="font-mono text-[9px] font-black uppercase tracking-wider text-brand-ink">
+                  live loop
+                </span>
+              </span>
             </span>
 
             <h1 className="text-4xl font-black leading-[1.08] tracking-tight sm:text-5xl lg:text-6xl">
