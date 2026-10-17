@@ -19,10 +19,12 @@ Two supported paths:
    ADMIN_EMAILS=owner@example.com,ops@example.com
    ```
 
-2. **CLI** — for one-off changes against the configured database:
+2. **CLI** — for one-off changes against the configured database
+   (run from the backend folder — the full path avoids the
+   "cannot find the path" mistake):
 
    ```bash
-   cd apps/api
+   cd C:\ASSET\apps\api
    python -m app.cli promote user@example.com
    python -m app.cli demote  user@example.com   # returns them to "teacher"
    ```

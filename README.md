@@ -72,7 +72,7 @@ ASSET/
 ### 1. Backend (`apps/api`)
 
 ```bash
-cd apps/api
+cd C:\ASSET\apps\api                    # full path — apps\api is not reachable from any other folder
 python -m venv .venv
 .venv\Scripts\activate                 # Windows
 pip install -r requirements/dev.txt
@@ -88,7 +88,7 @@ uvicorn app.main:app --reload --port 8000
 ### 2. Frontend (`apps/web`)
 
 ```bash
-cd apps/web
+cd C:\ASSET\apps\web
 npm install
 copy .env.example .env.local           # optional; defaults to local API
 
