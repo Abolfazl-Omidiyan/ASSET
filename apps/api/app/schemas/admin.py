@@ -37,6 +37,44 @@ class UsageRow(BaseModel):
     completion_tokens: int
 
 
+class UserUsageRow(BaseModel):
+    """Per-user LLM + activity rollup for the admin console.
+
+    Note: never includes tokens/passwords — only *counts* of tokens consumed.
+    """
+
+    user_id: int
+    name: str
+    email: str
+    role: str
+    level: str
+    runs: int
+    prompt_tokens: int
+    completion_tokens: int
+    tokens_total: int
+    chat_messages: int
+    attempts: int
+    last_activity: datetime | None = None
+
+
+class AgentRunOut(BaseModel):
+    """One agent step as seen in the per-user run drilldown."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    flow: str
+    step: str
+    agent: str
+    status: str
+    latency_ms: int
+    prompt_tokens: int
+    completion_tokens: int
+    module_id: int | None = None
+    detail: str | None = None
+    created_at: datetime
+
+
 class AuditLogOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

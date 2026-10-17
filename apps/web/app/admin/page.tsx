@@ -1,10 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Activity,
+  BarChart3,
   BookOpen,
+  ChevronDown,
+  ChevronRight,
   LayoutDashboard,
   ScrollText,
   ShieldCheck,
@@ -15,9 +18,11 @@ import {
   api,
   ApiError,
   type AdminStats,
+  type AgentRunEntry,
   type AuditLogEntry,
   type ContentModule,
   type UsageRow,
+  type UserUsageRow,
 } from '@/lib/api';
 import { getUser, isAuthenticated, type AuthUser } from '@/lib/auth';
 import AppShell from '@/components/layout/AppShell';
@@ -26,7 +31,7 @@ import Badge from '@/components/ui/Badge';
 import Alert from '@/components/ui/Alert';
 import PageHeader from '@/components/ui/PageHeader';
 
-type Tab = 'overview' | 'users' | 'content' | 'audit';
+type Tab = 'overview' | 'usage' | 'users' | 'content' | 'audit';
 
 const ROLE_OPTIONS = ['learner', 'teacher', 'admin'];
 const STATUS_OPTIONS = ['draft', 'pending', 'published'];
@@ -37,11 +42,20 @@ const SELECT_CLASS =
 const TH_CLASS = 'py-2 text-start text-[10px] font-semibold uppercase tracking-wider text-muted';
 const TD_CLASS = 'py-2 align-middle';
 
+const fmtWhen = (iso: string | null) =>
+  iso ? new Date(iso).toISOString().replace('T', ' ').slice(0, 16) : '—';
+
+const USAGE_DAY_OPTIONS = [7, 14, 30, 90];
+
 export default function AdminPage() {
   const router = useRouter();
   const [tab, setTab] = useState<Tab>('overview');
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [usage, setUsage] = useState<UsageRow[]>([]);
+  const [userUsage, setUserUsage] = useState<UserUsageRow[]>([]);
+  const [usageDays, setUsageDays] = useState(14);
+  const [runsFor, setRunsFor] = useState<number | null>(null);
+  const [runs, setRuns] = useState<AgentRunEntry[]>([]);
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [modules, setModules] = useState<ContentModule[]>([]);
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
@@ -62,15 +76,16 @@ export default function AdminPage() {
   }, [router]);
 
   const fetchData = useCallback(async () => {
-    const [s, u, m, lg, us] = await Promise.all([
+    const [s, u, m, lg, us, uu] = await Promise.all([
       api.admin.stats(),
       api.admin.users({ limit: 100 }),
       api.admin.modules(),
       api.admin.auditLogs(100),
       api.admin.usage(14),
+      api.admin.usageByUsers(usageDays),
     ]);
-    return { stats: s, users: u.items, modules: m, logs: lg, usage: us };
-  }, []);
+    return { stats: s, users: u.items, modules: m, logs: lg, usage: us, userUsage: uu };
+  }, [usageDays]);
 
   const applyData = useCallback((data: Awaited<ReturnType<typeof fetchData>>) => {
     setStats(data.stats);
@@ -78,7 +93,26 @@ export default function AdminPage() {
     setModules(data.modules);
     setLogs(data.logs);
     setUsage(data.usage);
+    setUserUsage(data.userUsage);
   }, []);
+
+  const toggleRuns = useCallback(
+    async (userId: number) => {
+      const closing = runsFor === userId;
+      setRunsFor(closing ? null : userId);
+      if (closing) return;
+      setRuns([]);
+      setBusyId(userId);
+      try {
+        setRuns(await api.admin.userRuns(userId, 50));
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : 'Could not load the run log.');
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [runsFor],
+  );
 
   const refresh = useCallback(async () => {
     setError('');
@@ -137,8 +171,11 @@ export default function AdminPage() {
     }
   };
 
+  const windowTokens = userUsage.reduce((sum, r) => sum + r.tokens_total, 0);
+
   const tabs: { id: Tab; label: string; icon: typeof LayoutDashboard }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'usage', label: 'Usage', icon: BarChart3 },
     { id: 'users', label: 'Users', icon: Users },
     { id: 'content', label: 'Content', icon: BookOpen },
     { id: 'audit', label: 'Audit log', icon: ScrollText },
@@ -154,7 +191,7 @@ export default function AdminPage() {
             Admin Console
           </span>
         }
-        subtitle="Platform stats, user administration, content moderation and the audit trail"
+        subtitle="Platform stats, user administration, per-user AI token usage, content moderation and the audit trail"
         actions={<Badge tone="warning">Restricted</Badge>}
       />
 
@@ -236,6 +273,152 @@ export default function AdminPage() {
                 )}
               </Card>
             </>
+          )}
+
+          {tab === 'usage' && (
+            <Card className="overflow-x-auto p-5">
+              <CardHeader
+                icon={<BarChart3 className="h-4 w-4" />}
+                title={<span className="text-sm">Per-user AI token usage &amp; activity</span>}
+                actions={
+                  <label className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                    Window
+                    <select
+                      value={usageDays}
+                      onChange={(e) => setUsageDays(Number(e.target.value))}
+                      className={SELECT_CLASS}
+                    >
+                      {USAGE_DAY_OPTIONS.map((d) => (
+                        <option key={d} value={d}>
+                          {d} days
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                }
+              />
+              <p className="mt-2 text-xs text-muted">
+                {windowTokens.toLocaleString()} AI tokens over the last {usageDays} days, user by
+                user. Click a row to see the exact agent steps that learner triggered — each
+                peek is recorded in the audit trail. Passwords are hashed (they can never be
+                shown, only reset) and login tokens never leave the device; session events live
+                in the Audit log tab.
+              </p>
+              {userUsage.length === 0 ? (
+                <p className="mt-4 text-xs text-muted">No users yet.</p>
+              ) : (
+                <table className="mt-4 w-full text-xs">
+                  <thead>
+                    <tr>
+                      <th className={TH_CLASS}>User</th>
+                      <th className={TH_CLASS}>Role</th>
+                      <th className={TH_CLASS}>Tokens</th>
+                      <th className={TH_CLASS}>Runs</th>
+                      <th className={TH_CLASS}>Chats</th>
+                      <th className={TH_CLASS}>Attempts</th>
+                      <th className={TH_CLASS}>Last active (UTC)</th>
+                      <th className={TH_CLASS}>
+                        <span className="sr-only">Agent run log</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {userUsage.map((row) => (
+                      <Fragment key={row.user_id}>
+                        <tr
+                          className={`cursor-pointer border-t border-border hover:bg-surface-2 ${
+                            runsFor === row.user_id ? 'bg-surface-2' : ''
+                          }`}
+                          onClick={() => toggleRuns(row.user_id)}
+                        >
+                          <td className={TD_CLASS}>
+                            <span className="text-foreground">{row.name}</span>
+                            <span className="block font-mono text-[10px] text-muted">
+                              {row.email}
+                            </span>
+                          </td>
+                          <td className={`${TD_CLASS} text-muted`}>{row.role}</td>
+                          <td className={`${TD_CLASS} font-mono`} title={`${row.prompt_tokens} prompt / ${row.completion_tokens} completion`}>
+                            {row.tokens_total.toLocaleString()}
+                          </td>
+                          <td className={TD_CLASS}>{row.runs}</td>
+                          <td className={TD_CLASS}>{row.chat_messages}</td>
+                          <td className={TD_CLASS}>{row.attempts}</td>
+                          <td className={`${TD_CLASS} whitespace-nowrap font-mono text-muted`}>
+                            {fmtWhen(row.last_activity)}
+                          </td>
+                          <td className={TD_CLASS}>
+                            <button
+                              type="button"
+                              disabled={busyId === row.user_id}
+                              aria-expanded={runsFor === row.user_id}
+                              aria-label={`Agent run log for ${row.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void toggleRuns(row.user_id);
+                              }}
+                              className="text-muted transition hover:text-foreground"
+                            >
+                              {runsFor === row.user_id ? (
+                                <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                              ) : (
+                                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                              )}
+                            </button>
+                          </td>
+                        </tr>
+                        {runsFor === row.user_id && (
+                          <tr>
+                            <td colSpan={8} className="border-t border-border bg-surface-2/60 px-2 py-3">
+                              {runs.length === 0 ? (
+                                <p className="text-xs text-muted">No agent runs in the log yet.</p>
+                              ) : (
+                                <table className="w-full text-xs">
+                                  <thead>
+                                    <tr>
+                                      <th className={TH_CLASS}>When (UTC)</th>
+                                      <th className={TH_CLASS}>Flow</th>
+                                      <th className={TH_CLASS}>Step</th>
+                                      <th className={TH_CLASS}>Agent</th>
+                                      <th className={TH_CLASS}>Status</th>
+                                      <th className={TH_CLASS}>Tokens</th>
+                                      <th className={TH_CLASS}>Latency</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {runs.map((r) => (
+                                      <tr key={r.id} className="border-t border-border">
+                                        <td className={`${TD_CLASS} font-mono text-muted`}>
+                                          {fmtWhen(r.created_at)}
+                                        </td>
+                                        <td className={`${TD_CLASS} text-muted`}>{r.flow}</td>
+                                        <td className={`${TD_CLASS} text-foreground`}>{r.step}</td>
+                                        <td className={`${TD_CLASS} text-muted`}>{r.agent}</td>
+                                        <td className={TD_CLASS}>
+                                          <Badge tone={r.status === 'ok' ? 'success' : 'warning'}>
+                                            {r.status}
+                                          </Badge>
+                                        </td>
+                                        <td className={`${TD_CLASS} font-mono`}>
+                                          {r.prompt_tokens + r.completion_tokens}
+                                        </td>
+                                        <td className={`${TD_CLASS} font-mono text-muted`}>
+                                          {r.latency_ms} ms
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              )}
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </Card>
           )}
 
           {tab === 'users' && (

@@ -524,6 +524,35 @@ export interface UsageRow {
   completion_tokens: number;
 }
 
+export interface UserUsageRow {
+  user_id: number;
+  name: string;
+  email: string;
+  role: string;
+  level: string;
+  runs: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  tokens_total: number;
+  chat_messages: number;
+  attempts: number;
+  last_activity: string | null;
+}
+
+export interface AgentRunEntry {
+  id: number;
+  flow: string;
+  step: string;
+  agent: string;
+  status: string;
+  latency_ms: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  module_id: number | null;
+  detail: string | null;
+  created_at: string;
+}
+
 export interface StreamHandlers {
   onStatus?: (text: string) => void;
   onDelta?: (text: string) => void;
@@ -868,6 +897,12 @@ export const api = {
     },
     usage(days = 14): Promise<UsageRow[]> {
       return request<UsageRow[]>(`${API}/admin/usage?days=${days}`);
+    },
+    usageByUsers(days = 14): Promise<UserUsageRow[]> {
+      return request<UserUsageRow[]>(`${API}/admin/usage/users?days=${days}`);
+    },
+    userRuns(userId: number, limit = 50): Promise<AgentRunEntry[]> {
+      return request<AgentRunEntry[]>(`${API}/admin/users/${userId}/runs?limit=${limit}`);
     },
     auditLogs(limit = 100): Promise<AuditLogEntry[]> {
       return request<AuditLogEntry[]>(`${API}/admin/audit-logs?limit=${limit}`);

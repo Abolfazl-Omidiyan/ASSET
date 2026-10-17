@@ -108,14 +108,21 @@ loop (completion 100%, avg accuracy 100%). New backend entrypoint:
 - **Role model**: self-signup is restricted to `learner`/`teacher` (the API no
   longer accepts `role="admin"`); admin is granted only via the `ADMIN_EMAILS`
   allow-list or `python -m app.cli promote` — closing a privilege-escalation hole.
-- **Endpoints**: `/api/v1/admin/{stats,users,modules,usage,audit-logs}` behind
-  `require_role("admin")`; guards against self-demotion; content status changes
-  reuse `content_service`.
+- **Endpoints**: `/api/v1/admin/{stats,users,modules,usage,usage/users,
+  users/{id}/runs,audit-logs}` behind `require_role("admin")`; guards against
+  self-demotion; content status changes reuse `content_service`.
 - **Audit log**: new append-only `audit_logs` table (migration `c1a9f3d2e6b7`)
   via `app/services/audit.py`; records role/level changes, module moderation and
   CLI actions. Basis for the Phase 7C export/erasure trail.
 - **Cost dashboard**: `/admin/usage` aggregates `agent_runs` per UTC day
-  (runs + prompt/completion tokens).
+  (runs + prompt/completion tokens). Phase 15 additions close the rest of the
+  admin-visibility ask: `/admin/usage/users` gives **per-user** token totals +
+  activity (runs/chats/attempts/last-active, listed even for zero-activity
+  users), and `/admin/users/{id}/runs` drills into one learner's exact agent
+  steps — audited (`admin.user.runs_viewed`) and surfaced as the Admin console's
+  **Usage** tab with an expandable run log. Passwords and raw tokens stay
+  permanently out of admin scope (bcrypt one-way / httpOnly cookie — see
+  `docs/ADMIN.md`).
 - **Config fix**: pydantic-settings (<2.3) JSON-decodes `list` fields before
   validators; `cors_origins`/`admin_emails` now use a CSV-aware env source so the
   documented comma-separated format actually works (JSON arrays still accepted).

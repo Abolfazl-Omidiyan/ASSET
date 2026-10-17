@@ -13,14 +13,16 @@ from app.models.user import User
 from app.schemas.admin import (
     AdminStats,
     AdminUserList,
+    AgentRunOut,
     AuditLogOut,
     UpdateUserRequest,
     UsageRow,
+    UserUsageRow,
 )
 from app.schemas.account import PurgeResult
 from app.schemas.content import ModuleOut, PublishRequest
 from app.schemas.user import UserOut
-from app.services import admin_service, audit, content_service, retention
+from app.services import admin_service, audit, content_service, observability, retention
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -95,6 +97,41 @@ def get_usage(
     db: Session = Depends(get_db),
 ) -> list[UsageRow]:
     return admin_service.usage_by_day(db, days=days)
+
+
+@router.get("/usage/users", response_model=list[UserUsageRow])
+def get_usage_by_user(
+    days: int = Query(default=14, ge=1, le=90),
+    _admin: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+) -> list[UserUsageRow]:
+    """Per-user AI token usage + activity summary (user by user)."""
+    return admin_service.usage_by_user(db, days=days)
+
+
+@router.get("/users/{user_id}/runs", response_model=list[AgentRunOut])
+def get_user_agent_runs(
+    user_id: int,
+    limit: int = Query(default=50, ge=1, le=200),
+    admin: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+) -> list[AgentRunOut]:
+    """Drilldown: the last agent steps for one user (what they did with the agent).
+
+    Sensitive access — recorded in the audit log.
+    """
+    if db.get(User, user_id) is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    runs = observability.recent_runs(db, user_id, limit=limit)
+    audit.record(
+        db,
+        actor_id=admin.id,
+        action="admin.user.runs_viewed",
+        target_type="user",
+        target_id=user_id,
+        detail={"count": len(runs)},
+    )
+    return [AgentRunOut.model_validate(r) for r in runs]
 
 
 @router.get("/audit-logs", response_model=list[AuditLogOut])

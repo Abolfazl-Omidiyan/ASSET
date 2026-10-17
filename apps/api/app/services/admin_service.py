@@ -9,11 +9,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.classroom import Classroom
+from app.models.chat import ChatHistory
 from app.models.content import ContentModule
 from app.models.observability import AgentRun
 from app.models.progress import Attempt
 from app.models.user import User
-from app.schemas.admin import AdminStats, UsageRow
+from app.schemas.admin import AdminStats, UsageRow, UserUsageRow
 from app.services import audit
 
 
@@ -138,3 +139,88 @@ def usage_by_day(db: Session, days: int = 14) -> list[UsageRow]:
         )
         for r in rows
     ]
+
+
+def usage_by_user(db: Session, days: int = 14) -> list[UserUsageRow]:
+    """Per-user rollup: agent runs + tokens + chat/attempt activity over a window.
+
+    Every user is included (even with zero activity) so admins get one complete
+    table. Persons whose runs predate the window still aggregate with windowed
+    timestamps — the run/chat/attempt counts are scoped to `days`.
+    """
+    since = _utcday_start() - timedelta(days=days - 1)
+
+    run_rows = {
+        r.user_id: r
+        for r in db.execute(
+            select(
+                AgentRun.user_id.label("user_id"),
+                func.count().label("runs"),
+                func.coalesce(func.sum(AgentRun.prompt_tokens), 0).label("prompt_tokens"),
+                func.coalesce(func.sum(AgentRun.completion_tokens), 0).label("completion_tokens"),
+                func.max(AgentRun.created_at).label("last_run"),
+            )
+            .where(AgentRun.created_at >= since)
+            .group_by(AgentRun.user_id)
+        ).all()
+        if r.user_id is not None
+    }
+    chat_rows = {
+        r.learner_id: r
+        for r in db.execute(
+            select(
+                ChatHistory.learner_id.label("learner_id"),
+                func.count().label("messages"),
+                func.max(ChatHistory.created_at).label("last_chat"),
+            )
+            .where(ChatHistory.created_at >= since)
+            .group_by(ChatHistory.learner_id)
+        ).all()
+    }
+    attempt_rows = {
+        r.learner_id: r
+        for r in db.execute(
+            select(
+                Attempt.learner_id.label("learner_id"),
+                func.count().label("attempts"),
+                func.max(Attempt.created_at).label("last_attempt"),
+            )
+            .where(Attempt.created_at >= since)
+            .group_by(Attempt.learner_id)
+        ).all()
+    }
+
+    users = list(db.scalars(select(User).order_by(User.id)).all())
+    out: list[UserUsageRow] = []
+    for u in users:
+        run = run_rows.get(u.id)
+        chat = chat_rows.get(u.id)
+        attempt = attempt_rows.get(u.id)
+        prompt = int(run.prompt_tokens) if run else 0
+        completion = int(run.completion_tokens) if run else 0
+        last: datetime | None = None
+        for ts in (
+            run.last_run if run else None,
+            chat.last_chat if chat else None,
+            attempt.last_attempt if attempt else None,
+        ):
+            if ts and (last is None or ts > last):
+                last = ts
+        out.append(
+            UserUsageRow(
+                user_id=u.id,
+                name=u.name,
+                email=u.email,
+                role=u.role,
+                level=u.level,
+                runs=int(run.runs) if run else 0,
+                prompt_tokens=prompt,
+                completion_tokens=completion,
+                tokens_total=prompt + completion,
+                chat_messages=int(chat.messages) if chat else 0,
+                attempts=int(attempt.attempts) if attempt else 0,
+                last_activity=last,
+            )
+        )
+    out.sort(key=lambda r: (-r.tokens_total, r.user_id))
+    return out
