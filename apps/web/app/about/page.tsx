@@ -10,6 +10,10 @@ export default function AboutPage() {
       eyebrow="About"
       title="Autonomous pedagogical agents for English"
       intro="ASSET pairs an LLM agent pipeline with cognitive learning loops, so a teacher's prompt becomes reviewable course content and a learner gets a tutor that remembers where they struggled."
+      siblings={[
+        ["Terms of Service", "/terms"],
+        ["Privacy Policy", "/privacy"],
+      ]}
     >
       <LegalSection heading="What the platform does">
         <p>

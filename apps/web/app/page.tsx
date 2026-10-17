@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 /**
  * Marketing landing page.
@@ -11,7 +11,7 @@
  * keyframes live in globals.css as `--animate-*` tokens) and the OS
  * "prefers-reduced-motion" global override neutralises everything. The only
  * JS-driven pieces are the scroll reveals, the count-ups and the self-playing
- * hero demo — each of which checks the reduced-motion media query itself and
+ * hero demo â€” each of which checks the reduced-motion media query itself and
  * falls back to a static final state.
  */
 
@@ -23,9 +23,7 @@ import {
   BookOpen,
   Brain,
   CheckCircle2,
-  Globe,
   GraduationCap,
-  Languages,
   Layers,
   ListChecks,
   Lock,
@@ -40,6 +38,7 @@ import {
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
 import Brand from '@/components/Brand';
+import LinkedInMark from '@/components/ui/LinkedInMark';
 import Badge from '@/components/ui/Badge';
 import IconTile from '@/components/ui/IconTile';
 import ProgressBar from '@/components/ui/ProgressBar';
@@ -170,8 +169,121 @@ function ScrollProgress() {
   );
 }
 
+/**
+ * Scroll-linked parallax: positions a decorative child slower (or faster) than
+ * the page while its section is near the viewport. The wrapper carries the
+ * placement classes and the transform; the child keeps its own animations.
+ */
+function ParallaxLayer({
+  speed = 0.12,
+  className = '',
+  children,
+}: {
+  speed?: number;
+  className?: string;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let frame = 0;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.bottom < -240 || rect.top > window.innerHeight + 240) return;
+      const drift = rect.top + rect.height / 2 - window.innerHeight / 2;
+      el.style.transform = `translate3d(0, ${Math.round(drift * speed)}px, 0)`;
+    };
+    const onScroll = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(update);
+    };
+    update();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+      cancelAnimationFrame(frame);
+    };
+  }, [speed]);
+  return (
+    <div ref={ref} className={`will-change-transform ${className}`} aria-hidden="true">
+      {children}
+    </div>
+  );
+}
+
+const RAIL_SECTIONS: [string, string][] = [
+  ['top', 'Top'],
+  ['pipeline', 'How it works'],
+  ['capabilities', 'Capabilities'],
+  ['for-teachers', 'For teachers'],
+  ['for-students', 'For learners'],
+];
+
+/** Fixed dot rail (desktop only): highlights the section in view, jumps on click. */
+function SectionRail() {
+  const [active, setActive] = useState('top');
+  useEffect(() => {
+    const targets = RAIL_SECTIONS.map(([id]) =>
+      id === 'top' ? document.body : document.getElementById(id),
+    );
+    if (targets.length === 0 || targets.every((el) => !el)) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) setActive(entry.target.id || 'top');
+        }
+      },
+      // A thin band around the viewport centre: nearest section wins.
+      { rootMargin: '-42% 0px -52% 0px' },
+    );
+    targets.forEach((el) => el && observer.observe(el));
+    return () => observer.disconnect();
+  }, []);
+
+  const jumpTo = (id: string) => {
+    if (id === 'top') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  return (
+    <nav
+      aria-label="Page sections"
+      className="fixed end-5 top-1/2 z-40 hidden -translate-y-1/2 flex-col items-center gap-2.5 lg:flex"
+    >
+      {RAIL_SECTIONS.map(([id, label]) => (
+        <button
+          key={id}
+          type="button"
+          onClick={() => jumpTo(id)}
+          aria-label={`Go to ${label}`}
+          aria-current={active === id ? 'true' : undefined}
+          className="group relative flex h-5 w-5 items-center justify-center"
+        >
+          <span
+            className={`rounded-full transition-all duration-300 ${
+              active === id
+                ? 'h-3 w-3 bg-gradient-to-r from-brand to-accent shadow-[0_0_10px_1px] shadow-brand/50'
+                : 'h-1.5 w-1.5 bg-border group-hover:bg-muted'
+            }`}
+          />
+          <span className="pointer-events-none absolute end-6 whitespace-nowrap rounded-lg border border-border bg-glass px-2 py-1 text-[10px] font-semibold text-foreground opacity-0 backdrop-blur transition group-hover:opacity-100">
+            {label}
+          </span>
+        </button>
+      ))}
+    </nav>
+  );
+}
+
 // ---------------------------------------------------------------------------
-// Self-playing hero demo — a scripted tutoring session that loops forever.
+// Self-playing hero demo â€” a scripted tutoring session that loops forever.
 // The server renders the "finished" conversation so the static output is a
 // sensible fallback (no-JS, screenshots, reduced motion); the client then
 // restarts the loop from the top.
@@ -228,12 +340,12 @@ function LiveHero() {
 
   const status =
     shownStage === 0
-      ? 'Listening…'
+      ? 'Listeningâ€¦'
       : shownStage === 1
-        ? 'Planning at B1–B2…'
+        ? 'Planning at B1â€“B2â€¦'
         : shownStage === 2
           ? 'Task ready'
-          : 'Graded · memory updated';
+          : 'Graded Â· memory updated';
 
   return (
     <div className="relative">
@@ -254,13 +366,13 @@ function LiveHero() {
         aria-hidden="true"
         className="absolute -start-6 bottom-14 hidden animate-float-late items-center gap-1.5 rounded-xl border border-brand-soft bg-brand-soft px-2.5 py-1.5 text-[10px] font-bold text-brand-ink shadow-lg shadow-brand/20 lg:flex"
       >
-        <GraduationCap className="h-3 w-3" aria-hidden="true" />B1–B2
+        <GraduationCap className="h-3 w-3" aria-hidden="true" />B1â€“B2
       </span>
 
       <div className="rounded-3xl border border-border bg-surface p-4 shadow-2xl shadow-black/40">
         <div className="flex items-center gap-3 border-b border-border pb-3">
           <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-brand-soft bg-brand-soft text-base">
-            🤖
+            ðŸ¤–
           </span>
           <div>
             <p className="text-xs font-bold text-foreground">Personalized Learning Guide</p>
@@ -319,7 +431,7 @@ function LiveHero() {
               >
                 <CheckCircle2 className="h-4 w-4 text-success" aria-hidden="true" />
                 <span className="text-[11px] font-semibold text-success">
-                  Correct — and that order reads naturally too.
+                  Correct â€” and that order reads naturally too.
                 </span>
               </div>
             </div>
@@ -345,7 +457,7 @@ function LiveHero() {
             tone="brand"
             size="sm"
             label="Sentence structure"
-            hint={shownStage >= 3 ? 'Reviewed again in 3 days' : 'Mastering this skill…'}
+            hint={shownStage >= 3 ? 'Reviewed again in 3 days' : 'Mastering this skillâ€¦'}
           />
         </div>
       </div>
@@ -362,7 +474,7 @@ const PIPELINE = [
     step: '01',
     icon: Wand2,
     title: 'Planner',
-    detail: 'Reads the request, the learner’s level and what the mastery record says about them.',
+    detail: 'Reads the request, the learnerâ€™s level and what the mastery record says about them.',
   },
   {
     step: '02',
@@ -400,7 +512,7 @@ const GENERATED_KINDS = [
 ];
 
 function Flame() {
-  return <span aria-hidden="true">🔥</span>;
+  return <span aria-hidden="true">ðŸ”¥</span>;
 }
 
 // ---------------------------------------------------------------------------
@@ -420,7 +532,7 @@ const FEATURES = [
     icon: GraduationCap,
     title: 'Learner-controlled level',
     detail:
-      'Pick A1–A2, B1–B2 or C1–C2 yourself, or hand adaptation back to ASSET. The tutor’s vocabulary and sentence length follow that choice.',
+      'Pick A1â€“A2, B1â€“B2 or C1â€“C2 yourself, or hand adaptation back to ASSET. The tutorâ€™s vocabulary and sentence length follow that choice.',
   },
   {
     icon: BarChart3,
@@ -436,15 +548,8 @@ const FEATURES = [
     icon: Mic,
     title: 'Speak it out loud',
     detail:
-      'Voice input and spoken replies run on the browser’s speech engine — answer with your voice when typing is not the point.',
+      'Voice input and spoken replies run on the browserâ€™s speech engine â€” answer with your voice when typing is not the point.',
     mic: true,
-  },
-  {
-    icon: Globe,
-    title: 'English and Persian',
-    detail:
-      'Both languages are first-class, and Persian flips the entire interface to right-to-left.',
-    bidi: true,
   },
   {
     icon: ShieldCheck,
@@ -468,7 +573,7 @@ const FOR_LEARNERS = [
   'Streaks, XP and mastery bars that follow real graded answers',
 ];
 
-/** Card chrome shared by the audience panels — a gradient hairline border. */
+/** Card chrome shared by the audience panels â€” a gradient hairline border. */
 function GradientCard({ children, id }: { children: ReactNode; id?: string }) {
   return (
     <div id={id} className="scroll-mt-24 rounded-3xl bg-gradient-to-b from-brand/40 via-border to-border p-px">
@@ -483,6 +588,7 @@ export default function Home() {
   return (
     <div className="dark min-h-screen bg-background text-foreground">
       <ScrollProgress />
+      <SectionRail />
 
       {/* ---------------------------------------------------------------- nav */}
       <header className="sticky top-0 z-40 border-b border-border bg-glass backdrop-blur-xl">
@@ -527,18 +633,17 @@ export default function Home() {
 
       {/* -------------------------------------------------------------- hero */}
       <section className="relative overflow-hidden">
-        <span
-          aria-hidden="true"
-          className="absolute inset-0 bg-grid opacity-50 [mask-image:radial-gradient(38rem_28rem_at_50%_0%,black,transparent_78%)]"
-        />
-        <span
-          aria-hidden="true"
-          className="absolute -top-52 start-[6%] h-[30rem] w-[42rem] animate-aurora rounded-full bg-gradient-to-r from-brand/25 via-accent/10 to-brand/25 blur-[110px]"
-        />
-        <span
-          aria-hidden="true"
-          className="absolute -bottom-44 end-[-8%] h-80 w-96 animate-float rounded-full bg-accent/15 blur-[120px]"
-        />
+        <div aria-hidden="true" className="absolute inset-0">
+          <ParallaxLayer speed={0.05} className="absolute inset-0">
+            <span className="absolute inset-x-0 -top-16 bottom-0 bg-grid opacity-50 [mask-image:radial-gradient(38rem_28rem_at_50%_0%,black,transparent_78%)]" />
+          </ParallaxLayer>
+          <ParallaxLayer speed={0.16} className="absolute -top-52 start-[6%] h-[30rem] w-[42rem]">
+            <span className="block h-full w-full animate-aurora rounded-full bg-gradient-to-r from-brand/25 via-accent/10 to-brand/25 blur-[110px]" />
+          </ParallaxLayer>
+          <ParallaxLayer speed={0.1} className="absolute -bottom-44 end-[-8%] h-80 w-96">
+            <span className="block h-full w-full animate-float rounded-full bg-accent/15 blur-[120px]" />
+          </ParallaxLayer>
+        </div>
 
         <div className="relative mx-auto grid w-full max-w-6xl items-center gap-12 px-5 py-16 sm:px-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,30rem)] lg:py-24">
           <Reveal>
@@ -584,8 +689,8 @@ export default function Home() {
             <dl className="mt-10 grid max-w-lg grid-cols-3 gap-4 border-t border-border pt-6">
               {[
                 { label: 'Agents in the loop', node: <CountUp to={4} /> },
-                { label: 'CEFR levels served', node: 'A1 – C2' },
-                { label: 'Languages', node: 'EN + فارسی' },
+                { label: 'CEFR levels served', node: 'A1 â€“ C2' },
+                { label: 'Answer key', node: 'Server-side only' },
               ].map(({ label, node }) => (
                 <div key={label}>
                   <dt className="font-mono text-[10px] font-bold uppercase tracking-wider text-muted">
@@ -631,10 +736,9 @@ export default function Home() {
 
       {/* ---------------------------------------------------------- pipeline */}
       <section id="pipeline" className="relative overflow-hidden border-b border-border bg-background">
-        <span
-          aria-hidden="true"
-          className="absolute -start-40 top-1/3 h-96 w-96 rounded-full bg-brand/10 blur-[130px]"
-        />
+        <ParallaxLayer speed={0.14} className="absolute -start-40 top-1/3 h-96 w-96">
+          <span className="block h-full w-full rounded-full bg-brand/10 blur-[130px]" />
+        </ParallaxLayer>
         <div className="relative mx-auto w-full max-w-6xl px-5 py-16 sm:px-8">
           <Reveal>
             <p className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-brand-ink">
@@ -684,7 +788,7 @@ export default function Home() {
             <p className="mt-8 flex items-start gap-2 rounded-2xl border border-border bg-surface-2 p-4 text-[11px] leading-relaxed text-muted">
               <Lock className="mt-0.5 h-4 w-4 shrink-0 text-brand-ink" aria-hidden="true" />
               The agents never rewrite their own source code. Everything they learn is stored as memory
-              and proposed practice — improvements to the platform itself arrive as reviewed changes.
+              and proposed practice â€” improvements to the platform itself arrive as reviewed changes.
             </p>
           </Reveal>
         </div>
@@ -750,21 +854,8 @@ export default function Home() {
                     <Mic className="h-4 w-4 text-success" aria-hidden="true" />
                   </span>
                   <span className="rounded-xl border border-border bg-surface-2 px-3 py-1.5 text-[10px] font-mono text-muted">
-                    Listening for your answer…
+                    Listening for your answerâ€¦
                   </span>
-                </div>
-              )}
-
-              {extra.bidi && (
-                <div className="relative mt-1 flex flex-wrap items-center gap-2">
-                  <span className="rounded-lg border border-border bg-surface-2 px-2.5 py-1 text-[10px] font-bold text-foreground">
-                    English
-                  </span>
-                  <ArrowRight className="h-3 w-3 text-muted" aria-hidden="true" />
-                  <span dir="rtl" className="rounded-lg border border-brand-soft bg-brand-soft px-2.5 py-1 text-[10px] font-bold text-brand-ink">
-                    فارسی · راست‌به‌چپ
-                  </span>
-                  <Languages className="h-3 w-3 text-muted" aria-hidden="true" />
                 </div>
               )}
             </article>
@@ -827,10 +918,9 @@ export default function Home() {
       {/* -------------------------------------------------------------- CTA */}
       <section className="mx-auto w-full max-w-6xl px-5 py-16 sm:px-8">
         <div className="relative overflow-hidden rounded-3xl border border-border bg-surface p-8 sm:p-12">
-          <span
-            aria-hidden="true"
-            className="absolute -top-28 start-1/4 h-72 w-[34rem] animate-aurora rounded-full bg-gradient-to-r from-brand/25 via-accent/15 to-brand/25 blur-[100px]"
-          />
+          <ParallaxLayer speed={0.18} className="absolute -top-28 start-1/4 h-72 w-[34rem]">
+            <span className="block h-full w-full animate-aurora rounded-full bg-gradient-to-r from-brand/25 via-accent/15 to-brand/25 blur-[100px]" />
+          </ParallaxLayer>
           <span
             aria-hidden="true"
             className="absolute inset-0 bg-dots opacity-40 [mask-image:radial-gradient(32rem_22rem_at_50%_0%,black,transparent)]"
@@ -870,12 +960,12 @@ export default function Home() {
           <div className="max-w-sm">
             <Brand />
             <p className="mt-4 text-[11px] leading-relaxed text-muted">
-              An autonomous pedagogical agent for English acquisition — planning, generating and
+              An autonomous pedagogical agent for English acquisition â€” planning, generating and
               verifying practice for every learner in the room.
             </p>
           </div>
 
-          <nav aria-label="Footer" className="grid grid-cols-2 gap-x-10 gap-y-3 text-[11px] sm:grid-cols-3">
+          <nav aria-label="Footer" className="grid grid-cols-2 gap-x-10 gap-y-3 text-[11px] sm:grid-cols-4">
             {[
               ['Product', [['Capabilities', '#capabilities'], ['Pipeline', '#pipeline']]],
               [
@@ -893,6 +983,10 @@ export default function Home() {
                   ['Privacy', '/privacy'],
                 ],
               ],
+              [
+                'Connect',
+                [['LinkedIn', 'https://www.linkedin.com/in/abolfazl-omidiyan/']],
+              ],
             ].map(([heading, links]) => (
               <div key={heading as string}>
                 <p className="mb-3 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted">
@@ -901,9 +995,21 @@ export default function Home() {
                 <ul className="space-y-2">
                   {(links as string[][]).map(([label, href]) => (
                     <li key={href}>
-                      <Link href={href} className="text-muted transition hover:text-foreground">
-                        {label}
-                      </Link>
+                      {href.startsWith("http") ? (
+                        <a
+                          href={href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-muted transition hover:text-foreground"
+                        >
+                          <LinkedInMark className="h-3 w-3" />
+                          {label}
+                        </a>
+                      ) : (
+                        <Link href={href} className="text-muted transition hover:text-foreground">
+                          {label}
+                        </Link>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -911,11 +1017,23 @@ export default function Home() {
             ))}
           </nav>
         </div>
-        <div className="mx-auto w-full max-w-6xl px-5 pb-10 sm:px-8">
+        <div className="mx-auto w-full max-w-6xl px-5 pb-10 text-center sm:px-8">
           <p className="border-t border-border pt-5 text-[10px] text-muted">
-            © {new Date().getFullYear()} ASSET AI. Built with a FastAPI agent service and a Next.js
-            front end.
+            Â© {new Date().getFullYear()} ASSET AI Â· Made with care by Abolfazl Omidiyan
           </p>
+          <a
+            href="https://www.linkedin.com/in/abolfazl-omidiyan/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="group mt-3 inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-4 py-2 text-xs font-semibold text-foreground transition hover:border-brand/50 hover:shadow-lg hover:shadow-brand/10"
+          >
+            <LinkedInMark className="h-4 w-4 text-brand-ink" />
+            Contact me on LinkedIn
+            <ArrowRight
+              className="h-3 w-3 text-muted transition-transform group-hover:translate-x-0.5"
+              aria-hidden="true"
+            />
+          </a>
         </div>
       </footer>
     </div>

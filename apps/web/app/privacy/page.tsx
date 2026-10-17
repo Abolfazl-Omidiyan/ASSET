@@ -10,6 +10,10 @@ export default function PrivacyPage() {
       eyebrow="Legal"
       title="Privacy Policy"
       intro="What ASSET stores about you, why it stores it, and how to get it back or delete it."
+      siblings={[
+        ["Terms of Service", "/terms"],
+        ["About ASSET", "/about"],
+      ]}
     >
       <LegalSection heading="What we store">
         <p>

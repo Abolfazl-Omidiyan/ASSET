@@ -10,6 +10,10 @@ export default function TermsPage() {
       eyebrow="Legal"
       title="Terms of Service"
       intro="These terms cover your use of ASSET AI. By creating an account or opening a shared link, you agree to them."
+      siblings={[
+        ["Privacy Policy", "/privacy"],
+        ["About ASSET", "/about"],
+      ]}
     >
       <LegalSection heading="Using ASSET">
         <p>
