@@ -36,10 +36,13 @@ import {
   createRecognition,
   isSpeechRecognitionSupported,
   isSpeechSynthesisSupported,
+  pronunciationTargets,
+  scorePronunciation,
   speak,
   speechErrorMessage,
   speechLangFor,
   stopSpeaking,
+  type PronunciationScore,
   type SpeechRecognitionLike,
 } from "@/lib/speech";
 import McqCard from "./McqCard";
@@ -53,6 +56,8 @@ interface QuickAction {
   prefill?: boolean;
   /** Turn spoken replies on and treat this as the start of a speaking session. */
   speaking?: boolean;
+  /** Special in-tab tools (not a chat prompt). */
+  special?: "pronunciation";
 }
 
 const LEARNER_ACTIONS: QuickAction[] = [
@@ -63,6 +68,7 @@ const LEARNER_ACTIONS: QuickAction[] = [
       "I'd like to practise speaking English. Start an interesting conversation with me and ask me a question.",
     speaking: true,
   },
+  { emoji: "🎯", label: "Pronunciation coach", prompt: "", special: "pronunciation" },
   { emoji: "🧩", label: "Word Order Game", prompt: "Play Word Order Game" },
   { emoji: "✏️", label: "Fill in the blank", prompt: "Give me a fill in the blank exercise" },
   { emoji: "📝", label: "Quiz Me", prompt: "Quiz Me" },
@@ -71,6 +77,7 @@ const LEARNER_ACTIONS: QuickAction[] = [
 ];
 
 const TEACHER_ACTIONS: QuickAction[] = [
+  { emoji: "🎯", label: "Pronunciation coach", prompt: "", special: "pronunciation" },
   { emoji: "📋", label: "Lesson plan", prompt: "Draft a lesson plan for ", prefill: true },
   { emoji: "🧪", label: "Make a quiz", prompt: "Create a class quiz on ", prefill: true },
   {
@@ -81,6 +88,9 @@ const TEACHER_ACTIONS: QuickAction[] = [
   },
   { emoji: "📚", label: "Adapt a text", prompt: "Adapt this text for a lower level:\n\n", prefill: true },
 ];
+
+const SELECT_CLASS_COMPANION =
+  "rounded-lg border border-border bg-background px-2 py-1 text-[11px] text-foreground outline-none transition focus:border-brand";
 
 /** A never-changing subscription, used only to detect the client snapshot. */
 const emptySubscribe = () => () => {};
@@ -156,13 +166,32 @@ export default function CompanionTab({
   const canSynthesise = mounted && isSpeechSynthesisSupported();
 
   const [listening, setListening] = useState(false);
+  const [capturing, setCapturing] = useState(false);
   const [speakReplies, setSpeakReplies] = useState(false);
   const [speechError, setSpeechError] = useState("");
   // 8D: which agent messages this browser already rated (client-only detail).
   const [rated, setRated] = useState<Record<string, "thumb_up" | "thumb_down">>({});
+  // --- pronunciation coach ---
+  const [pronOpen, setPronOpen] = useState(false);
+  const [pronLevel, setPronLevel] = useState("Intermediate");
+  const [pronIndex, setPronIndex] = useState(0);
+  const [pronListening, setPronListening] = useState(false);
+  const [pronHeard, setPronHeard] = useState("");
+  const [pronResult, setPronResult] = useState<PronunciationScore | null>(null);
+
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const wasTypingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // Google-Translate-style dictation state: accumulate finished fragments so a
+  // breath pause never ends the turn mid-sentence; the recogniser only closes
+  // after a quiet stretch, then everything captured is sent as one message.
+  const finalsRef = useRef("");
+  const lastInterimRef = useRef("");
+  const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const finalizeRef = useRef<(() => void) | null>(null);
+  const pointerDownAtRef = useRef(0);
+  // auto = Google-style silence detection · hold = push-to-talk (release sends)
+  const captureModeRef = useRef<"auto" | "hold" | "pron">("auto");
 
   const rateMessage = (msg: ChatMessageItem, kind: "thumb_up" | "thumb_down") => {
     if (rated[msg.id]) return; // one verdict per message
@@ -208,6 +237,7 @@ export default function CompanionTab({
   // Release the microphone and any in-flight speech when the tab unmounts.
   useEffect(
     () => () => {
+      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
       recognitionRef.current?.abort();
       stopSpeaking();
     },
@@ -223,50 +253,209 @@ export default function CompanionTab({
     wasTypingRef.current = isTyping;
   }, [isTyping, messages, speakReplies, speechLang]);
 
-  const stopListening = () => {
-    recognitionRef.current?.stop();
-    recognitionRef.current = null;
-    setListening(false);
+  const disarmSilence = () => {
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
   };
 
-  const startListening = () => {
-    const recognition = createRecognition(speechLang);
+  const armSilence = (delayMs: number) => {
+    disarmSilence();
+    silenceTimerRef.current = setTimeout(() => {
+      silenceTimerRef.current = null;
+      finalizeRef.current?.();
+    }, delayMs);
+  };
+
+  const stopListening = () => {
+    disarmSilence();
+    recognitionRef.current?.abort();
+    recognitionRef.current = null;
+    setListening(false);
+    setCapturing(false);
+    setPronListening(false);
+  };
+
+  /**
+   * Google-Translate-style capture: continuous recognition with live interim
+   * transcript and silence-based end-of-turn detection, so a speaking rhythm
+   * with pauses is never chopped mid-sentence.
+   */
+  const beginChatCapture = () => {
+    disarmSilence();
+    recognitionRef.current?.abort();
+    const recognition = createRecognition(speechLang, { continuous: true });
     if (!recognition) {
       setSpeechError("Voice input isn't supported in this browser. Chrome or Edge works best.");
       return;
     }
     setSpeechError("");
+    finalsRef.current = "";
+    lastInterimRef.current = "";
     recognitionRef.current = recognition;
+
+    const finalize = () => {
+      disarmSilence();
+      recognitionRef.current?.abort();
+      recognitionRef.current = null;
+      setListening(false);
+      setCapturing(false);
+      const text = (finalsRef.current || lastInterimRef.current).trim();
+      if (text) {
+        onInputChange("");
+        onSend(text);
+      }
+    };
+    finalizeRef.current = finalize;
+
     recognition.onresult = (event) => {
       let interim = "";
-      let final = "";
+      const finished: string[] = [];
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
         const result = event.results[i];
-        if (result.isFinal) final += result[0].transcript;
+        if (result.isFinal) finished.push(result[0].transcript);
         else interim += result[0].transcript;
       }
-      if (final.trim()) {
-        onInputChange("");
-        onSend(final.trim());
-      } else {
-        onInputChange(interim);
+      if (finished.length) {
+        finalsRef.current = [
+          finalsRef.current,
+          ...finished.map((f) => f.trim()),
+        ]
+          .filter(Boolean)
+          .join(" ");
       }
+      if (interim) lastInterimRef.current = interim;
+      // Keep everything visible: finished words hold, the tail blinks as it's spoken.
+      onInputChange(finalsRef.current || lastInterimRef.current);
+      // Every fresh evidence of speech postpones the end-of-turn — this is the
+      // anti-mid-sentence-cut guarantee. In hold mode the finger decides.
+      if (captureModeRef.current === "auto" && event.results.length) armSilence(1600);
     };
     recognition.onerror = (event) => {
       setSpeechError(speechErrorMessage(event.error));
-      setListening(false);
+      stopListening();
     };
-    recognition.onend = () => setListening(false);
+    recognition.onend = () => {
+      setListening(false);
+      setCapturing(false);
+    };
     setListening(true);
     try {
       recognition.start();
     } catch {
-      setListening(false);
+      stopListening();
       setSpeechError("Couldn't start the microphone — please try again.");
     }
   };
 
-  const toggleListening = () => (listening ? stopListening() : startListening());
+  /** Pointer behaviour on the mic button: quick tap → auto-capture, hold → send on release. */
+  const micPointerDown = () => {
+    if (listening) {
+      finalizeRef.current?.(); // second tap: wrap up and send now
+      return;
+    }
+    pointerDownAtRef.current = Date.now();
+    setCapturing(true);
+    captureModeRef.current = "hold"; // release decides: held → send, tap → auto
+    beginChatCapture();
+  };
+
+  const micPointerUp = () => {
+    if (!pointerDownAtRef.current) {
+      setCapturing(false);
+      return;
+    }
+    const held = Date.now() - pointerDownAtRef.current > 350;
+    pointerDownAtRef.current = 0;
+    setCapturing(false);
+    if (!listening) return;
+    if (held) {
+      finalizeRef.current?.(); // push-to-talk: send on release
+    } else {
+      captureModeRef.current = "auto"; // quick tap: speak freely, auto-send on the pause
+    }
+  };
+
+  // --- pronunciation coach: same engine, scoring instead of sending ---
+  const beginPronCapture = () => {
+    disarmSilence();
+    recognitionRef.current?.abort();
+    const recognition = createRecognition(speechLang, { continuous: true });
+    if (!recognition) {
+      setSpeechError("Voice input isn't supported in this browser. Chrome or Edge works best.");
+      return;
+    }
+    setSpeechError("");
+    finalsRef.current = "";
+    lastInterimRef.current = "";
+    captureModeRef.current = "pron"; // drill: never auto-sends into the chat
+    recognitionRef.current = recognition;
+    setPronResult(null);
+    setPronHeard("");
+
+    const finalize = () => {
+      disarmSilence();
+      recognitionRef.current?.abort();
+      recognitionRef.current = null;
+      setPronListening(false);
+      const heard = (finalsRef.current || lastInterimRef.current).trim();
+      setPronHeard(heard);
+      if (heard) {
+        setPronResult(
+          scorePronunciation(heard, pronunciationTargets(pronLevel)[pronIndex] ?? ""),
+        );
+      }
+    };
+    finalizeRef.current = finalize;
+
+    recognition.onresult = (event) => {
+      let interim = "";
+      const finished: string[] = [];
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const result = event.results[i];
+        if (result.isFinal) finished.push(result[0].transcript);
+        else interim += result[0].transcript;
+      }
+      if (finished.length) {
+        finalsRef.current = [finalsRef.current, ...finished.map((f) => f.trim())]
+          .filter(Boolean)
+          .join(" ");
+      }
+      if (interim) lastInterimRef.current = interim;
+      if (event.results.length) armSilence(1200);
+    };
+    recognition.onerror = (event) => {
+      setSpeechError(speechErrorMessage(event.error));
+      disarmSilence();
+      recognitionRef.current = null;
+      setPronListening(false);
+    };
+    recognition.onend = () => setPronListening(false);
+    setPronListening(true);
+    try {
+      recognition.start();
+    } catch {
+      disarmSilence();
+      recognitionRef.current = null;
+      setPronListening(false);
+      setSpeechError("Couldn't start the microphone — please try again.");
+    }
+  };
+
+  const askTutorAboutPronunciation = () => {
+    const target = pronunciationTargets(pronLevel)[pronIndex] ?? "";
+    const score = pronResult;
+    if (!score) return;
+    const missed = score.missed.join(", ") || "none";
+    onSend(
+      `Pronunciation practice: I was asked to read: "${target}". ` +
+        `The speech engine heard: "${score.spoken}". ` +
+        `Word accuracy: ${score.accuracy}% — words it could not clearly hear: ${missed}. ` +
+        "As my pronunciation coach: explain for each missed word how to shape the mouth and stress it, " +
+        "give me 2-3 short tips to sound more natural, then end with one fresh similar sentence to try.",
+    );
+  };
 
   const toggleSpeakReplies = () => {
     setSpeakReplies((prev) => {
@@ -277,6 +466,10 @@ export default function CompanionTab({
 
   const runAction = (action: QuickAction) => {
     setSpeechError("");
+    if (action.special === "pronunciation") {
+      setPronOpen((prev) => !prev);
+      return;
+    }
     if (action.prefill) {
       onInputChange(action.prompt);
       return;
@@ -484,6 +677,118 @@ export default function CompanionTab({
             </p>
           )}
 
+          {pronOpen && (
+            <div className="shrink-0 rounded-2xl border border-border bg-surface-2 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="flex items-center gap-2 text-xs font-bold text-foreground">
+                  🎯 Pronunciation coach
+                  <span className="font-normal text-muted">read aloud — get rated</span>
+                </h4>
+                <div className="flex items-center gap-2">
+                  <label className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                    <select
+                      value={pronLevel}
+                      onChange={(e) => {
+                        setPronLevel(e.target.value);
+                        setPronIndex(0);
+                        setPronResult(null);
+                      }}
+                      className={SELECT_CLASS_COMPANION}
+                    >
+                      {["Beginner", "Intermediate", "Advanced"].map((level) => (
+                        <option key={level} value={level}>
+                          {level}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <span className="text-muted" aria-hidden="true">
+                    ×
+                  </span>
+                </div>
+              </div>
+
+              <p className="mt-3 rounded-xl border border-brand/30 bg-brand-soft px-3 py-2.5 text-xs leading-relaxed text-foreground">
+                {pronunciationTargets(pronLevel)[pronIndex]}
+              </p>
+
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => (pronListening ? finalizeRef.current?.() : beginPronCapture())}
+                  aria-pressed={pronListening}
+                  aria-label={pronListening ? "Reading — tap to finish" : "Read the sentence aloud"}
+                  className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-[11px] font-semibold transition ${
+                    pronListening
+                      ? "animate-pulse bg-danger text-white"
+                      : "bg-brand text-white shadow-md shadow-brand/25 hover:brightness-110"
+                  }`}
+                >
+                  <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                  {pronListening ? "Listening… speak then pause" : "🎤 Read it aloud"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPronIndex((i) => i + 1);
+                    setPronResult(null);
+                    setPronHeard("");
+                  }}
+                  className="rounded-xl border border-border bg-surface px-3 py-2 text-[11px] font-semibold text-muted transition hover:text-foreground"
+                >
+                  Next sentence
+                </button>
+                {pronResult && (
+                  <button
+                    type="button"
+                    onClick={() => askTutorAboutPronunciation()}
+                    className="rounded-xl border border-success-soft bg-success-soft px-3 py-2 text-[11px] font-semibold text-success transition hover:brightness-105"
+                  >
+                    Ask my tutor for tips
+                  </button>
+                )}
+              </div>
+
+              {pronHeard && pronResult && (
+                <div className="mt-3 space-y-2" aria-live="polite">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="font-semibold uppercase tracking-wider text-muted">
+                      Engine heard:
+                    </span>
+                    <span className="font-mono text-foreground">“{pronHeard}”</span>
+                    <span
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                        pronResult.accuracy >= 70
+                          ? "border-success-soft bg-success-soft text-success"
+                          : pronResult.accuracy >= 45
+                            ? "border-warning-soft bg-warning-soft text-warning"
+                            : "border-danger-soft bg-danger-soft text-danger"
+                      }`}
+                    >
+                      {pronResult.accuracy}% · {pronResult.grade}
+                    </span>
+                  </div>
+                  {pronResult.missed.length > 0 && (
+                    <p className="text-[11px] text-muted">
+                      <span className="font-semibold text-danger">Focus words:</span>{" "}
+                      {pronResult.missed.join(", ")} — the engine couldn&apos;t hear these clearly.
+                    </p>
+                  )}
+                </div>
+              )}
+              {pronHeard && !pronResult && (
+                <p className="mt-3 text-[11px] text-muted">
+                  I heard something, but it didn&apos;t match the sentence — try once more, a
+                  little slower.
+                </p>
+              )}
+              <p className="mt-2 text-[10px] text-muted">
+                Word-accuracy is computed from what the speech engine heard vs the sentence; your
+                tutor uses the same report to coach you.
+              </p>
+            </div>
+          )}
+
           {mounted && !isTeacher && !canRecognise && (
             <p className="shrink-0 pb-1 text-[10px] text-muted">
               Voice input needs a browser with speech recognition (Chrome or Edge). You can always type.
@@ -543,7 +848,7 @@ export default function CompanionTab({
               placeholder={
                 isTeacher
                   ? "Ask your assistant to draft a lesson, a quiz or feedback…"
-                  : "Ask anything — or tap the mic and speak (e.g. 'Play Word Order Game')…"
+                  : "Ask anything — tap the mic for hands-free speaking, or tap & hold to talk…"
               }
               className="flex-1 rounded-xl border border-border bg-background px-4 py-2.5 text-xs text-foreground outline-none transition placeholder:text-muted focus:border-brand"
             />
@@ -568,17 +873,47 @@ export default function CompanionTab({
             {mounted && canRecognise && (
               <button
                 type="button"
-                onClick={toggleListening}
-                aria-pressed={listening}
-                aria-label={listening ? "Stop voice input" : "Start voice input"}
-                title={listening ? "Listening… tap to stop" : "Speak your message"}
-                className={`rounded-xl border px-3 py-2.5 transition ${
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  micPointerDown();
+                }}
+                onPointerUp={micPointerUp}
+                onPointerCancel={micPointerUp}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    if (listening) {
+                      finalizeRef.current?.();
+                    } else {
+                      captureModeRef.current = "auto";
+                      beginChatCapture(); // keyboard parity with a quick tap
+                    }
+                  }
+                }}
+                aria-pressed={listening || capturing}
+                aria-label={
                   listening
+                    ? capturing
+                      ? "Recording — hold to keep talking, release to send"
+                      : "Recording — tap to stop and send"
+                    : "Voice input — tap to auto-capture, hold for push-to-talk"
+                }
+                title={
+                  listening
+                    ? "Listening… pauses are fine — sends after you stop talking (tap once more to send now)"
+                    : "Tap to speak a full sentence (auto-captures like Google Translate), or hold the button and release to send"
+                }
+                className={`rounded-xl border px-3 py-2.5 transition select-none touch-none ${
+                  listening || capturing
                     ? "animate-pulse border-danger-soft bg-danger-soft text-danger"
                     : "border-border bg-surface-2 text-muted hover:text-foreground"
                 }`}
               >
-                {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                {listening || capturing ? (
+                  <MicOff className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Mic className="h-4 w-4" aria-hidden="true" />
+                )}
               </button>
             )}
 
