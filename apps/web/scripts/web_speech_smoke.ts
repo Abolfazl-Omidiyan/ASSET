@@ -30,4 +30,26 @@ const advanced = pronunciationTargets("Advanced");
 console.assert(advanced.length === 4, "advanced list", advanced.length);
 console.assert(pronunciationTargets("unknown").length === 5, "fallback to Intermediate");
 
+// No-repeat rotation: never returns a recently used index until the pool
+// is exhausted, then starts a fresh round that excludes the last sentence.
+const { nextDrillIndex } = await import("../lib/speech.ts");
+const pool = pronunciationTargets("Beginner").length;
+
+const first = nextDrillIndex("Beginner", []);
+console.assert(
+  Number.isInteger(first.index) && first.index >= 0 && first.index < pool,
+  "first pick in range",
+  first,
+);
+console.assert(first.usedNow.includes(first.index), "history tracks pick", first.usedNow);
+
+const seen = new Set(first.usedNow);
+const resume = nextDrillIndex("Beginner", first.usedNow);
+console.assert(!seen.has(resume.index), "no immediate repeat", resume);
+
+const all = [...Array(pool).keys()];
+const wrapped = nextDrillIndex("Beginner", all);
+console.assert(wrapped.freshRound === true, "fresh round flagged", wrapped);
+console.assert(wrapped.index !== all[all.length - 1], "fresh round excludes last", wrapped);
+
 console.log("speech smoke OK");

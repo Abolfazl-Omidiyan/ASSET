@@ -36,6 +36,7 @@ import {
   createRecognition,
   isSpeechRecognitionSupported,
   isSpeechSynthesisSupported,
+  nextDrillIndex,
   pronunciationTargets,
   scorePronunciation,
   speak,
@@ -333,6 +334,9 @@ export default function CompanionTab({
       if (captureModeRef.current === "auto" && event.results.length) armSilence(1600);
     };
     recognition.onerror = (event) => {
+      // An intentional restart aborts the previous session — its "aborted"
+      // event must never surface as a failure to the learner.
+      if (event.error === "aborted" || recognitionRef.current !== recognition) return;
       setSpeechError(speechErrorMessage(event.error));
       stopListening();
     };
@@ -378,6 +382,37 @@ export default function CompanionTab({
   };
 
   // --- pronunciation coach: same engine, scoring instead of sending ---
+  const PRON_HISTORY_KEY = "asset_pron_used";
+
+  const loadPronHistory = (): Record<string, number[]> => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(PRON_HISTORY_KEY) || "{}");
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+
+  /** Advance the drill to a sentence this person has not recently read (rotates
+   * across refreshes via localStorage — the drill stays dynamic). */
+  const rotateDrill = (level: string) => {
+    const hist = loadPronHistory();
+    const { index, usedNow } = nextDrillIndex(level, hist[level] ?? []);
+    localStorage.setItem(
+      PRON_HISTORY_KEY,
+      JSON.stringify({ ...hist, [level]: usedNow }),
+    );
+    setPronLevel(level);
+    setPronIndex(index);
+    setPronResult(null);
+    setPronHeard("");
+  };
+
+  const closePronCoach = () => {
+    if (pronListening) finalizeRef.current?.();
+    setPronOpen(false);
+  };
+
   const beginPronCapture = () => {
     disarmSilence();
     recognitionRef.current?.abort();
@@ -426,6 +461,7 @@ export default function CompanionTab({
       if (event.results.length) armSilence(1200);
     };
     recognition.onerror = (event) => {
+      if (event.error === "aborted" || recognitionRef.current !== recognition) return;
       setSpeechError(speechErrorMessage(event.error));
       disarmSilence();
       recognitionRef.current = null;
@@ -467,7 +503,12 @@ export default function CompanionTab({
   const runAction = (action: QuickAction) => {
     setSpeechError("");
     if (action.special === "pronunciation") {
-      setPronOpen((prev) => !prev);
+      if (pronOpen) {
+        closePronCoach();
+      } else {
+        rotateDrill(pronLevel); // every open continues the no-repeat rotation
+        setPronOpen(true);
+      }
       return;
     }
     if (action.prefill) {
@@ -685,26 +726,30 @@ export default function CompanionTab({
                   <span className="font-normal text-muted">read aloud — get rated</span>
                 </h4>
                 <div className="flex items-center gap-2">
-                  <label className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
-                    <select
-                      value={pronLevel}
-                      onChange={(e) => {
-                        setPronLevel(e.target.value);
-                        setPronIndex(0);
-                        setPronResult(null);
-                      }}
-                      className={SELECT_CLASS_COMPANION}
-                    >
-                      {["Beginner", "Intermediate", "Advanced"].map((level) => (
-                        <option key={level} value={level}>
-                          {level}
-                        </option>
-                      ))}
-                    </select>
+                  <label className="sr-only" htmlFor="pron-level">
+                    Drill level
                   </label>
-                  <span className="text-muted" aria-hidden="true">
-                    ×
-                  </span>
+                  <select
+                    id="pron-level"
+                    value={pronLevel}
+                    onChange={(e) => rotateDrill(e.target.value)}
+                    className={SELECT_CLASS_COMPANION}
+                  >
+                    {["Beginner", "Intermediate", "Advanced"].map((level) => (
+                      <option key={level} value={level}>
+                        {level}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={closePronCoach}
+                    aria-label="Close pronunciation coach"
+                    title="Close"
+                    className="rounded-lg border border-border bg-surface p-1.5 text-muted transition hover:text-foreground"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
                 </div>
               </div>
 
@@ -729,11 +774,7 @@ export default function CompanionTab({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setPronIndex((i) => i + 1);
-                    setPronResult(null);
-                    setPronHeard("");
-                  }}
+                  onClick={() => rotateDrill(pronLevel)}
                   className="rounded-xl border border-border bg-surface px-3 py-2 text-[11px] font-semibold text-muted transition hover:text-foreground"
                 >
                   Next sentence

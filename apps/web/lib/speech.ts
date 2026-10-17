@@ -133,6 +133,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   "no-speech": "I didn't catch that — try again.",
   "audio-capture": "No microphone was found.",
   network: "Speech recognition needs a network connection.",
+  "language-not-supported": "This browser's speech engine can't use English — Chrome or Edge work best.",
 };
 
 export function speechErrorMessage(code?: string): string {
@@ -265,4 +266,35 @@ const DRILL_SENTENCES: Record<string, string[]> = {
 
 export function pronunciationTargets(level: string): string[] {
   return DRILL_SENTENCES[level] ?? DRILL_SENTENCES.Intermediate;
+}
+
+/**
+ * Pick the next read-aloud sentence **without repeating** the recent ones.
+ *
+ * ``used`` holds the indices already shown (persisted across refreshes by the
+ * caller). When the pool is exhausted the history resets — a new round — and
+ * the same tie-breaker guarantees a new sentence never equals the immediate
+ * previous one.
+ */
+export function nextDrillIndex(
+  level: string,
+  used: number[],
+): { index: number; usedNow: number[]; freshRound: boolean } {
+  const pool = pronunciationTargets(level).length;
+  if (pool === 0) {
+    return { index: 0, usedNow: [], freshRound: true };
+  }
+  let history = used.filter((i) => Number.isInteger(i) && i >= 0 && i < pool);
+  let unused = [...Array(pool).keys()].filter((i) => !history.includes(i));
+  let freshRound = false;
+  if (unused.length === 0) {
+    freshRound = true;
+    // New round: keep only the last sentence out of the next pick so it can't
+    // repeat back-to-back even after a reset.
+    history = history.slice(-1);
+    unused = [...Array(pool).keys()].filter((i) => !history.includes(i));
+  }
+  const index = unused[Math.floor(Math.random() * unused.length)];
+  const usedNow = [...history, index].slice(-pool);
+  return { index, usedNow, freshRound };
 }
