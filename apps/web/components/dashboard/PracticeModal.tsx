@@ -2,7 +2,7 @@
 
 /** Full-screen practice overlay for an assigned module (server-graded, no answer key). */
 
-import { AnimatePresence, motion } from "framer-motion";
+import { motion } from "framer-motion";
 import { FileText, Headphones, X } from "lucide-react";
 
 import type { ContentModule } from "@/lib/api";
@@ -21,19 +21,17 @@ export default function PracticeModal({
   onClose: () => void;
 }) {
   return (
-    <AnimatePresence>
+    <>
       {module && (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
           className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
           onClick={onClose}
         >
           <motion.div
             initial={{ scale: 0.96, y: 10 }}
             animate={{ scale: 1, y: 0 }}
-            exit={{ scale: 0.96, opacity: 0 }}
             onClick={(e) => e.stopPropagation()}
             className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-border bg-surface p-6 shadow-2xl"
           >
@@ -96,7 +94,7 @@ export default function PracticeModal({
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+    </>
   );
 }
 

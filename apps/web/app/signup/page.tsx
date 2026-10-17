@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { AnimatePresence, motion } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { Gauge, Lock, Mail, UserRound } from 'lucide-react';
 
 import { api, ApiError } from '@/lib/api';
@@ -134,16 +134,13 @@ export default function SignupPage() {
         />
 
         {/* Proficiency level applies to learners only — hidden (and un-sent) for teachers. */}
-        <AnimatePresence initial={false}>
-          {isLearner && (
-            <motion.div
-              key="level"
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              exit={{ opacity: 0, height: 0 }}
-              transition={{ duration: 0.25, ease: 'easeOut' }}
-              className="overflow-hidden"
-            >
+        {isLearner && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            transition={{ duration: 0.25, ease: 'easeOut' }}
+            className="overflow-hidden"
+          >
               <div className="pt-1">
                 <SelectField
                   id="signup-level"
@@ -159,9 +156,8 @@ export default function SignupPage() {
                   <option value="Advanced">Advanced</option>
                 </SelectField>
               </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+          </motion.div>
+        )}
 
         <Button type="submit" size="lg" loading={loading}>
           {loading ? t('signup.submitting', 'Creating Account...') : t('signup.submit', 'Sign Up')}

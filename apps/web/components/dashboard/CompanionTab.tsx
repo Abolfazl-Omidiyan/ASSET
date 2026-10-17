@@ -9,9 +9,10 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { RefObject } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { motion } from "framer-motion";
 import ReactMarkdown from "react-markdown";
 import {
+  Check,
   Clock,
   Gamepad2,
   ImageIcon,
@@ -413,6 +414,20 @@ export default function CompanionTab({
     setPronOpen(false);
   };
 
+  // Escape closes the pronunciation coach — standard panel affordance.
+  useEffect(() => {
+    if (!pronOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closePronCoach();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pronOpen]);
+
   const beginPronCapture = () => {
     disarmSilence();
     recognitionRef.current?.abort();
@@ -705,7 +720,12 @@ export default function CompanionTab({
               <button
                 key={action.label}
                 onClick={() => runAction(action)}
-                className="shrink-0 rounded-full border border-border bg-surface-2 px-3 py-1.5 text-[11px] font-semibold whitespace-nowrap text-muted transition hover:border-brand/40 hover:bg-brand-soft hover:text-brand-ink"
+                aria-pressed={action.special === "pronunciation" ? pronOpen : undefined}
+                className={`shrink-0 rounded-full border px-3 py-1.5 text-[11px] font-semibold whitespace-nowrap transition ${
+                  action.special === "pronunciation" && pronOpen
+                    ? "border-brand bg-brand-soft text-brand-ink shadow-md shadow-brand/15"
+                    : "border-border bg-surface-2 text-muted hover:border-brand/40 hover:bg-brand-soft hover:text-brand-ink"
+                }`}
               >
                 {action.emoji} {action.label}
               </button>
@@ -719,39 +739,47 @@ export default function CompanionTab({
           )}
 
           {pronOpen && (
-            <div className="shrink-0 rounded-2xl border border-border bg-surface-2 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="flex items-center gap-2 text-xs font-bold text-foreground">
-                  🎯 Pronunciation coach
-                  <span className="font-normal text-muted">read aloud — get rated</span>
-                </h4>
-                <div className="flex items-center gap-2">
-                  <label className="sr-only" htmlFor="pron-level">
-                    Drill level
-                  </label>
-                  <select
-                    id="pron-level"
-                    value={pronLevel}
-                    onChange={(e) => rotateDrill(e.target.value)}
-                    className={SELECT_CLASS_COMPANION}
-                  >
-                    {["Beginner", "Intermediate", "Advanced"].map((level) => (
-                      <option key={level} value={level}>
-                        {level}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={closePronCoach}
-                    aria-label="Close pronunciation coach"
-                    title="Close"
-                    className="rounded-lg border border-border bg-surface p-1.5 text-muted transition hover:text-foreground"
-                  >
-                    <X className="h-4 w-4" aria-hidden="true" />
-                  </button>
+            <motion.div
+              role="region"
+              aria-label="Pronunciation coach"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.18, ease: "easeOut" }}
+              className="shrink-0 rounded-2xl border border-border bg-surface-2 p-4"
+            >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="flex items-center gap-2 text-xs font-bold text-foreground">
+                    🎯 Pronunciation coach
+                    <span className="font-normal text-muted">read aloud — get rated</span>
+                  </h4>
+                  <div className="flex items-center gap-2">
+                    <label className="sr-only" htmlFor="pron-level">
+                      Drill level
+                    </label>
+                    <select
+                      id="pron-level"
+                      value={pronLevel}
+                      onChange={(e) => rotateDrill(e.target.value)}
+                      className={SELECT_CLASS_COMPANION}
+                    >
+                      {["Beginner", "Intermediate", "Advanced"].map((level) => (
+                        <option key={level} value={level}>
+                          {level}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={closePronCoach}
+                      aria-label="Close pronunciation coach"
+                      title="Done — close the coach (Esc)"
+                      className="flex items-center gap-1.5 rounded-xl bg-brand px-3 py-1.5 text-[11px] font-semibold text-white shadow-md shadow-brand/20 transition hover:brightness-110"
+                    >
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      Done
+                    </button>
+                  </div>
                 </div>
-              </div>
 
               <p className="mt-3 rounded-xl border border-brand/30 bg-brand-soft px-3 py-2.5 text-xs leading-relaxed text-foreground">
                 {pronunciationTargets(pronLevel)[pronIndex]}
@@ -827,7 +855,7 @@ export default function CompanionTab({
                 Word-accuracy is computed from what the speech engine heard vs the sentence; your
                 tutor uses the same report to coach you.
               </p>
-            </div>
+            </motion.div>
           )}
 
           {mounted && !isTeacher && !canRecognise && (
@@ -968,14 +996,13 @@ export default function CompanionTab({
           </div>
         </div>
 
-        <AnimatePresence>
-          {historyOpen && (
-            <motion.div
-              initial={{ width: 0, opacity: 0 }}
-              animate={{ width: 280, opacity: 1 }}
-              exit={{ width: 0, opacity: 0 }}
-              className="flex shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-surface p-4 shadow-lg"
-            >
+        {historyOpen && (
+          <motion.div
+            initial={{ width: 0, opacity: 0 }}
+            animate={{ width: 280, opacity: 1 }}
+            transition={{ duration: 0.22, ease: "easeOut" }}
+            className="flex shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-surface p-4 shadow-lg"
+          >
               <div className="mb-4 flex items-center justify-between border-b border-border pb-2">
                 <span className="text-xs font-bold text-foreground">Saved Chat Threads</span>
                 <button
@@ -1007,7 +1034,6 @@ export default function CompanionTab({
               </div>
             </motion.div>
           )}
-        </AnimatePresence>
       </div>
     </div>
   );
