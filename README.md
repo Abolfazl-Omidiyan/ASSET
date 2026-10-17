@@ -5,6 +5,38 @@ students a fully adaptive, agent-driven learning loop.
 
 Monorepo containing the **Next.js** web app and the **FastAPI** backend.
 
+## ⚡ Run everything in one attempt (backend + frontend + ngrok)
+
+Copy-paste **one line** into PowerShell. It opens the API (:8000), the web app
+(:3000) and the public ngrok tunnel, each in its own window:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File C:\ASSET\scripts\start-asset.ps1 -Domain YOUR-DOMAIN.ngrok-free.app
+```
+
+| Want to change something? | Command |
+| --- | --- |
+| No public link yet (localhost only) | `powershell -ExecutionPolicy Bypass -File C:\ASSET\scripts\start-asset.ps1 -NoTunnel` |
+| Ports still busy from a previous run | add `-Clean` |
+| Share publicly **safely** (no auto-granted admin) | add `-AdminEmail ""` |
+| Stop everything (frees 3000/8000, kills ngrok) | `powershell -ExecutionPolicy Bypass -File C:\ASSET\scripts\stop-asset.ps1` |
+
+Prefer the manual way? The same thing as three commands in one paste:
+
+```powershell
+Start-Process powershell -ArgumentList '-NoExit','-Command','cd C:\ASSET\apps\api; python -m uvicorn app.main:app --port 8000'
+Start-Process powershell -ArgumentList '-NoExit','-Command','cd C:\ASSET\apps\web; npm run dev'
+Start-Process powershell -ArgumentList '-NoExit','-Command','ngrok http --url=https://YOUR-DOMAIN.ngrok-free.app 3000'
+```
+
+Then open **<http://localhost:3000>** (or your ngrok URL from any device).
+First time on this machine? Run the one-time installs first: backend
+`cd apps\api && pip install -r requirements/dev.txt`, frontend
+`cd apps\web && npm install`, and the ngrok one-time setup
+(`winget install --id Ngrok.Ngrok -e`, authtoken, permanent domain) in
+[Sharing publicly](#sharing-publicly-with-a-permanent-url-ngrok).
+Full details live in [Everyday startup](#everyday-startup-windows).
+
 ## Repository layout
 
 ```
