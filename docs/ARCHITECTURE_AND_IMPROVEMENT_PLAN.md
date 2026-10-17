@@ -823,3 +823,38 @@ self-modification.
 
 *Prepared as an engineering + architecture review of the ASSET codebase. All file/line
 references reflect the repository state at the time of writing.*
+
+---
+
+## 13. Phase 10 — UI design-system overhaul (complete, commit 19a5801)
+
+**Token system (pps/web/app/globals.css).** @theme with *resolved* values
+(ackground, surface, surface-2, border, foreground, muted, brand, brand-ink,
+accent, accent-ink, success, warning, danger, glass, {brand,accent,success,
+warning,danger}-soft), overridden per theme in an unlayered .dark block.
+Rule learned the hard way: @theme inline + ar() silently drops opacity
+modifiers, while static values bake the light value into both themes — so
+**never alpha-modify a semantic token whose value differs per theme**; use
+dedicated tokens instead (glass for sticky headers, *-soft for tints).
+rand/ccent are theme-invariant, so g-brand/10 etc. are safe.
+
+**Primitives.** ui/: Avatar (+initialsOf), IconTile (6 tones),
+LevelBadge, ProgressBar (+accent tone), Ring (SVG gauge, gradient stroke),
+SectionHeading, Segmented<T>, Skeleton; Badge gained ccent tone.
+Single source of truth for proficiency copy: lib/levels.ts.
+
+**Shells.** layout/AppShell.tsx unifies teacher-studio/classroom/admin/
+about/terms/privacy (role-gated nav, theme + locale controls, account chip).
+The landing page is deliberately dark-locked via a .dark wrapper drawing from
+the same tokens; every other page supports light/dark via the sset_theme
+cookie and the in-app toggle.
+
+**Verified:** 	sc clean; ESLint clean (2 pre-existing warnings); all 10
+routes 200; browser-verified dashboard hub/library/companion/progress/profile/
+settings, studio, classroom, admin and login in both themes; level-card
+switching updates the tutor-voice panel; no console errors.
+
+**Follow-ups (new keys translated, en + fa).** Remaining: refresh token →
+httpOnly cookie; content-library media types; formal assessment types;
+notifications; Phase 8C/8D self-improvement loop (versioned prompts, golden
+eval set, reflection job, daily report).
