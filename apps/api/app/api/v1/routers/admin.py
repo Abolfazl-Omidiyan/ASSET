@@ -15,6 +15,7 @@ from app.schemas.admin import (
     AdminUserList,
     AgentRunOut,
     AuditLogOut,
+    ConversationMessageOut,
     UpdateUserRequest,
     UsageRow,
     UserUsageRow,
@@ -22,7 +23,7 @@ from app.schemas.admin import (
 from app.schemas.account import PurgeResult
 from app.schemas.content import ModuleOut, PublishRequest
 from app.schemas.user import UserOut
-from app.services import admin_service, audit, content_service, observability, retention
+from app.services import admin_service, audit, content_service, observability, research_service, retention
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -132,6 +133,55 @@ def get_user_agent_runs(
         detail={"count": len(runs)},
     )
     return [AgentRunOut.model_validate(r) for r in runs]
+
+
+@router.get("/users/{user_id}/conversations", response_model=list[ConversationMessageOut])
+def get_user_conversations(
+    user_id: int,
+    admin: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+) -> list[ConversationMessageOut]:
+    """Full chat transcript: everything one person said to the agent.
+
+    Case-study access — itself audited (``admin.user.conversations_viewed``).
+    """
+    if db.get(User, user_id) is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    messages = research_service.user_transcript(db, user_id)
+    audit.record(
+        db,
+        actor_id=admin.id,
+        action="admin.user.conversations_viewed",
+        target_type="user",
+        target_id=user_id,
+        detail={"count": len(messages)},
+    )
+    return [ConversationMessageOut.model_validate(m) for m in messages]
+
+
+@router.get("/research/export")
+def export_research_dataset(
+    anonymize: bool = Query(default=False),
+    admin: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """Complete participant dataset for case-study research.
+
+    With ``?anonymize=true`` participants become stable signup-order
+    pseudonyms (``P001…``) and identifying fields are dropped. Never includes
+    credentials. Audited (``admin.research.exported``).
+    """
+    data = research_service.export_dataset(db, anonymize=anonymize)
+    counts = data["meta"]["counts"]
+    audit.record(
+        db,
+        actor_id=admin.id,
+        action="admin.research.exported",
+        target_type=None,
+        target_id=None,
+        detail={"anonymize": anonymize, "counts": counts},
+    )
+    return data
 
 
 @router.get("/audit-logs", response_model=list[AuditLogOut])

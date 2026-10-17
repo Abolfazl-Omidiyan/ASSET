@@ -553,6 +553,16 @@ export interface AgentRunEntry {
   created_at: string;
 }
 
+export interface ConversationMessage {
+  id: number;
+  session_id: string;
+  sender: string;
+  kind: string | null;
+  text: string;
+  quiz_group: string | null;
+  created_at: string;
+}
+
 export interface StreamHandlers {
   onStatus?: (text: string) => void;
   onDelta?: (text: string) => void;
@@ -903,6 +913,12 @@ export const api = {
     },
     userRuns(userId: number, limit = 50): Promise<AgentRunEntry[]> {
       return request<AgentRunEntry[]>(`${API}/admin/users/${userId}/runs?limit=${limit}`);
+    },
+    userConversations(userId: number): Promise<ConversationMessage[]> {
+      return request<ConversationMessage[]>(`${API}/admin/users/${userId}/conversations`);
+    },
+    async researchExport(anonymize = false): Promise<unknown> {
+      return request<unknown>(`${API}/admin/research/export?anonymize=${anonymize}`);
     },
     auditLogs(limit = 100): Promise<AuditLogEntry[]> {
       return request<AuditLogEntry[]>(`${API}/admin/audit-logs?limit=${limit}`);

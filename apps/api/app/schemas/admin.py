@@ -75,6 +75,20 @@ class AgentRunOut(BaseModel):
     created_at: datetime
 
 
+class ConversationMessageOut(BaseModel):
+    """One full chat message from a user's transcript (admin research view)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    session_id: str
+    sender: str
+    kind: str | None = None
+    text: str
+    quiz_group: str | None = None
+    created_at: datetime
+
+
 class AuditLogOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

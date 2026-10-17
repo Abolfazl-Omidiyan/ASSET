@@ -80,6 +80,30 @@ learner-signal improvement proposals.
 Verification-only developer account in a fresh dev DB: `boss@example.com`
 (`ADMIN_EMAILS` bootstrap) — password fallback `password123` in local dev.
 
+## Research & case studies (Phase 15)
+
+Admins can read the **complete record of what each person did with the agent**
+and export it for case-study research — all audited:
+
+| Surface | What it gives you |
+| --- | --- |
+| Admin → **Research** tab → *Conversation transcripts* | Pick a person and read their full dialogue with ASSET AI (learner + agent lines, message kinds, quiz groups, timestamps). API: `GET /admin/users/{id}/conversations`. |
+| Admin → **Research** tab → *Case-study dataset* | One JSON covering **everyone**: conversations (292 rows in current dev data as of 2026-10-17), attempts, agent runs (flow/step/status/latency/tokens), feedback events, skill-mastery, modules. API: `GET /admin/research/export`. |
+| Anonymized variant | `?anonymize=true` (or the second button) — participants become stable signup-order pseudonyms (`P001`, `P002`, … by user id) and names/emails/goals/interests are dropped. Use this for anything leaving the team. |
+| Everything else | Usage tab (per-user token cost), run drilldown (`/admin/users/{id}/runs`), audit log. |
+
+Two invariants the export guarantees:
+
+1. **No credentials ever**: `password_hash` and tokens are not part of any
+   export or screen regardless of mode.
+2. **Every research read is logged**: `admin.research.exported` (with the
+   anonymize flag and row counts) and `admin.user.conversations_viewed`.
+
+> Publishing note: even pseudonymized learning data is personal data. For a
+> paper or shared dataset, pair the anonymized export with consent from your
+> participants (see `docs/DATA_AND_PRIVACY.md` for the participants' own
+> export/erasure rights) and keep the identified file off shared storage.
+
 ## Tokens & passwords — what admins can never read
 
 Two things are deliberately absent from the whole admin surface, by design:
@@ -151,6 +175,8 @@ curl -H "Authorization: Bearer $TOKEN" "http://localhost:8000/api/v1/admin/audit
 | `admin.user.updated` | `PATCH /admin/users/{id}` (role/level change) |
 | `admin.module.status_changed` | `PATCH /admin/modules/{id}/status` |
 | `admin.user.runs_viewed` | `GET /admin/users/{id}/runs` — viewing one learner's agent log is itself a logged, sensitive access |
+| `admin.user.conversations_viewed` | `GET /admin/users/{id}/conversations` — reading one person's full transcript |
+| `admin.research.exported` | `GET /admin/research/export` — every dataset download (with anonymize flag + counts) |
 | `admin.maintenance.purged` | `POST /admin/maintenance/purge` |
 | `cli.user.promoted` / `cli.user.demoted` | `python -m app.cli` |
 | `user.exported`, `user.erased` | Phase 7C data endpoints |

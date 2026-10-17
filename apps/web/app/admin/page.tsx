@@ -8,6 +8,7 @@ import {
   BookOpen,
   ChevronDown,
   ChevronRight,
+  FlaskConical,
   LayoutDashboard,
   ScrollText,
   ShieldCheck,
@@ -20,6 +21,7 @@ import {
   type AdminStats,
   type AgentRunEntry,
   type AuditLogEntry,
+  type ConversationMessage,
   type ContentModule,
   type UsageRow,
   type UserUsageRow,
@@ -31,7 +33,7 @@ import Badge from '@/components/ui/Badge';
 import Alert from '@/components/ui/Alert';
 import PageHeader from '@/components/ui/PageHeader';
 
-type Tab = 'overview' | 'usage' | 'users' | 'content' | 'audit';
+type Tab = 'overview' | 'usage' | 'users' | 'content' | 'research' | 'audit';
 
 const ROLE_OPTIONS = ['learner', 'teacher', 'admin'];
 const STATUS_OPTIONS = ['draft', 'pending', 'published'];
@@ -56,6 +58,9 @@ export default function AdminPage() {
   const [usageDays, setUsageDays] = useState(14);
   const [runsFor, setRunsFor] = useState<number | null>(null);
   const [runs, setRuns] = useState<AgentRunEntry[]>([]);
+  const [transcriptFor, setTranscriptFor] = useState('');
+  const [transcript, setTranscript] = useState<ConversationMessage[]>([]);
+  const [exporting, setExporting] = useState<'' | 'identified' | 'anonymized'>('');
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [modules, setModules] = useState<ContentModule[]>([]);
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
@@ -113,6 +118,41 @@ export default function AdminPage() {
     },
     [runsFor],
   );
+
+  const loadTranscript = useCallback(async (userId: string) => {
+    setTranscriptFor(userId);
+    setTranscript([]);
+    const parsed = Number(userId);
+    if (!parsed) return;
+    setBusyId(parsed);
+    try {
+      setTranscript(await api.admin.userConversations(parsed));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not load the transcript.');
+    } finally {
+      setBusyId(null);
+    }
+  }, []);
+
+  const downloadExport = useCallback(async (anonymize: boolean) => {
+    setExporting(anonymize ? 'anonymized' : 'identified');
+    setError('');
+    try {
+      const data = await api.admin.researchExport(anonymize);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      const suffix = anonymize ? 'anonymized' : 'full';
+      anchor.href = url;
+      anchor.download = `asset-research-${suffix}-${new Date().toISOString().slice(0, 10)}.json`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not build the export.');
+    } finally {
+      setExporting('');
+    }
+  }, []);
 
   const refresh = useCallback(async () => {
     setError('');
@@ -178,6 +218,7 @@ export default function AdminPage() {
     { id: 'usage', label: 'Usage', icon: BarChart3 },
     { id: 'users', label: 'Users', icon: Users },
     { id: 'content', label: 'Content', icon: BookOpen },
+    { id: 'research', label: 'Research', icon: FlaskConical },
     { id: 'audit', label: 'Audit log', icon: ScrollText },
   ];
 
@@ -519,6 +560,107 @@ export default function AdminPage() {
                 </tbody>
               </table>
             </Card>
+          )}
+
+          {tab === 'research' && (
+            <>
+              <Card className="p-5">
+                <CardHeader
+                  icon={<FlaskConical className="h-4 w-4" />}
+                  title={<span className="text-sm">Case-study dataset</span>}
+                  actions={
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={exporting !== ''}
+                        onClick={() => void downloadExport(false)}
+                        className="rounded-lg bg-gradient-to-r from-indigo-600 to-rose-600 px-3 py-1.5 text-[11px] font-semibold text-white shadow-md shadow-indigo-600/25 transition hover:opacity-90 disabled:opacity-50"
+                      >
+                        {exporting === 'identified' ? 'Preparing…' : 'Download full dataset (JSON)'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={exporting !== ''}
+                        onClick={() => void downloadExport(true)}
+                        className="rounded-lg border border-border bg-surface px-3 py-1.5 text-[11px] font-semibold text-foreground transition hover:bg-surface-2 disabled:opacity-50"
+                      >
+                        {exporting === 'anonymized' ? 'Preparing…' : 'Download anonymized (P001, P002…)'}
+                      </button>
+                    </div>
+                  }
+                />
+                <p className="mt-2 text-xs text-muted">
+                  Everything every participant did with the agent — full
+                  conversations, graded attempts, agent steps, thumbs-up/down
+                  feedback, mastery scores and classes — in one JSON file for
+                  case-study research. The anonymized variant replaces each
+                  person with a stable pseudonym and drops names/emails, ready
+                  for publication. Passwords and tokens are never exported.
+                  Every download is recorded in the audit trail.
+                </p>
+              </Card>
+
+              <Card className="p-5">
+                <CardHeader
+                  icon={<Activity className="h-4 w-4" />}
+                  title={<span className="text-sm">Conversation transcripts</span>}
+                  actions={
+                    <label className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                      Person
+                      <select
+                        value={transcriptFor}
+                        onChange={(e) => void loadTranscript(e.target.value)}
+                        className={SELECT_CLASS}
+                      >
+                        <option value="">Choose a person…</option>
+                        {users
+                          .slice()
+                          .sort((a, b) => a.name.localeCompare(b.name))
+                          .map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.name} ({u.role})
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                  }
+                />
+                {transcriptFor === '' ? (
+                  <p className="mt-4 text-xs text-muted">
+                    Pick a participant to read their full dialogue with ASSET AI.
+                  </p>
+                ) : transcript.length === 0 ? (
+                  <p className="mt-4 text-xs text-muted" aria-live="polite">
+                    {busyId !== null ? 'Loading…' : 'No conversations recorded for this person yet.'}
+                  </p>
+                ) : (
+                  <ol className="mt-4 space-y-2">
+                    {transcript.map((m) => (
+                      <li
+                        key={m.id}
+                        className="rounded-xl border border-border bg-surface px-4 py-3"
+                      >
+                        <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider">
+                          <Badge tone={m.sender === 'user' ? 'brand' : 'success'}>
+                            {m.sender === 'user' ? 'They said' : 'ASSET AI'}
+                          </Badge>
+                          {m.kind && m.kind !== 'text' && (
+                            <span className="text-muted">{m.kind}</span>
+                          )}
+                          {m.quiz_group && (
+                            <span className="font-mono text-muted">{m.quiz_group}</span>
+                          )}
+                          <span className="ms-auto font-mono text-muted">
+                            {new Date(m.created_at).toISOString().replace('T', ' ').slice(0, 16)}
+                          </span>
+                        </div>
+                        <p className="mt-2 whitespace-pre-wrap text-xs text-foreground">{m.text}</p>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </Card>
+            </>
           )}
 
           {tab === 'audit' && (
