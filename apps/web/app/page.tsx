@@ -490,6 +490,22 @@ function HeaderBar() {
 
 const DEMO_WORDS = ['you', 'tell', 'could', 'me', 'the way'];
 
+/** One line per stage: the trace of the agent currently acting. */
+const TRACE = [
+  'learner: typing a request…',
+  'planner: mastery record read → target set to B1–B2',
+  'generator: task written · verifier: answer-key check passed',
+  'memory: attempt stored → review scheduled in 3 days',
+];
+
+/** The four agents, mirroring the real pipeline. */
+const AGENTS = [
+  { icon: Wand2, label: 'Plan' },
+  { icon: Layers, label: 'Write' },
+  { icon: ListChecks, label: 'Verify' },
+  { icon: Brain, label: 'Remember' },
+];
+
 function LiveHero() {
   const reduce = usePrefersReducedMotion();
   // Stage 3 == the full conversation, so SSR/no-JS render a complete, believable
@@ -498,6 +514,10 @@ function LiveHero() {
   const [accuracy, setAccuracy] = useState(84);
   const shownStage = reduce ? 3 : stage;
   const shownAccuracy = reduce ? 84 : accuracy;
+  // Which pipeline node is acting right now (-1 = none, the learner is typing).
+  // Stage 2 spans Write + Verify, so both read as lit with Verify current.
+  const activeAgent =
+    shownStage === 0 ? -1 : shownStage === 1 ? 0 : Math.min(shownStage, 3);
 
   useEffect(() => {
     if (reduce) return;
@@ -548,27 +568,46 @@ function LiveHero() {
 
   return (
     <div className="relative">
-      {/* Floating context chips */}
-      <span
+      {/* Ghost panel BEHIND the frame: the streak story the agents accumulate */}
+      <div
         aria-hidden="true"
-        className="absolute -start-4 top-16 hidden animate-float items-center gap-1.5 rounded-xl border border-white/10 bg-frost px-2.5 py-1.5 text-[10px] font-bold text-foreground shadow-lg shadow-black/30 backdrop-blur-md lg:flex"
+        className="absolute -start-12 top-8 z-0 hidden w-40 -rotate-[5deg] select-none rounded-2xl border border-white/10 bg-frost p-3 shadow-2xl shadow-black/40 backdrop-blur-md lg:block"
       >
-        <Flame /> Streak 5
-      </span>
+        <p className="flex items-center gap-1.5 text-xs font-black text-foreground">
+          <Flame /> Streak 5
+        </p>
+        <p className="mt-1 font-mono text-[9px] leading-relaxed text-muted">
+          +10 XP per kept streak — every graded answer feeds the mastery record.
+        </p>
+      </div>
+      {/* Ghost panel BEHIND the frame: the pipeline watermark */}
+      <div
+        aria-hidden="true"
+        className="absolute -end-10 bottom-10 z-0 hidden rotate-[4deg] select-none rounded-2xl border border-white/10 bg-frost px-3.5 py-2.5 shadow-2xl shadow-black/40 backdrop-blur-md lg:block"
+      >
+        <p className="font-mono text-[9.5px] font-bold tracking-wider text-muted">
+          plan → write → verify → remember
+        </p>
+        <p className="mt-0.5 font-mono text-[8.5px] text-brand-ink">verified result or nothing ships</p>
+      </div>
+
+      {/* Floating context chips (above the frame) */}
       <span
         aria-hidden="true"
-        className="absolute -end-3 top-40 hidden animate-float-late items-center gap-1.5 rounded-xl border border-white/10 bg-frost px-2.5 py-1.5 text-[10px] font-bold text-foreground shadow-lg shadow-black/30 backdrop-blur-md lg:flex"
+        className={`absolute -end-3 top-40 z-20 hidden animate-float-late items-center gap-1.5 rounded-xl border border-white/10 bg-frost px-2.5 py-1.5 text-[10px] font-bold text-foreground shadow-lg shadow-black/30 backdrop-blur-md transition-all duration-500 lg:flex ${
+          shownStage === 3 ? 'scale-105 shadow-warning/20' : 'opacity-80'
+        }`}
       >
         <Zap className="h-3 w-3 text-warning" aria-hidden="true" />+10 XP
       </span>
       <span
         aria-hidden="true"
-        className="absolute -start-6 bottom-14 hidden animate-float-late items-center gap-1.5 rounded-xl border border-brand-soft bg-brand-soft px-2.5 py-1.5 text-[10px] font-bold text-brand-ink shadow-lg shadow-brand/20 lg:flex"
+        className="absolute -start-6 bottom-14 z-20 hidden animate-float-late items-center gap-1.5 rounded-xl border border-brand-soft bg-brand-soft px-2.5 py-1.5 text-[10px] font-bold text-brand-ink shadow-lg shadow-brand/20 lg:flex"
       >
         <GraduationCap className="h-3 w-3" aria-hidden="true" />B1–B2
       </span>
 
-      <div className="rounded-3xl border border-white/10 bg-frost p-4 shadow-2xl shadow-black/40 backdrop-blur-xl">
+      <div className="relative z-10 rounded-3xl border border-white/10 bg-frost p-4 shadow-2xl shadow-black/40 backdrop-blur-xl">
         <div className="flex items-center gap-3 border-b border-border pb-3">
           <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-brand-soft bg-brand-soft text-base">
             🤖
@@ -584,6 +623,15 @@ function LiveHero() {
             <span className="text-[11px] font-black tabular-nums text-foreground">{shownAccuracy}%</span>
           </Ring>
         </div>
+
+        {/* Live agent trace — names the agent that is acting right now */}
+        <p className="mt-3 truncate rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 font-mono text-[9px] text-muted">
+          <span className="font-bold text-brand-ink">›</span> {TRACE[shownStage]}
+          <span className="animate-pulse text-brand-ink" aria-hidden="true">
+            {' '}
+            ▊
+          </span>
+        </p>
 
         <div className="space-y-3 pt-4" aria-live="polite">
           {/* Learner bubble */}
@@ -651,13 +699,48 @@ function LiveHero() {
         </div>
 
         <div className="mt-4 border-t border-border pt-3">
-          <ProgressBar
-            value={shownStage >= 3 ? 76 : 58}
-            tone="brand"
-            size="sm"
-            label="Sentence structure"
-            hint={shownStage >= 3 ? 'Reviewed again in 3 days' : 'Mastering this skill…'}
-          />
+          {/* Which agent is acting right now — lights up as the loop runs */}
+          <div className="flex items-center justify-between gap-1" role="img" aria-label="Agent pipeline progress">
+            {AGENTS.map(({ icon: Icon, label }, index) => {
+              const lit = index <= activeAgent;
+              const current = index === activeAgent;
+              return (
+                <div key={label} className="flex flex-1 items-center gap-1">
+                  <span
+                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition-all duration-300 ${
+                      lit ? 'bg-gradient-to-br from-brand to-accent' : 'bg-surface-2'
+                    } ${current ? 'shadow-[0_0_10px_1px] shadow-brand/50' : ''}`}
+                  >
+                    <Icon className={`h-2.5 w-2.5 ${lit ? 'text-white' : 'text-muted'}`} aria-hidden="true" />
+                  </span>
+                  <span
+                    className={`hidden font-mono text-[8.5px] font-bold uppercase tracking-wider transition-colors duration-300 xl:inline ${
+                      current ? 'text-brand-ink' : lit ? 'text-foreground' : 'text-muted'
+                    }`}
+                  >
+                    {label}
+                  </span>
+                  {index < AGENTS.length - 1 && (
+                    <span
+                      aria-hidden="true"
+                      className={`h-px flex-1 transition-colors duration-500 ${
+                        index < activeAgent ? 'bg-brand/60' : 'bg-border'
+                      }`}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div className="mt-3">
+            <ProgressBar
+              value={shownStage >= 3 ? 76 : 58}
+              tone="brand"
+              size="sm"
+              label="Sentence structure"
+              hint={shownStage >= 3 ? 'Reviewed again in 3 days' : 'Mastering this skill…'}
+            />
+          </div>
         </div>
       </div>
     </div>
