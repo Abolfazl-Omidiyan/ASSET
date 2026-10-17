@@ -64,10 +64,6 @@ export default function DashboardPage() {
     goals: '',
     interests: '',
   });
-  const avatar = user.name
-    ? user.name.split(' ').map((n) => n[0]).join('').toUpperCase().slice(0, 2)
-    : 'LU';
-
   const [editLevel, setEditLevel] = useState('Beginner');
   const [autoLevel, setAutoLevel] = useState(true);
   const [editGoals, setEditGoals] = useState('');
@@ -480,7 +476,6 @@ export default function DashboardPage() {
       <Sidebar
         open={sidebarOpen}
         user={user}
-        avatar={avatar}
         navItems={navItems}
         activeTab={activeTab}
         onSelect={(tab) => {
@@ -515,6 +510,10 @@ export default function DashboardPage() {
               onOpenPractice={openPractice}
               onEditProfile={() => setActiveTab('profile')}
               onOpenCompanion={() => setActiveTab('companion')}
+              onStartActivity={(prompt) => {
+                setActiveTab('companion');
+                void handleSendMessage(prompt);
+              }}
             />
           )}
 
@@ -556,7 +555,6 @@ export default function DashboardPage() {
           {activeTab === 'profile' && (
             <ProfileTab
               user={user}
-              avatar={avatar}
               editLevel={editLevel}
               autoLevel={autoLevel}
               editGoals={editGoals}

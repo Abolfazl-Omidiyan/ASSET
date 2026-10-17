@@ -14,9 +14,7 @@ import {
 } from '@/lib/api';
 import { getUser, isAuthenticated } from '@/lib/auth';
 import { useI18n } from '@/lib/i18n/provider';
-import Brand from '@/components/Brand';
-import LocaleSwitcher from '@/components/LocaleSwitcher';
-import ThemeToggle from '@/components/ThemeToggle';
+import AppShell from '@/components/layout/AppShell';
 import { Card, CardHeader, StatCard } from '@/components/ui/Card';
 import Button from '@/components/ui/Button';
 import Badge from '@/components/ui/Badge';
@@ -128,41 +126,26 @@ export default function ClassroomPage() {
   };
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col px-5 py-8 sm:px-8">
-        <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
-          <Brand />
-          <div className="flex flex-wrap items-center gap-2">
-            <LocaleSwitcher />
-            <ThemeToggle />
-            <Button variant="secondary" size="sm" onClick={() => router.push('/teacher-studio')}>
-              Teacher Studio
-            </Button>
-            <Button variant="secondary" size="sm" onClick={() => router.push('/dashboard')}>
-              {t('classroom.backToDashboard', 'Dashboard')}
-            </Button>
-          </div>
-        </header>
+    <AppShell active="classroom">
+      <PageHeader
+        className="mb-6"
+        title={t('classroom.title', 'Classroom Control')}
+        subtitle="Create classes, assign published modules and monitor real analytics"
+        actions={
+          <Badge tone="brand">
+            <Users className="h-3 w-3" />
+            {classes.length} {classes.length === 1 ? 'class' : 'classes'}
+          </Badge>
+        }
+      />
 
-        <PageHeader
-          className="mb-6"
-          title={t('classroom.title', 'Classroom Control')}
-          subtitle="Create classes, assign published modules and monitor real analytics"
-          actions={
-            <Badge tone="brand">
-              <Users className="h-3 w-3" />
-              {classes.length} {classes.length === 1 ? 'class' : 'classes'}
-            </Badge>
-          }
-        />
+      {error && (
+        <Alert tone="error" className="mb-6">
+          {error}
+        </Alert>
+      )}
 
-        {error && (
-          <Alert tone="error" className="mb-6">
-            {error}
-          </Alert>
-        )}
-
-        <main id="main-content" className="grid flex-1 grid-cols-1 gap-6 lg:grid-cols-3">
+      <main className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           {/* Left: classes + create */}
           <section className="space-y-6">
             <Card className="p-5">
@@ -454,7 +437,6 @@ export default function ClassroomPage() {
             )}
           </section>
         </main>
-      </div>
-    </div>
+    </AppShell>
   );
 }

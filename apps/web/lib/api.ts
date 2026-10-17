@@ -179,6 +179,15 @@ export interface Progress {
   skills: Mastery[];
 }
 
+/** One graded answer as returned by `GET /progress/attempts`. */
+export interface AttemptRecord {
+  id: number;
+  skill?: string | null;
+  given_answer?: string | null;
+  is_correct: boolean;
+  created_at?: string | null;
+}
+
 export interface AgentMemory {
   weakness_identified?: string | null;
   successful_strategy?: string | null;
@@ -501,6 +510,9 @@ export const api = {
   progress: {
     me(): Promise<Progress> {
       return request<Progress>(`${API}/progress/me`);
+    },
+    attempts(limit = 20): Promise<AttemptRecord[]> {
+      return request<AttemptRecord[]>(`${API}/progress/attempts?limit=${limit}`);
     },
     memory(): Promise<AgentMemory> {
       return request<AgentMemory>(`${API}/progress/memory`);

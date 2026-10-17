@@ -42,18 +42,18 @@ export default function RolePicker({ label, value, options, onChange }: RolePick
               onClick={() => onChange(option.value)}
               className={`relative overflow-hidden rounded-2xl border p-3.5 text-start transition ${
                 selected
-                  ? "border-indigo-500/60 bg-indigo-500/[0.08] shadow-lg shadow-indigo-900/5 dark:shadow-indigo-950/30"
-                  : "border-border bg-surface-2/60 hover:border-indigo-500/30 hover:bg-surface-2"
+                  ? "border-brand bg-brand-soft shadow-lg shadow-brand/10"
+                  : "border-border bg-surface-2 hover:border-brand/40 hover:bg-surface"
               }`}
             >
               {selected && (
                 <motion.span
                   layoutId="role-selected"
-                  className="pointer-events-none absolute inset-0 -z-10 bg-gradient-to-br from-indigo-500/15 to-rose-500/10"
+                  className="pointer-events-none absolute inset-0 -z-10 bg-gradient-to-br from-brand/15 to-accent/10"
                   transition={{ type: "spring", stiffness: 400, damping: 32 }}
                 />
               )}
-              <Icon className={`h-5 w-5 ${selected ? "text-indigo-600 dark:text-indigo-300" : "text-muted"}`} />
+              <Icon className={`h-5 w-5 ${selected ? "text-brand-ink" : "text-muted"}`} />
               <span className="mt-2 block text-sm font-semibold text-foreground">{option.label}</span>
               <span className="mt-0.5 block text-[11px] leading-snug text-muted">
                 {option.description}

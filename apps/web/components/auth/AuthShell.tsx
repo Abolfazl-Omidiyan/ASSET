@@ -25,12 +25,12 @@ export default function AuthShell({ children }: { children: ReactNode }) {
   const { t } = useI18n();
 
   return (
-    <div className="relative flex min-h-screen flex-col overflow-hidden bg-background text-foreground selection:bg-rose-500 selection:text-white">
+    <div className="relative flex min-h-screen flex-col overflow-hidden bg-background text-foreground selection:bg-accent selection:text-white">
       {/* Ambient brand glow */}
       <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
-        <div className="absolute -top-32 -start-24 h-96 w-96 rounded-full bg-indigo-500/20 blur-[140px] dark:bg-indigo-600/20" />
-        <div className="absolute -bottom-24 -end-16 h-[26rem] w-[26rem] rounded-full bg-rose-500/15 blur-[150px] dark:bg-rose-600/15" />
-        <div className="absolute start-1/3 top-1/3 h-72 w-72 rounded-full bg-violet-500/10 blur-[130px] dark:bg-violet-600/10" />
+        <div className="absolute -top-32 -start-24 h-96 w-96 rounded-full bg-brand/20 blur-[140px]" />
+        <div className="absolute -bottom-24 -end-16 h-[26rem] w-[26rem] rounded-full bg-accent/15 blur-[150px]" />
+        <div className="absolute start-1/3 top-1/3 h-72 w-72 rounded-full bg-brand/10 blur-[130px]" />
       </div>
 
       <header className="relative z-10 flex items-center justify-between px-6 py-6 lg:px-10">
@@ -79,8 +79,9 @@ export default function AuthShell({ children }: { children: ReactNode }) {
                 transition={{ duration: 0.45, delay: 0.2 + index * 0.1, ease: "easeOut" }}
                 className="flex items-center gap-4"
               >
-                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-border bg-surface text-indigo-600 shadow-sm dark:text-indigo-300 dark:shadow-lg dark:shadow-indigo-950/40">
-                  <Icon className="h-5 w-5" />
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-border bg-surface text-brand-ink shadow-sm"
+                >
+                  <Icon className="h-5 w-5" aria-hidden="true" />
                 </span>
                 <span className="text-sm text-muted">{t(key, fallback)}</span>
               </motion.li>
@@ -94,7 +95,7 @@ export default function AuthShell({ children }: { children: ReactNode }) {
             initial={{ opacity: 0, y: 22 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.5, ease: "easeOut" }}
-            className="rounded-3xl border border-border bg-surface/80 p-7 shadow-2xl shadow-slate-900/10 backdrop-blur-xl sm:p-8 dark:shadow-black/40"
+            className="rounded-3xl border border-border bg-glass p-7 shadow-2xl shadow-slate-900/10 backdrop-blur-xl sm:p-8 dark:shadow-black/40"
           >
             {children}
           </motion.div>
@@ -107,8 +108,8 @@ export default function AuthShell({ children }: { children: ReactNode }) {
 export function AuthHeading({ title, subtitle }: { title: string; subtitle: string }) {
   return (
     <div className="mb-6 text-center">
-      <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-2xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 lg:hidden dark:text-indigo-300">
-        <Sparkles className="h-5 w-5" />
+      <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-2xl border border-brand-soft bg-brand-soft text-brand-ink lg:hidden">
+        <Sparkles className="h-5 w-5" aria-hidden="true" />
       </div>
       <h1 className="text-2xl font-extrabold tracking-tight text-foreground sm:text-3xl">{title}</h1>
       <p className="mt-2 text-xs text-muted">{subtitle}</p>

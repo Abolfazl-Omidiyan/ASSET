@@ -4,10 +4,11 @@ import type { ReactNode } from "react";
 
 const TONES = {
   neutral: "border-border bg-surface-2 text-muted",
-  brand: "border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300",
-  success: "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300",
-  warning: "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-300",
-  danger: "border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-300",
+  brand: "border-brand-soft bg-brand-soft text-brand-ink",
+  accent: "border-accent-soft bg-accent-soft text-accent-ink",
+  success: "border-success-soft bg-success-soft text-success",
+  warning: "border-warning-soft bg-warning-soft text-warning",
+  danger: "border-danger-soft bg-danger-soft text-danger",
 } as const;
 
 export type BadgeTone = keyof typeof TONES;

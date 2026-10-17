@@ -4,9 +4,9 @@ import { AlertTriangle, CheckCircle2, Info } from "lucide-react";
 import type { ReactNode } from "react";
 
 const TONES = {
-  error: "border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-300",
-  success: "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300",
-  info: "border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300",
+  error: "border-danger-soft bg-danger-soft text-danger",
+  success: "border-success-soft bg-success-soft text-success",
+  info: "border-brand-soft bg-brand-soft text-brand-ink",
 } as const;
 
 const ICONS = {

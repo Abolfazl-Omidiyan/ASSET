@@ -20,11 +20,8 @@ import {
   type UsageRow,
 } from '@/lib/api';
 import { getUser, isAuthenticated, type AuthUser } from '@/lib/auth';
-import Brand from '@/components/Brand';
-import LocaleSwitcher from '@/components/LocaleSwitcher';
-import ThemeToggle from '@/components/ThemeToggle';
+import AppShell from '@/components/layout/AppShell';
 import { Card, CardHeader, StatCard } from '@/components/ui/Card';
-import Button from '@/components/ui/Button';
 import Badge from '@/components/ui/Badge';
 import Alert from '@/components/ui/Alert';
 import PageHeader from '@/components/ui/PageHeader';
@@ -148,36 +145,24 @@ export default function AdminPage() {
   ];
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col px-5 py-8 sm:px-8">
-        <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
-          <Brand />
-          <div className="flex flex-wrap items-center gap-2">
-            <LocaleSwitcher />
-            <ThemeToggle />
-            <Button variant="secondary" size="sm" onClick={() => router.push('/dashboard')}>
-              Dashboard
-            </Button>
-          </div>
-        </header>
+    <AppShell active="admin">
+      <PageHeader
+        className="mb-6"
+        title={
+          <span className="flex items-center gap-2">
+            <ShieldCheck className="h-5 w-5 text-brand-ink" aria-hidden="true" />
+            Admin Console
+          </span>
+        }
+        subtitle="Platform stats, user administration, content moderation and the audit trail"
+        actions={<Badge tone="warning">Restricted</Badge>}
+      />
 
-        <PageHeader
-          className="mb-6"
-          title={
-            <span className="flex items-center gap-2">
-              <ShieldCheck className="h-5 w-5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
-              Admin Console
-            </span>
-          }
-          subtitle="Platform stats, user administration, content moderation and the audit trail"
-          actions={<Badge tone="warning">Restricted</Badge>}
-        />
-
-        {error && (
-          <Alert tone="error" className="mb-6">
-            {error}
-          </Alert>
-        )}
+      {error && (
+        <Alert tone="error" className="mb-6">
+          {error}
+        </Alert>
+      )}
 
         <div
           role="tablist"
@@ -394,7 +379,6 @@ export default function AdminPage() {
             </Card>
           )}
         </main>
-      </div>
-    </div>
+    </AppShell>
   );
 }

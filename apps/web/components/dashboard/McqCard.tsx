@@ -34,27 +34,26 @@ export default function McqCard({
   const resolved = state?.resolvedAnswer ?? "";
 
   return (
-    <div className="space-y-2.5 rounded-xl border border-indigo-500/30 bg-background/80 p-3.5">
+    <div className="space-y-2.5 rounded-xl border border-border bg-surface-2 p-3.5">
       <p className="text-xs font-bold text-foreground">
-        Q{index + 1}. {question.question}
+        <span className="me-1.5 font-mono text-[10px] text-muted">Q{index + 1}</span>
+        {question.question}
       </p>
 
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {question.options.map((opt, optIdx) => {
           let btnStyle =
-            "border-border bg-surface text-muted hover:border-indigo-500/40 hover:bg-indigo-500/10";
+            "border-border bg-surface text-muted hover:border-brand/40 hover:bg-brand-soft hover:text-foreground";
           if (evaluated && !pending) {
             if (resolved && normalize(opt) === normalize(resolved)) {
-              btnStyle =
-                "border-emerald-500 bg-emerald-500/15 font-bold text-emerald-700 dark:text-emerald-300";
+              btnStyle = "border-success bg-success-soft font-bold text-success";
             } else if (opt === state?.selected) {
-              btnStyle = "border-rose-500 bg-rose-500/15 text-rose-700 dark:text-rose-300";
+              btnStyle = "border-danger bg-danger-soft text-danger";
             } else {
               btnStyle = "border-border bg-surface text-muted opacity-60";
             }
           } else if (pending && opt === state?.selected) {
-            btnStyle =
-              "border-indigo-500 bg-indigo-500/15 font-bold text-indigo-700 dark:text-indigo-200";
+            btnStyle = "border-brand bg-brand-soft font-bold text-brand-ink";
           }
           return (
             <button
@@ -62,7 +61,7 @@ export default function McqCard({
               type="button"
               disabled={evaluated}
               onClick={() => onSelect(opt)}
-              className={`rounded-lg border px-3 py-2 text-left text-[11px] transition ${btnStyle}`}
+              className={`rounded-lg border px-3 py-2 text-start text-[11px] transition disabled:cursor-default ${btnStyle}`}
             >
               {opt}
             </button>
@@ -71,25 +70,22 @@ export default function McqCard({
       </div>
 
       {pending && (
-        <p className="flex items-center gap-1.5 pt-1 text-[11px] text-muted">
-          <Loader2 className="h-3 w-3 animate-spin" />
+        <p className="flex items-center gap-1.5 pt-1 text-[11px] text-muted" role="status">
+          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
           Grading your answer…
         </p>
       )}
 
       {evaluated && !pending && (
-        <div className="mt-2 rounded-lg border border-border bg-surface-2 p-2.5 text-[11px]">
-          <p
-            className={`mb-0.5 font-bold ${
-              state?.correct
-                ? "text-emerald-600 dark:text-emerald-400"
-                : "text-rose-600 dark:text-rose-400"
-            }`}
-          >
-            {state?.correct
-              ? correctLabel
-              : `❌ Incorrect. Correct answer: ${resolved || "—"}`}
+        <div className="mt-2 rounded-lg border border-border bg-surface p-2.5 text-[11px]">
+          <p className={`mb-0.5 font-bold ${state?.correct ? "text-success" : "text-danger"}`}>
+            {state?.correct ? correctLabel : `❌ Incorrect. Correct answer: ${resolved || "—"}`}
           </p>
+          {state?.acceptedAlternative && (
+            <p className="mt-1 text-success">
+              Your order differs from the suggested one but reads grammatically — accepted.
+            </p>
+          )}
           {state?.explanation && (
             <p className="mt-1 text-muted">
               <strong className="text-foreground">Explanation:</strong> {state.explanation}

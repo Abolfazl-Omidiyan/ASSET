@@ -1,20 +1,57 @@
 'use client';
 
+/**
+ * Teacher Agent Studio: prompt-to-content pipeline with confidence scoring.
+ *
+ * The left column is the brief; the right column is what the agent produced, with
+ * its self-reported confidence and the option to publish it to students.
+ */
+
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, CheckCircle2, Sparkles, Wand2 } from 'lucide-react';
+import {
+  CheckCircle2,
+  ClipboardList,
+  Layers,
+  ListChecks,
+  Sparkles,
+  Wand2,
+} from 'lucide-react';
 
 import { api, ApiError, type ContentModule } from '@/lib/api';
 import { isAuthenticated, getUser } from '@/lib/auth';
-import Brand from '@/components/Brand';
-import LocaleSwitcher from '@/components/LocaleSwitcher';
-import ThemeToggle from '@/components/ThemeToggle';
+import AppShell from '@/components/layout/AppShell';
 import { Card, CardHeader } from '@/components/ui/Card';
 import { TextAreaField, SelectField } from '@/components/ui/Field';
 import Button from '@/components/ui/Button';
 import Badge from '@/components/ui/Badge';
 import Alert from '@/components/ui/Alert';
+import EmptyState from '@/components/ui/EmptyState';
+import IconTile from '@/components/ui/IconTile';
+import LevelBadge from '@/components/ui/LevelBadge';
 import PageHeader from '@/components/ui/PageHeader';
+import ProgressBar from '@/components/ui/ProgressBar';
+
+const PIPELINE = [
+  {
+    icon: Wand2,
+    tone: 'brand' as const,
+    title: 'You write the brief',
+    detail: 'Topic, level and the outcome you want the class to reach.',
+  },
+  {
+    icon: Layers,
+    tone: 'accent' as const,
+    title: 'The agent drafts',
+    detail: 'Body text plus graded questions, structured for the module type you chose.',
+  },
+  {
+    icon: ListChecks,
+    tone: 'success' as const,
+    title: 'A second pass verifies',
+    detail: 'The module is scored for confidence and held for your review before publishing.',
+  },
+];
 
 export default function TeacherStudioPage() {
   const [prompt, setPrompt] = useState('');
@@ -79,55 +116,44 @@ export default function TeacherStudioPage() {
   };
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      <div className="mx-auto w-full max-w-4xl px-5 py-8 sm:px-8">
-        <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
-          <Brand />
-          <div className="flex items-center gap-2">
-            <LocaleSwitcher />
-            <ThemeToggle />
-            <Button variant="secondary" size="sm" onClick={() => router.push('/dashboard')}>
-              <ArrowLeft className="h-4 w-4" />
-              Back to Dashboard
-            </Button>
-          </div>
-        </header>
+    <AppShell active="studio">
+      <PageHeader
+        className="mb-6"
+        title="Agent Studio"
+        subtitle="Describe the class, and the agent drafts reviewable material you publish when you are happy with it."
+        actions={
+          <Badge tone="brand">
+            <Sparkles className="h-3 w-3" />
+            Autonomous agent
+          </Badge>
+        }
+      />
 
-        <PageHeader
-          className="mb-8"
-          title="Teacher Agent Studio"
-          subtitle="Prompt-to-content pipeline with confidence scoring & publishing"
-          actions={
-            <Badge tone="brand">
-              <Sparkles className="h-3 w-3" />
-              Autonomous agent
-            </Badge>
-          }
-        />
-
-        <main id="main-content" className="space-y-6">
+      <div className="grid min-h-0 gap-6 lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]">
+        {/* Brief */}
+        <div className="space-y-6">
           <Card className="p-6">
             <CardHeader
-              icon={<Wand2 className="h-5 w-5" />}
-              title="Prompt-to-Content Workflow"
-              description="Write a curriculum prompt. The agent formats, scripts and structures a custom learning experience, then stores it as a reviewable module."
+              icon={<Wand2 className="h-5 w-5" aria-hidden="true" />}
+              title={<span className="text-base">New module brief</span>}
+              description="The more concrete the prompt, the closer the first draft lands."
             />
 
             <form onSubmit={handleGenerate} className="mt-6 space-y-5">
               <TextAreaField
                 id="studio-prompt"
-                label="Teacher Curriculum Prompt"
+                label="Curriculum prompt"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder="e.g., Create an intermediate grammar quiz focusing on the past perfect tense with real-world travel examples..."
-                rows={3}
+                placeholder="e.g. An intermediate grammar quiz on the past perfect, using real travel examples…"
+                rows={4}
                 required
               />
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <SelectField
                   id="studio-format"
-                  label="Content Format"
+                  label="Content format"
                   value={moduleType}
                   onChange={(e) => setModuleType(e.target.value)}
                 >
@@ -137,76 +163,139 @@ export default function TeacherStudioPage() {
                 </SelectField>
                 <SelectField
                   id="studio-level"
-                  label="Target Proficiency Level"
+                  label="Target level"
                   value={level}
                   onChange={(e) => setLevel(e.target.value)}
                 >
-                  <option value="Beginner">Beginner</option>
-                  <option value="Intermediate">Intermediate</option>
-                  <option value="Advanced">Advanced</option>
+                  <option value="Beginner">Beginner (A1–A2)</option>
+                  <option value="Intermediate">Intermediate (B1–B2)</option>
+                  <option value="Advanced">Advanced (C1–C2)</option>
                 </SelectField>
               </div>
 
-              <Button type="submit" size="lg" loading={loading}>
-                {loading
-                  ? 'Agent is reasoning & orchestrating content...'
-                  : 'Execute Agent Generation'}
+              <Button type="submit" className="w-full" loading={loading}>
+                {loading ? 'Agent is reasoning…' : 'Generate module'}
               </Button>
-
-              {error && (
-                <Alert tone="error" className="mt-4">
-                  {error}
-                </Alert>
-              )}
             </form>
           </Card>
 
+          <Card className="p-6">
+            <h3 className="mb-4 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted">
+              How this works
+            </h3>
+            <ol className="space-y-4">
+              {PIPELINE.map(({ icon: Icon, tone, title, detail }, index) => (
+                <li key={title} className="flex gap-3">
+                  <IconTile tone={tone} size="sm">
+                    <Icon className="h-4 w-4" aria-hidden="true" />
+                  </IconTile>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-foreground">
+                      <span className="me-1.5 font-mono text-[10px] text-muted">{index + 1}.</span>
+                      {title}
+                    </p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-muted">{detail}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </Card>
+        </div>
+
+        {/* Output */}
+        <div className="space-y-6">
+          {error && <Alert tone="error">{error}</Alert>}
+
+          {!result && !loading && (
+            <Card className="p-6">
+              <EmptyState
+                icon={<ClipboardList className="h-6 w-6" aria-hidden="true" />}
+                title="Nothing generated yet"
+                description="Write a brief and the draft appears here with its confidence score. Nothing reaches students until you publish it."
+              />
+            </Card>
+          )}
+
+          {loading && (
+            <Card className="space-y-5 p-6">
+              <div className="flex items-center gap-3">
+                <IconTile tone="brand">
+                  <Sparkles className="h-5 w-5 animate-pulse" aria-hidden="true" />
+                </IconTile>
+                <div>
+                  <p className="text-sm font-bold text-foreground">The agent is working</p>
+                  <p className="mt-0.5 text-[11px] text-muted">
+                    Drafting the body, then writing and checking the questions…
+                  </p>
+                </div>
+              </div>
+              <ProgressBar value={65} tone="brand" label="Pipeline" hint="Planner → Generator → Verifier" />
+            </Card>
+          )}
+
           {result && (
-            <Card className="border-emerald-500/30 p-6">
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <h3 className="flex items-center gap-2 text-lg font-bold text-emerald-600 dark:text-emerald-400">
-                  <CheckCircle2 className="h-5 w-5" />
-                  Agent Review &amp; Approval Sandbox
-                </h3>
-                <div className="flex items-center gap-2">
-                  <Badge tone="success">{result.level}</Badge>
+            <Card className="p-6">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <IconTile tone="success">
+                    <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+                  </IconTile>
+                  <div className="min-w-0">
+                    <h3 className="text-base font-extrabold text-foreground">{result.title}</h3>
+                    <p className="mt-0.5 text-[11px] text-muted">
+                      {result.module_type}
+                      {result.topic ? ` · ${result.topic}` : ''} · {result.questions.length}{' '}
+                      question{result.questions.length === 1 ? '' : 's'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <LevelBadge level={result.level} />
                   <Badge tone={result.status === 'published' ? 'success' : 'warning'}>
                     {result.status}
                   </Badge>
                 </div>
               </div>
 
-              <h4 className="mb-2 text-xl font-extrabold text-foreground">{result.title}</h4>
-              <p className="mb-2 text-xs text-muted">
-                AI confidence:{' '}
-                <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                  {confidencePct}%
-                </span>{' '}
-                · {result.questions.length} question(s)
-              </p>
-              {result.summary && <p className="mb-4 text-sm text-muted">{result.summary}</p>}
+              <div className="mt-6">
+                <ProgressBar
+                  value={confidencePct}
+                  tone={confidencePct >= 90 ? 'success' : confidencePct >= 70 ? 'brand' : 'warning'}
+                  label="Verifier confidence"
+                  hint={
+                    confidencePct >= 90
+                      ? 'Cleared the 90% review threshold.'
+                      : 'Below the 90% threshold — read it closely before publishing.'
+                  }
+                />
+              </div>
 
-              <div className="mb-6 whitespace-pre-wrap rounded-xl border border-border bg-background p-5 text-sm leading-relaxed text-foreground">
+              {result.summary && (
+                <p className="mt-5 text-xs leading-relaxed text-muted">{result.summary}</p>
+              )}
+
+              <div className="md mt-5 max-h-96 overflow-y-auto whitespace-pre-wrap rounded-2xl border border-border bg-surface-2 p-5 text-foreground">
                 {result.body}
               </div>
 
               {result.questions.length > 0 && (
-                <div className="mb-6 space-y-3">
+                <div className="mt-6 space-y-3">
+                  <h4 className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted">
+                    Answer key — teachers only
+                  </h4>
                   {result.questions.map((q, i) => (
-                    <div
-                      key={q.id}
-                      className="rounded-xl border border-indigo-500/20 bg-background/60 p-4"
-                    >
-                      <p className="mb-2 text-sm font-bold text-indigo-700 dark:text-indigo-200">
-                        Q{i + 1}. {q.question}
+                    <div key={q.id} className="rounded-2xl border border-border bg-surface-2 p-4">
+                      <p className="mb-2 text-xs font-bold text-foreground">
+                        <span className="me-1.5 font-mono text-[10px] text-muted">Q{i + 1}</span>
+                        {q.question}
                       </p>
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                         {q.options.map((opt, oi) => (
                           <span
                             key={oi}
-                            className={`rounded-lg border px-3 py-1.5 text-xs ${
+                            className={`rounded-lg border px-3 py-1.5 text-[11px] ${
                               opt === q.answer
-                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                ? 'border-success bg-success-soft font-semibold text-success'
                                 : 'border-border text-muted'
                             }`}
                           >
@@ -219,23 +308,29 @@ export default function TeacherStudioPage() {
                 </div>
               )}
 
-              <Button
-                variant="success"
-                size="lg"
-                onClick={handlePublish}
-                loading={publishing}
-                disabled={result.status === 'published'}
-              >
-                {result.status === 'published'
-                  ? '✓ Published to Students'
-                  : publishing
-                    ? 'Publishing...'
-                    : 'Approve & Publish Module to Students'}
-              </Button>
+              <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-border pt-5">
+                <Button
+                  variant={result.status === 'published' ? 'secondary' : 'success'}
+                  onClick={handlePublish}
+                  loading={publishing}
+                  disabled={result.status === 'published'}
+                >
+                  {result.status === 'published'
+                    ? '✓ Published to students'
+                    : publishing
+                      ? 'Publishing…'
+                      : 'Approve & publish'}
+                </Button>
+                <p className="text-[11px] text-muted">
+                  {result.status === 'published'
+                    ? 'Learners in your classes can now be assigned this module.'
+                    : 'Publishing makes the module assignable from the Classroom page.'}
+                </p>
+              </div>
             </Card>
           )}
-        </main>
+        </div>
       </div>
-    </div>
+    </AppShell>
   );
 }

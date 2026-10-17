@@ -14,7 +14,7 @@ import {
 
 const LABEL = "mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-muted";
 const CONTROL =
-  "w-full rounded-xl border border-border bg-background text-sm text-foreground outline-none transition placeholder:text-muted/70 focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10";
+  "w-full rounded-xl border border-border bg-background text-sm text-foreground outline-none transition placeholder:text-muted focus:border-brand focus:ring-4 focus:ring-brand/10";
 
 function FieldShell({
   id,

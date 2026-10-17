@@ -208,15 +208,15 @@ export default function CompanionTab({
     <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col">
       <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-2.5">
         <div className="flex items-center gap-3">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-indigo-500/30 bg-indigo-500/20 font-bold text-indigo-600 dark:text-indigo-300">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-brand-soft bg-brand-soft text-base">
             {isTeacher ? "🧑‍🏫" : "🤖"}
           </div>
           <div>
             <h3 className="text-xs font-bold text-foreground">
               {isTeacher ? "Teaching Assistant" : "Personalized Learning Guide"}
             </h3>
-            <p className="flex items-center gap-1 text-[10px] text-emerald-600 dark:text-emerald-400">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500 dark:bg-emerald-400" />
+            <p className="flex items-center gap-1.5 text-[10px] font-medium text-success">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-success" aria-hidden="true" />
               {isTeacher ? "Co-teacher mode • Planning & feedback" : "Active • Validated Pedagogical Engine"}
             </p>
           </div>
@@ -225,16 +225,16 @@ export default function CompanionTab({
         <div className="flex items-center gap-2">
           <button
             onClick={onNewSession}
-            className="flex items-center gap-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/15 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-500/25 dark:text-indigo-300"
+            className="flex items-center gap-1.5 rounded-xl border border-brand-soft bg-brand-soft px-3 py-1.5 text-xs font-semibold text-brand-ink transition hover:brightness-105"
           >
-            <PlusCircle className="h-3.5 w-3.5" />
+            <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
             <span>New Chat</span>
           </button>
           <button
             onClick={onToggleHistory}
             className="flex items-center gap-1.5 rounded-xl border border-border bg-surface-2 px-3 py-1.5 text-xs font-semibold text-muted transition hover:text-foreground"
           >
-            <Clock className="h-3.5 w-3.5" />
+            <Clock className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Past Sessions ({pastSessions.length})</span>
           </button>
         </div>
@@ -254,19 +254,19 @@ export default function CompanionTab({
                 <div
                   className={`max-w-[85%] rounded-2xl px-4 py-3.5 text-xs leading-relaxed ${
                     msg.sender === "user"
-                      ? "rounded-br-none bg-indigo-600 text-white shadow-md"
-                      : "rounded-bl-none border border-border bg-surface-2 text-foreground shadow-md"
+                      ? "rounded-br-none bg-brand text-white shadow-lg shadow-brand/20"
+                      : "rounded-bl-none border border-border bg-surface-2 text-foreground shadow-sm"
                   }`}
                 >
-                  <div className="prose prose-xs max-w-none dark:prose-invert">
+                  <div className="md max-w-none">
                     <ReactMarkdown>{msg.text}</ReactMarkdown>
                   </div>
 
                   {msg.quiz && msg.quiz.questions && msg.quiz.questions.length > 0 && (
                     <div className="mt-4 space-y-4 border-t border-border pt-3">
                       {msg.quiz.title && (
-                        <div className="flex items-center gap-2 text-xs font-bold text-indigo-600 dark:text-indigo-300">
-                          <Sparkles className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" />
+                        <div className="flex items-center gap-2 text-xs font-bold text-brand-ink">
+                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>{msg.quiz.title}</span>
                         </div>
                       )}
@@ -306,23 +306,25 @@ export default function CompanionTab({
             {isTyping && (
               <div className="flex justify-start">
                 <div className="flex items-center gap-2 rounded-2xl border border-border bg-surface-2 px-4 py-2.5">
-                  <span className="flex items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-500 dark:bg-indigo-400" />
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-500 [animation-delay:0.2s] dark:bg-indigo-400" />
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-500 [animation-delay:0.4s] dark:bg-indigo-400" />
+                  <span className="flex items-center gap-1.5" aria-hidden="true">
+                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-brand-ink" />
+                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-brand-ink [animation-delay:0.2s]" />
+                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-brand-ink [animation-delay:0.4s]" />
                   </span>
-                  {agentStatus && <span className="text-[11px] text-muted">{agentStatus}</span>}
+                  <span className="text-[11px] text-muted" role="status">
+                    {agentStatus || "Thinking…"}
+                  </span>
                 </div>
               </div>
             )}
           </div>
 
-          <div className="flex shrink-0 flex-wrap gap-2 pb-1 pt-2.5">
+          <div className="no-scrollbar flex shrink-0 gap-2 overflow-x-auto pb-1 pt-3">
             {actions.map((action) => (
               <button
                 key={action.label}
                 onClick={() => runAction(action)}
-                className="rounded-full border border-border bg-surface-2 px-3 py-1 text-[11px] font-semibold text-muted transition hover:border-indigo-500/40 hover:bg-indigo-500/10 hover:text-indigo-600 dark:hover:text-indigo-300"
+                className="shrink-0 rounded-full border border-border bg-surface-2 px-3 py-1.5 text-[11px] font-semibold whitespace-nowrap text-muted transition hover:border-brand/40 hover:bg-brand-soft hover:text-brand-ink"
               >
                 {action.emoji} {action.label}
               </button>
@@ -330,7 +332,7 @@ export default function CompanionTab({
           </div>
 
           {speechError && (
-            <p className="shrink-0 pb-1 text-[11px] text-rose-600 dark:text-rose-400" role="status">
+            <p className="shrink-0 pb-1 text-[11px] text-danger" role="status">
               {speechError}
             </p>
           )}
@@ -353,7 +355,7 @@ export default function CompanionTab({
                   ? "Ask your assistant to draft a lesson, a quiz or feedback…"
                   : "Ask anything — or tap the mic and speak (e.g. 'Play Word Order Game')…"
               }
-              className="flex-1 rounded-xl border border-border bg-background px-4 py-2.5 text-xs text-foreground outline-none placeholder:text-muted/70 focus:ring-1 focus:ring-indigo-500"
+              className="flex-1 rounded-xl border border-border bg-background px-4 py-2.5 text-xs text-foreground outline-none transition placeholder:text-muted focus:border-brand"
             />
 
             {mounted && canSynthesise && (
@@ -365,7 +367,7 @@ export default function CompanionTab({
                 title={speakReplies ? "Spoken replies: on" : "Spoken replies: off"}
                 className={`rounded-xl border px-3 py-2.5 transition ${
                   speakReplies
-                    ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                    ? "border-success-soft bg-success-soft text-success"
                     : "border-border bg-surface-2 text-muted hover:text-foreground"
                 }`}
               >
@@ -382,7 +384,7 @@ export default function CompanionTab({
                 title={listening ? "Listening… tap to stop" : "Speak your message"}
                 className={`rounded-xl border px-3 py-2.5 transition ${
                   listening
-                    ? "animate-pulse border-rose-500/60 bg-rose-500/15 text-rose-600 dark:text-rose-300"
+                    ? "animate-pulse border-danger-soft bg-danger-soft text-danger"
                     : "border-border bg-surface-2 text-muted hover:text-foreground"
                 }`}
               >
@@ -393,9 +395,9 @@ export default function CompanionTab({
             <button
               onClick={() => onSend()}
               aria-label="Send message"
-              className="rounded-xl bg-indigo-600 px-4 py-2.5 text-white shadow-md transition hover:bg-indigo-500"
+              className="rounded-xl bg-brand px-4 py-2.5 text-white shadow-lg shadow-brand/25 transition hover:brightness-110"
             >
-              <Send className="h-4 w-4" />
+              <Send className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -406,7 +408,7 @@ export default function CompanionTab({
               initial={{ width: 0, opacity: 0 }}
               animate={{ width: 280, opacity: 1 }}
               exit={{ width: 0, opacity: 0 }}
-              className="flex shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-surface p-4 shadow-sm dark:shadow-2xl"
+              className="flex shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-surface p-4 shadow-lg"
             >
               <div className="mb-4 flex items-center justify-between border-b border-border pb-2">
                 <span className="text-xs font-bold text-foreground">Saved Chat Threads</span>
@@ -415,7 +417,7 @@ export default function CompanionTab({
                   aria-label="Close history"
                   className="text-muted transition hover:text-foreground"
                 >
-                  <X className="h-4 w-4" />
+                  <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
               <div className="flex-1 space-y-2 overflow-y-auto">
@@ -426,8 +428,8 @@ export default function CompanionTab({
                       onClick={() => onSwitchSession(session.session_id)}
                       className={`cursor-pointer rounded-xl border p-3 transition ${
                         currentSessionId === session.session_id
-                          ? "border-indigo-500/40 bg-indigo-500/15 font-semibold text-foreground"
-                          : "border-border bg-surface-2 text-muted hover:bg-surface-2/70"
+                          ? "border-brand bg-brand-soft font-semibold text-foreground"
+                          : "border-border bg-surface-2 text-muted hover:text-foreground"
                       }`}
                     >
                       <p className="truncate text-xs">{session.title}</p>
