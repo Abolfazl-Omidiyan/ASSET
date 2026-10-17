@@ -2,11 +2,12 @@
 
 /** Settings: workspace appearance, agent telemetry and the data-rights controls. */
 
-import { Download, Palette, ShieldCheck, Trash2, TriangleAlert } from "lucide-react";
+import { Download, Palette, ShieldCheck, Trash2, TriangleAlert, UserCog } from "lucide-react";
 
 import type { AuthUser } from "@/lib/auth";
 import LocaleSwitcher from "@/components/LocaleSwitcher";
 import ThemeToggle from "@/components/ThemeToggle";
+import { TextField } from "@/components/ui/Field";
 import { Card } from "@/components/ui/Card";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
@@ -17,6 +18,12 @@ import SectionHeading from "@/components/ui/SectionHeading";
 
 export default function SettingsTab({
   user,
+  editName,
+  onNameChange,
+  onSaveAccount,
+  accountBusy,
+  accountMsg,
+  accountError,
   dataBusy,
   dataMsg,
   dataError,
@@ -27,6 +34,12 @@ export default function SettingsTab({
   onRequestDelete,
 }: {
   user: AuthUser;
+  editName: string;
+  onNameChange: (value: string) => void;
+  onSaveAccount: () => void;
+  accountBusy: boolean;
+  accountMsg: string;
+  accountError: string;
   dataBusy: boolean;
   dataMsg: string;
   dataError: string;
@@ -37,6 +50,7 @@ export default function SettingsTab({
   onRequestDelete: () => void;
 }) {
   const isLearner = user.role === "learner";
+  const nameDirty = editName.trim() !== "" && editName.trim() !== user.name;
 
   const facts = [
     { label: "Autonomous agent pipeline", value: "Enabled", tone: "success" as const },
@@ -51,6 +65,53 @@ export default function SettingsTab({
         title="Settings"
         description="Appearance, agent telemetry and the data rights that apply to your account."
       />
+
+      <Card className="space-y-5 p-6">
+        <div className="flex items-start gap-3">
+          <IconTile tone="accent">
+            <UserCog className="h-5 w-5" aria-hidden="true" />
+          </IconTile>
+          <div>
+            <h3 className="text-sm font-bold text-foreground">Account details</h3>
+            <p className="mt-1 text-xs leading-relaxed text-muted">
+              Your display name appears on the dashboards and in classroom rosters.
+              Levels and goals are managed in the Learner Profile tab.
+            </p>
+          </div>
+        </div>
+
+        {accountError && <Alert tone="error">{accountError}</Alert>}
+        {accountMsg && <Alert tone="success">{accountMsg}</Alert>}
+
+        <form
+          className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]"
+          onSubmit={(event) => {
+            event.preventDefault();
+            onSaveAccount();
+          }}
+        >
+          <TextField
+            label="Display name"
+            value={editName}
+            maxLength={100}
+            onChange={(event) => onNameChange(event.target.value)}
+            placeholder="Your name"
+          />
+          <div className="flex items-end pb-0.5 sm:pb-6">
+            <Button type="submit" disabled={accountBusy || !nameDirty} loading={accountBusy}>
+              Save name
+            </Button>
+          </div>
+        </form>
+
+        <div className="rounded-2xl border border-border bg-surface-2 px-4 py-3">
+          <p className="text-[11px] font-semibold text-muted">Sign-in email</p>
+          <p className="mt-1 break-all text-sm text-foreground">{user.email || "—"}</p>
+          <p className="mt-1 text-[11px] text-muted">
+            Email changes are handled by support for security reasons.
+          </p>
+        </div>
+      </Card>
 
       <Card className="space-y-5 p-6">
         <div className="flex items-start gap-3">

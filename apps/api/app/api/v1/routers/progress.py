@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.deps import get_current_user, get_db
 from app.models.user import User
 from app.schemas.progress import (
+    AnalysisOut,
     AttemptOut,
     MasteryOut,
     MemoryOut,
@@ -64,6 +65,14 @@ def my_skills(
     current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ) -> list[MasteryOut]:
     return progress_service.get_progress(db, current_user.id).skills
+
+
+@router.get("/analysis", response_model=AnalysisOut)
+def my_analysis(
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
+) -> AnalysisOut:
+    """The agent's review: what the learner failed at and what to drill next."""
+    return progress_service.build_analysis(db, current_user.id)
 
 
 @router.get("/memory", response_model=MemoryOut)

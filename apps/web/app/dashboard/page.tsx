@@ -71,6 +71,10 @@ export default function DashboardPage() {
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileMsg, setProfileMsg] = useState('');
   const [profileError, setProfileError] = useState('');
+  const [editName, setEditName] = useState('');
+  const [accountBusy, setAccountBusy] = useState(false);
+  const [accountMsg, setAccountMsg] = useState('');
+  const [accountError, setAccountError] = useState('');
   const [dataBusy, setDataBusy] = useState(false);
   const [dataMsg, setDataMsg] = useState('');
   const [dataError, setDataError] = useState('');
@@ -168,6 +172,7 @@ export default function DashboardPage() {
       setAutoLevel(!current.level_locked);
       setEditGoals(current.goals || '');
       setEditInterests(current.interests || '');
+      setEditName(current.name);
       /* eslint-enable react-hooks/set-state-in-effect */
     }
     // Re-read the profile from the server: the cached copy can predate a level
@@ -181,6 +186,7 @@ export default function DashboardPage() {
         setAutoLevel(!fresh.level_locked);
         setEditGoals(fresh.goals || '');
         setEditInterests(fresh.interests || '');
+        setEditName(fresh.name);
       })
       .catch(() => {});
     void Promise.allSettled([loadSessions(), loadContent(), loadProgress(), loadAssignments()]);
@@ -344,6 +350,30 @@ export default function DashboardPage() {
       setProfileError('Could not save your profile. Please try again.');
     } finally {
       setSavingProfile(false);
+    }
+  };
+
+  /** The Settings tab lets the learner rename themselves; backend enforces 1–100 chars. */
+  const handleSaveAccount = async () => {
+    const name = editName.trim();
+    if (!name) {
+      setAccountMsg('');
+      setAccountError('Please enter a name first.');
+      return;
+    }
+    setAccountBusy(true);
+    setAccountMsg('');
+    setAccountError('');
+    try {
+      const updated = await api.updateMe({ name });
+      setUserState(updated);
+      setUser(updated); // keeps the sidebar chip and TopBar greeting in sync
+      setEditName(updated.name);
+      setAccountMsg('Saved. Your name is now used everywhere in the app.');
+    } catch {
+      setAccountError('Could not save your name. Please try again.');
+    } finally {
+      setAccountBusy(false);
     }
   };
 
@@ -549,7 +579,14 @@ export default function DashboardPage() {
           )}
 
           {activeTab === 'progress' && (
-            <ProgressTab progress={progress} onPractice={() => setActiveTab('companion')} />
+            <ProgressTab
+              progress={progress}
+              onPractice={() => setActiveTab('companion')}
+              onStartActivity={(prompt) => {
+                setActiveTab('companion');
+                void handleSendMessage(prompt);
+              }}
+            />
           )}
 
           {activeTab === 'profile' && (
@@ -581,6 +618,16 @@ export default function DashboardPage() {
           {activeTab === 'settings' && (
             <SettingsTab
               user={user}
+              editName={editName}
+              onNameChange={(value) => {
+                setEditName(value);
+                setAccountMsg('');
+                setAccountError('');
+              }}
+              onSaveAccount={handleSaveAccount}
+              accountBusy={accountBusy}
+              accountMsg={accountMsg}
+              accountError={accountError}
               dataBusy={dataBusy}
               dataMsg={dataMsg}
               dataError={dataError}

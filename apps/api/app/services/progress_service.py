@@ -8,7 +8,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.progress import Attempt, LearnerAgentMemory, SkillMastery
-from app.schemas.progress import AttemptOut, MasteryOut, ProgressOut
+from app.schemas.progress import (
+    AnalysisOut,
+    AttemptOut,
+    FocusSkillOut,
+    MasteryOut,
+    MissedAttemptOut,
+    ProgressOut,
+)
 from app.services import memory_service
 
 XP_PER_CORRECT = 10
@@ -210,3 +217,162 @@ def list_attempts(db: Session, learner_id: int, limit: int = 50) -> list[Attempt
         .limit(limit)
     ).all()
     return [AttemptOut.model_validate(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Agent review: deterministic failure summary + practice suggestions.
+#
+# Deliberately NOT an LLM call: it is instant, free and grounded in exactly the
+# numbers the server graded, so the advice can never hallucinate a score.
+# ---------------------------------------------------------------------------
+
+# (keywords, how-to-improve tip). First keyword matched on the lower-cased skill
+# name wins; unknown skills get a generic tip. Skills come from the content
+# generator, so treat them as open vocabulary.
+_SKILL_TIPS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (
+        ("word order", "word-order"),
+        "English sentences follow Subject → Verb → Object. Rebuild short sentences "
+        "from shuffled cards until the pattern feels automatic, then try longer ones.",
+    ),
+    (
+        ("vocabulary", "word bank"),
+        "Review new words on their review schedule and force yourself to use each "
+        "one in your own sentence — recognition beats production until you write.",
+    ),
+    (
+        ("tense", "past", "present", "future", "grammar"),
+        "Pick one tense at a time and drill one affirmative, one negative and one "
+        "question in it. Mixed-tense practice comes after the single form is solid.",
+    ),
+    (
+        ("fill in the blank", "blank", "cloze"),
+        "Read the whole sentence before answering and predict the missing word in "
+        "your head first; context clues nearly always signal the answer.",
+    ),
+    (
+        ("preposition",),
+        "Learn prepositions as fixed chunks ('in the morning', 'good at') rather than "
+        "translating word by word — they rarely follow logic.",
+    ),
+    (
+        ("article", " a ", " the "),
+        "Drill a/an/the against countability: specific 'the', first mention 'a/an', "
+        "general plurals and uncountables often take nothing at all.",
+    ),
+    (
+        ("reading",),
+        "Work through short reading sets at your level and note the exact words you "
+        "missed — guessing from context improves much faster with a narrow gap list.",
+    ),
+    (
+        ("speaking", "pronunciation", "voice"),
+        "Shadow short model sentences out loud: record yourself, compare, repeat. "
+        "Ten minutes daily beats one long session a week.",
+    ),
+    (
+        ("listening",),
+        "Listen to one short clip twice — first for the gist, second for every word "
+        "— then check which ones you misheard.",
+    ),
+    (
+        ("question", "questions"),
+        "Re-read any question you missed and say aloud *why* your answer was wrong; "
+        "the pattern usually repeats within two or three questions.",
+    ),
+)
+_GENERIC_TIP = (
+    "Re-read the exact question you missed, write your corrected answer by hand, "
+    "then try two fresh questions on the same skill."
+)
+
+FOCUS_SCORE_MAX = 70
+FOCUS_SKILLS_LIMIT = 3
+RECENT_MISS_LIMIT = 5
+ANALYSIS_WINDOW = 50
+
+
+def _tip_for(skill: str) -> str:
+    """How-to-improve advice for a skill name produced by the content generator."""
+    lowered = f" {skill.lower().strip()} "
+    for keywords, tip in _SKILL_TIPS:
+        for keyword in keywords:
+            if keyword in lowered:
+                return tip
+    return _GENERIC_TIP
+
+
+def build_analysis(db: Session, learner_id: int) -> AnalysisOut:
+    """Summarise what the learner failed at and what to work on next."""
+    progress = get_progress(db, learner_id)
+    if progress.total_attempts == 0:
+        return AnalysisOut()
+
+    focus: list[FocusSkillOut] = []
+    tracked = sorted(
+        (item for item in progress.skills if item.attempts > 0),
+        key=lambda item: (item.score, item.correct / item.attempts),
+    )
+    for item in tracked:
+        if len(focus) >= FOCUS_SKILLS_LIMIT:
+            break
+        if item.score >= FOCUS_SCORE_MAX:
+            break  # sorted by score, everything after is stronger
+        focus.append(
+            FocusSkillOut(
+                skill=item.skill,
+                score=item.score,
+                correct=item.correct,
+                attempts=item.attempts,
+                tip=_tip_for(item.skill),
+                practice_prompt=(
+                    f"I keep missing {item.skill} questions "
+                    f"({item.correct} of {item.attempts} correct). "
+                    f"Give me a short, focused {item.skill} practice set at my level."
+                ),
+            )
+        )
+
+    misses = [
+        MissedAttemptOut(
+            id=attempt.id,
+            skill=attempt.skill,
+            given_answer=attempt.given_answer,
+            created_at=attempt.created_at,
+        )
+        for attempt in list_attempts(db, learner_id, limit=ANALYSIS_WINDOW)
+        if not attempt.is_correct
+    ][:RECENT_MISS_LIMIT]
+
+    weakest = focus[0] if focus else None
+    summary_parts = [
+        f"Across {progress.total_attempts} graded answers you were correct "
+        f"{progress.accuracy}% of the time ({progress.correct_attempts} correct)."
+    ]
+    if weakest:
+        summary_parts.append(
+            f"Your weakest area right now is {weakest.skill} — {weakest.score}% mastery "
+            f"({weakest.correct} of {weakest.attempts} answers correct), and {len(misses)} "
+            f"of your recent misses are listed below. Keep working on that section; the "
+            f"agent will resurface it on its review schedule."
+        )
+    else:
+        summary_parts.append(
+            "No weak area stands out — every tracked skill is above the mastery "
+            "threshold. Add more modules to widen what is tracked."
+        )
+
+    return AnalysisOut(
+        has_data=True,
+        accuracy=progress.accuracy,
+        total_attempts=progress.total_attempts,
+        correct_attempts=progress.correct_attempts,
+        summary=" ".join(summary_parts),
+        focus_skills=focus,
+        recent_misses=misses,
+        next_best_prompt=(
+            weakest.practice_prompt
+            if weakest
+            else "Give me a mixed practice set across all the skills I have tracked so far."
+        ),
+    )

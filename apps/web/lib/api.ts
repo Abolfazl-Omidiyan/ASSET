@@ -195,6 +195,36 @@ export interface AgentMemory {
   updated_at?: string | null;
 }
 
+/** A weak skill singled out by the agent's review (`GET /progress/analysis`). */
+export interface FocusSkill {
+  skill: string;
+  score: number;
+  correct: number;
+  attempts: number;
+  tip: string;
+  practice_prompt: string;
+}
+
+/** Recent wrong answer inside the agent's review. */
+export interface MissRecord {
+  id: number;
+  skill?: string | null;
+  given_answer?: string | null;
+  created_at?: string | null;
+}
+
+/** The agent's performance review: failure summary + level-appropriate advice. */
+export interface ProgressAnalysis {
+  has_data: boolean;
+  accuracy: number;
+  total_attempts: number;
+  correct_attempts: number;
+  summary: string;
+  focus_skills: FocusSkill[];
+  recent_misses: MissRecord[];
+  next_best_prompt?: string | null;
+}
+
 export interface Classroom {
   id: number;
   name: string;
@@ -516,6 +546,9 @@ export const api = {
     },
     memory(): Promise<AgentMemory> {
       return request<AgentMemory>(`${API}/progress/memory`);
+    },
+    analysis(): Promise<ProgressAnalysis> {
+      return request<ProgressAnalysis>(`${API}/progress/analysis`);
     },
     record(input: {
       skill?: string;
