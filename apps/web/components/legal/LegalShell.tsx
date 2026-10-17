@@ -131,7 +131,7 @@ export default function LegalShell({
         </main>
 
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-6 text-[11px] text-muted">
-          <span>Â© 2026 ASSET AI.</span>
+          <span>© 2026 ASSET AI.</span>
           <span className="flex items-center gap-4">
             <a href="/about" className="transition hover:text-foreground">
               About

@@ -11,7 +11,7 @@
  * keyframes live in globals.css as `--animate-*` tokens) and the OS
  * "prefers-reduced-motion" global override neutralises everything. The only
  * JS-driven pieces are the scroll reveals, the count-ups and the self-playing
- * hero demo â€” each of which checks the reduced-motion media query itself and
+ * hero demo — each of which checks the reduced-motion media query itself and
  * falls back to a static final state.
  */
 
@@ -282,8 +282,180 @@ function SectionRail() {
   );
 }
 
+/**
+ * The page's living background: a fixed layer behind every section whose grid
+ * drifts as you scroll (modulo the 46px pattern so it never shows an edge),
+ * with glows that trail the reader and particles rising through the frame.
+ * Sections dressed with the translucent `veil` token let it peek through.
+ */
+const RISING_DOTS = [
+  { start: 8, delay: '0s', size: 'h-1 w-1', tone: 'bg-brand-ink/40' },
+  { start: 24, delay: '-4s', size: 'h-1.5 w-1.5', tone: 'bg-accent-ink/30' },
+  { start: 46, delay: '-9s', size: 'h-1 w-1', tone: 'bg-brand-ink/30' },
+  { start: 63, delay: '-2s', size: 'h-1 w-1', tone: 'bg-accent-ink/40' },
+  { start: 78, delay: '-11s', size: 'h-1.5 w-1.5', tone: 'bg-brand-ink/25' },
+  { start: 91, delay: '-6s', size: 'h-1 w-1', tone: 'bg-accent-ink/30' },
+];
+
+function ScrollBackdrop() {
+  const reduce = usePrefersReducedMotion();
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const glowA = useRef<HTMLDivElement | null>(null);
+  const glowB = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (reduce) return;
+    const update = () => {
+      const y = window.scrollY;
+      if (gridRef.current) {
+        // Scrolling drags the grid with the page, slightly slower — the classic
+        // "live surface" feel without ever exposing a seam.
+        gridRef.current.style.transform = `translate3d(0, ${-(y * 0.12) % 46}px, 0)`;
+      }
+      if (glowA.current) {
+        glowA.current.style.transform = `translate3d(0, ${y * 0.07}px, 0)`;
+      }
+      if (glowB.current) {
+        glowB.current.style.transform = `translate3d(0, ${-y * 0.045}px, 0)`;
+      }
+    };
+    window.addEventListener('scroll', update, { passive: true });
+    update();
+    return () => window.removeEventListener('scroll', update);
+  }, [reduce]);
+
+  return (
+    <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+      <div ref={gridRef} className="absolute inset-x-0 -top-12 bottom-[-46px] bg-grid opacity-[0.14]" />
+      <div ref={glowA} className="absolute start-[6%] top-[8%] h-96 w-[34rem] rounded-full bg-brand/10 blur-[140px]" />
+      <div ref={glowB} className="absolute end-[-10%] top-[30%] h-96 w-[26rem] rounded-full bg-accent/10 blur-[140px]" />
+      {!reduce &&
+        RISING_DOTS.map((dot, index) => (
+          <span
+            key={index}
+            className={`absolute bottom-[-4vh] ${dot.size} animate-rise-slow rounded-full ${dot.tone}`}
+            style={{ insetInlineStart: `${dot.start}%`, animationDelay: dot.delay }}
+          />
+        ))}
+    </div>
+  );
+}
+
+/**
+ * Floating capsule header. Transparent at the top of the page; as soon as the
+ * reader scrolls it hardens into glass with a shadow (scroll-reactive chrome).
+ */
+const NAV_LINKS: [string, string][] = [
+  ['How it works', '#pipeline'],
+  ['Capabilities', '#capabilities'],
+  ['For teachers', '#for-teachers'],
+  ['For learners', '#for-students'],
+];
+
+function HeaderBar() {
+  const [scrolled, setScrolled] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  useEffect(() => {
+    const update = () => setScrolled(window.scrollY > 24);
+    update();
+    window.addEventListener('scroll', update, { passive: true });
+    return () => window.removeEventListener('scroll', update);
+  }, []);
+
+  return (
+    <header className="sticky top-0 z-40 px-4 pt-3 sm:px-6">
+      <div
+        className={`relative mx-auto flex h-14 w-full max-w-6xl items-center gap-3 rounded-2xl border px-4 transition-all duration-300 sm:px-5 ${
+          scrolled || menuOpen
+            ? 'border-border bg-glass shadow-xl shadow-black/25 backdrop-blur-xl'
+            : 'border-transparent bg-transparent'
+        }`}
+      >
+        <Brand />
+
+        <nav aria-label="Sections" className="ms-6 hidden flex-1 items-center gap-1 md:flex">
+          {NAV_LINKS.map(([label, href]) => (
+            <a
+              key={href}
+              href={href}
+              className="group relative rounded-xl px-3 py-2 text-xs font-semibold text-muted transition hover:bg-surface-2 hover:text-foreground"
+            >
+              {label}
+              <span
+                aria-hidden="true"
+                className="absolute inset-x-3 -bottom-px h-px origin-left scale-x-0 bg-gradient-to-r from-brand to-accent transition-transform duration-300 group-hover:scale-x-100"
+              />
+            </a>
+          ))}
+        </nav>
+
+        <div className="ms-auto flex items-center gap-2">
+          <Link
+            href="/login"
+            className="hidden rounded-xl px-3 py-2 text-xs font-semibold text-muted transition hover:text-foreground sm:block"
+          >
+            Sign in
+          </Link>
+          <Link
+            href="/signup"
+            className="group hidden items-center gap-1.5 rounded-xl bg-gradient-to-r from-brand to-accent px-3.5 py-2 text-xs font-semibold text-white shadow-lg shadow-brand/25 transition hover:shadow-xl hover:shadow-brand/40 sm:inline-flex"
+          >
+            Get started
+            <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+          </Link>
+          <button
+            type="button"
+            aria-expanded={menuOpen}
+            aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+            onClick={() => setMenuOpen((open) => !open)}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-surface text-foreground transition hover:bg-surface-2 md:hidden"
+          >
+            {menuOpen ? '✕' : '☰'}
+          </button>
+        </div>
+
+        {menuOpen && (
+          <nav
+            aria-label="Sections (mobile)"
+            className="absolute inset-x-0 top-16 space-y-1 rounded-2xl border border-border bg-glass p-2 shadow-2xl shadow-black/40 backdrop-blur-xl md:hidden"
+          >
+            {NAV_LINKS.map(([label, href]) => (
+              <a
+                key={href}
+                href={href}
+                onClick={() => setMenuOpen(false)}
+                className="block rounded-xl px-4 py-2.5 text-xs font-semibold text-foreground transition hover:bg-surface-2"
+              >
+                {label}
+              </a>
+            ))}
+            <div className="my-1 border-t border-border" />
+            <div className="flex gap-2 p-1">
+              <Link
+                href="/login"
+                onClick={() => setMenuOpen(false)}
+                className="flex-1 rounded-xl border border-border bg-surface px-3 py-2 text-center text-xs font-semibold text-foreground"
+              >
+                Sign in
+              </Link>
+              <Link
+                href="/signup"
+                onClick={() => setMenuOpen(false)}
+                className="flex-1 rounded-xl bg-gradient-to-r from-brand to-accent px-3 py-2 text-center text-xs font-semibold text-white"
+              >
+                Get started
+              </Link>
+            </div>
+          </nav>
+        )}
+      </div>
+    </header>
+  );
+}
+
 // ---------------------------------------------------------------------------
-// Self-playing hero demo â€” a scripted tutoring session that loops forever.
+// Self-playing hero demo — a scripted tutoring session that loops forever.
 // The server renders the "finished" conversation so the static output is a
 // sensible fallback (no-JS, screenshots, reduced motion); the client then
 // restarts the loop from the top.
@@ -340,12 +512,12 @@ function LiveHero() {
 
   const status =
     shownStage === 0
-      ? 'Listeningâ€¦'
+      ? 'Listening…'
       : shownStage === 1
-        ? 'Planning at B1â€“B2â€¦'
+        ? 'Planning at B1–B2…'
         : shownStage === 2
           ? 'Task ready'
-          : 'Graded Â· memory updated';
+          : 'Graded · memory updated';
 
   return (
     <div className="relative">
@@ -366,7 +538,7 @@ function LiveHero() {
         aria-hidden="true"
         className="absolute -start-6 bottom-14 hidden animate-float-late items-center gap-1.5 rounded-xl border border-brand-soft bg-brand-soft px-2.5 py-1.5 text-[10px] font-bold text-brand-ink shadow-lg shadow-brand/20 lg:flex"
       >
-        <GraduationCap className="h-3 w-3" aria-hidden="true" />B1â€“B2
+        <GraduationCap className="h-3 w-3" aria-hidden="true" />B1–B2
       </span>
 
       <div className="rounded-3xl border border-border bg-surface p-4 shadow-2xl shadow-black/40">
@@ -431,7 +603,7 @@ function LiveHero() {
               >
                 <CheckCircle2 className="h-4 w-4 text-success" aria-hidden="true" />
                 <span className="text-[11px] font-semibold text-success">
-                  Correct â€” and that order reads naturally too.
+                  Correct — and that order reads naturally too.
                 </span>
               </div>
             </div>
@@ -457,7 +629,7 @@ function LiveHero() {
             tone="brand"
             size="sm"
             label="Sentence structure"
-            hint={shownStage >= 3 ? 'Reviewed again in 3 days' : 'Mastering this skillâ€¦'}
+            hint={shownStage >= 3 ? 'Reviewed again in 3 days' : 'Mastering this skill…'}
           />
         </div>
       </div>
@@ -474,7 +646,7 @@ const PIPELINE = [
     step: '01',
     icon: Wand2,
     title: 'Planner',
-    detail: 'Reads the request, the learnerâ€™s level and what the mastery record says about them.',
+    detail: 'Reads the request, the learner’s level and what the mastery record says about them.',
   },
   {
     step: '02',
@@ -532,7 +704,7 @@ const FEATURES = [
     icon: GraduationCap,
     title: 'Learner-controlled level',
     detail:
-      'Pick A1â€“A2, B1â€“B2 or C1â€“C2 yourself, or hand adaptation back to ASSET. The tutorâ€™s vocabulary and sentence length follow that choice.',
+      'Pick A1–A2, B1–B2 or C1–C2 yourself, or hand adaptation back to ASSET. The tutor’s vocabulary and sentence length follow that choice.',
   },
   {
     icon: BarChart3,
@@ -548,7 +720,7 @@ const FEATURES = [
     icon: Mic,
     title: 'Speak it out loud',
     detail:
-      'Voice input and spoken replies run on the browserâ€™s speech engine â€” answer with your voice when typing is not the point.',
+      'Voice input and spoken replies run on the browser’s speech engine — answer with your voice when typing is not the point.',
     mic: true,
   },
   {
@@ -573,7 +745,7 @@ const FOR_LEARNERS = [
   'Streaks, XP and mastery bars that follow real graded answers',
 ];
 
-/** Card chrome shared by the audience panels â€” a gradient hairline border. */
+/** Card chrome shared by the audience panels — a gradient hairline border. */
 function GradientCard({ children, id }: { children: ReactNode; id?: string }) {
   return (
     <div id={id} className="scroll-mt-24 rounded-3xl bg-gradient-to-b from-brand/40 via-border to-border p-px">
@@ -588,55 +760,15 @@ export default function Home() {
   return (
     <div className="dark min-h-screen bg-background text-foreground">
       <ScrollProgress />
+      <ScrollBackdrop />
       <SectionRail />
 
       {/* ---------------------------------------------------------------- nav */}
-      <header className="sticky top-0 z-40 border-b border-border bg-glass backdrop-blur-xl">
-        <div className="mx-auto flex w-full max-w-6xl items-center gap-4 px-5 py-3 sm:px-8">
-          <Brand />
-          <nav aria-label="Sections" className="hidden flex-1 items-center gap-1 ps-6 md:flex">
-            {[
-              ['How it works', '#pipeline'],
-              ['Capabilities', '#capabilities'],
-              ['For teachers', '#for-teachers'],
-              ['For learners', '#for-students'],
-            ].map(([label, href]) => (
-              <a
-                key={href}
-                href={href}
-                className="rounded-xl px-3 py-2 text-xs font-semibold text-muted transition hover:bg-surface-2 hover:text-foreground"
-              >
-                {label}
-              </a>
-            ))}
-          </nav>
-          <div className="ms-auto flex items-center gap-2">
-            <Link
-              href="/login"
-              className="rounded-xl px-3 py-2 text-xs font-semibold text-muted transition hover:text-foreground"
-            >
-              Sign in
-            </Link>
-            <Link
-              href="/signup"
-              className="group inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-brand to-accent px-3.5 py-2 text-xs font-semibold text-white shadow-lg shadow-brand/25 transition hover:shadow-xl hover:shadow-brand/40"
-            >
-              Get started
-              <ArrowRight
-                className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5"
-                aria-hidden="true"
-              />
-            </Link>
-          </div>
-        </div>
-      </header>
+      <HeaderBar />
 
       {/* -------------------------------------------------------------- hero */}
-      <section className="relative overflow-hidden">
+      <section className="relative z-10 overflow-hidden">
         <div aria-hidden="true" className="absolute inset-0">
-          <ParallaxLayer speed={0.05} className="absolute inset-0">
-            <span className="absolute inset-x-0 -top-16 bottom-0 bg-grid opacity-50 [mask-image:radial-gradient(38rem_28rem_at_50%_0%,black,transparent_78%)]" />
-          </ParallaxLayer>
           <ParallaxLayer speed={0.16} className="absolute -top-52 start-[6%] h-[30rem] w-[42rem]">
             <span className="block h-full w-full animate-aurora rounded-full bg-gradient-to-r from-brand/25 via-accent/10 to-brand/25 blur-[110px]" />
           </ParallaxLayer>
@@ -652,19 +784,40 @@ export default function Home() {
               Autonomous pedagogical agents
             </span>
 
-            <h1 className="mt-6 text-4xl font-black leading-[1.08] tracking-tight sm:text-5xl lg:text-6xl">
-              English practice that
-              <span className="animate-shimmer bg-gradient-to-r from-brand-ink via-accent-ink to-brand-ink bg-[length:200%_auto] bg-clip-text text-transparent">
-                {' '}
-                adapts to the learner
+            <h1 className="text-4xl font-black leading-[1.08] tracking-tight sm:text-5xl lg:text-6xl">
+              <span className="block">The tutor that</span>
+              <span className="relative mt-1 inline-block animate-shimmer bg-gradient-to-r from-brand-ink via-accent-ink to-brand-ink bg-[length:200%_auto] bg-clip-text text-transparent">
+                learns you back.
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 220 12"
+                  preserveAspectRatio="none"
+                  className="pointer-events-none absolute -bottom-2.5 start-0 h-3 w-full"
+                >
+                  <path
+                    d="M3 9 C 42 3, 84 4, 126 6 S 202 9, 217 4"
+                    pathLength={100}
+                    fill="none"
+                    stroke="url(#hero-underline)"
+                    strokeLinecap="round"
+                    strokeDasharray={100}
+                    className="animate-draw"
+                  />
+                  <defs>
+                    <linearGradient id="hero-underline" x1="0" x2="1">
+                      <stop offset="0%" stopColor="var(--color-brand)" />
+                      <stop offset="100%" stopColor="var(--color-accent)" />
+                    </linearGradient>
+                  </defs>
+                </svg>
               </span>
-              , and to the teacher.
             </h1>
 
-            <p className="mt-6 max-w-xl text-sm leading-relaxed text-muted sm:text-base">
-              ASSET pairs an autonomous tutor with a complete classroom toolkit. It plans the next
-              activity from a real mastery record, generates the material, verifies its own work and
-              hands the finished module to the teacher for approval.
+            <p className="mt-7 max-w-xl text-sm leading-relaxed text-muted sm:text-base">
+              Not a chatbot with a syllabus. Four agents run the classroom for you — they plan the
+              next activity from a real mastery record, write it, check their own work against the
+              server-side answer key, and remember every answer you gave. You teach by reviewing;
+              your students learn by doing.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-3">
@@ -689,7 +842,7 @@ export default function Home() {
             <dl className="mt-10 grid max-w-lg grid-cols-3 gap-4 border-t border-border pt-6">
               {[
                 { label: 'Agents in the loop', node: <CountUp to={4} /> },
-                { label: 'CEFR levels served', node: 'A1 â€“ C2' },
+                { label: 'CEFR levels served', node: 'A1 – C2' },
                 { label: 'Answer key', node: 'Server-side only' },
               ].map(({ label, node }) => (
                 <div key={label}>
@@ -709,7 +862,10 @@ export default function Home() {
       </section>
 
       {/* ------------------------------------------------------------ ticker */}
-      <section aria-label="What the agent can generate" className="border-y border-border bg-surface-2 py-5">
+      <section
+        aria-label="What the agent can generate"
+        className="relative z-10 border-y border-border bg-veil py-5"
+      >
         <div className="mx-auto mb-3 w-full max-w-6xl px-5 sm:px-8">
           <p className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted">
             Generated on demand, graded on the server
@@ -735,7 +891,7 @@ export default function Home() {
       </section>
 
       {/* ---------------------------------------------------------- pipeline */}
-      <section id="pipeline" className="relative overflow-hidden border-b border-border bg-background">
+      <section id="pipeline" className="relative z-10 overflow-hidden border-b border-border">
         <ParallaxLayer speed={0.14} className="absolute -start-40 top-1/3 h-96 w-96">
           <span className="block h-full w-full rounded-full bg-brand/10 blur-[130px]" />
         </ParallaxLayer>
@@ -788,14 +944,14 @@ export default function Home() {
             <p className="mt-8 flex items-start gap-2 rounded-2xl border border-border bg-surface-2 p-4 text-[11px] leading-relaxed text-muted">
               <Lock className="mt-0.5 h-4 w-4 shrink-0 text-brand-ink" aria-hidden="true" />
               The agents never rewrite their own source code. Everything they learn is stored as memory
-              and proposed practice â€” improvements to the platform itself arrive as reviewed changes.
+              and proposed practice — improvements to the platform itself arrive as reviewed changes.
             </p>
           </Reveal>
         </div>
       </section>
 
       {/* ------------------------------------------------------ capabilities */}
-      <section id="capabilities" className="mx-auto w-full max-w-6xl px-5 py-16 sm:px-8">
+      <section id="capabilities" className="relative z-10 mx-auto w-full max-w-6xl px-5 py-16 sm:px-8">
         <Reveal>
           <p className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-brand-ink">
             Capabilities
@@ -854,7 +1010,7 @@ export default function Home() {
                     <Mic className="h-4 w-4 text-success" aria-hidden="true" />
                   </span>
                   <span className="rounded-xl border border-border bg-surface-2 px-3 py-1.5 text-[10px] font-mono text-muted">
-                    Listening for your answerâ€¦
+                    Listening for your answer…
                   </span>
                 </div>
               )}
@@ -864,7 +1020,7 @@ export default function Home() {
       </section>
 
       {/* -------------------------------------------------------- audiences */}
-      <section className="border-y border-border bg-surface-2">
+      <section className="relative z-10 border-y border-border bg-veil">
         <div className="mx-auto grid w-full max-w-6xl gap-6 px-5 py-16 sm:px-8 lg:grid-cols-2">
           <GradientCard id="for-teachers">
             <IconTile tone="success" size="lg">
@@ -916,7 +1072,7 @@ export default function Home() {
       </section>
 
       {/* -------------------------------------------------------------- CTA */}
-      <section className="mx-auto w-full max-w-6xl px-5 py-16 sm:px-8">
+      <section className="relative z-10 mx-auto w-full max-w-6xl px-5 py-16 sm:px-8">
         <div className="relative overflow-hidden rounded-3xl border border-border bg-surface p-8 sm:p-12">
           <ParallaxLayer speed={0.18} className="absolute -top-28 start-1/4 h-72 w-[34rem]">
             <span className="block h-full w-full animate-aurora rounded-full bg-gradient-to-r from-brand/25 via-accent/15 to-brand/25 blur-[100px]" />
@@ -955,17 +1111,39 @@ export default function Home() {
       </section>
 
       {/* ----------------------------------------------------------- footer */}
-      <footer className="border-t border-border">
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-5 py-10 sm:px-8 lg:flex-row lg:justify-between">
+      <footer className="relative z-10 overflow-hidden border-t border-border bg-veil">
+        {/* glow hairline replacing a flat border */}
+        <span
+          aria-hidden="true"
+          className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-brand/0 via-brand/60 to-accent/40"
+        />
+        {/* the ghost wordmark */}
+        <p
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-[0.34em] left-1/2 -translate-x-1/2 select-none whitespace-nowrap text-[15vw] font-black leading-[0.78] tracking-tight text-[#94a3b8]/[0.07]"
+        >
+          ASSET&nbsp;AI
+        </p>
+        <div className="relative mx-auto grid w-full max-w-6xl gap-10 px-5 pb-8 pt-12 sm:px-8 lg:grid-cols-[minmax(0,18rem)_1fr]">
           <div className="max-w-sm">
             <Brand />
             <p className="mt-4 text-[11px] leading-relaxed text-muted">
-              An autonomous pedagogical agent for English acquisition â€” planning, generating and
+              An autonomous pedagogical agent for English acquisition — planning, generating and
               verifying practice for every learner in the room.
             </p>
+            <div className="mt-5 inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-[10px] font-semibold text-muted">
+              <span className="relative flex h-1.5 w-1.5">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-70" />
+                <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              </span>
+              All agents live &amp; server-graded
+            </div>
           </div>
 
-          <nav aria-label="Footer" className="grid grid-cols-2 gap-x-10 gap-y-3 text-[11px] sm:grid-cols-4">
+          <nav
+            aria-label="Footer"
+            className="grid grid-cols-2 gap-x-10 gap-y-3 text-[11px] sm:grid-cols-4"
+          >
             {[
               ['Product', [['Capabilities', '#capabilities'], ['Pipeline', '#pipeline']]],
               [
@@ -1017,15 +1195,15 @@ export default function Home() {
             ))}
           </nav>
         </div>
-        <div className="mx-auto w-full max-w-6xl px-5 pb-10 text-center sm:px-8">
-          <p className="border-t border-border pt-5 text-[10px] text-muted">
-            Â© {new Date().getFullYear()} ASSET AI Â· Made with care by Abolfazl Omidiyan
+        <div className="relative mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-3 px-5 pb-10 pt-6 text-[10px] text-muted sm:px-8">
+          <p>
+            © {new Date().getFullYear()} ASSET AI · Made with care by Abolfazl Omidiyan
           </p>
           <a
             href="https://www.linkedin.com/in/abolfazl-omidiyan/"
             target="_blank"
             rel="noopener noreferrer"
-            className="group mt-3 inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-4 py-2 text-xs font-semibold text-foreground transition hover:border-brand/50 hover:shadow-lg hover:shadow-brand/10"
+            className="group inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-4 py-2 text-xs font-semibold text-foreground transition hover:border-brand/50 hover:shadow-lg hover:shadow-brand/10"
           >
             <LinkedInMark className="h-4 w-4 text-brand-ink" />
             Contact me on LinkedIn
