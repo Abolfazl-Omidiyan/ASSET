@@ -7,19 +7,34 @@ Monorepo containing the **Next.js** web app and the **FastAPI** backend.
 
 ## ⚡ Run everything in one attempt (backend + frontend + ngrok)
 
-Copy-paste **one line** into PowerShell. It opens the API (:8000), the web app
-(:3000) and the public ngrok tunnel, each in its own window:
+**Double-click one of the two launchers in this folder** — no console needed:
+
+| File | What it does |
+| --- | --- |
+| `Start-ASSET.exe` | API (:8000) + web (:3000) + your permanent ngrok tunnel, each in its own window. Public URL: `https://cardboard-matter-thespian.ngrok-free.dev` |
+| `Stop-ASSET.exe` | Frees ports 3000/8000 and stops ngrok |
+
+Prefer a domain override? Run `Start-ASSET.exe OTHER-DOMAIN.ngrok-free.app` from a terminal.
+
+> On startup the launchers pass `-NoAdmin` (no auto-granted admin — safe for
+> public links). For trusted local admin bootstrap, set the environment
+> variable `ASSET_ADMIN_EMAIL=you@x.com` before launching. If a window ever
+> flashes and nothing starts, check `%LOCALAPPDATA%\Temp\asset_launcher_diag.txt`.
+> Source: `scripts\launcher\AssetLauncher.cs` (rebuildable with the
+> `csc.exe` command shown at the top of that file).
+
+Console equivalent (same result, script directly):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File C:\ASSET\scripts\start-asset.ps1 -Domain YOUR-DOMAIN.ngrok-free.app
+powershell -ExecutionPolicy Bypass -File C:\ASSET\scripts\start-asset.ps1 -Domain cardboard-matter-thespian.ngrok-free.dev
 ```
 
 | Want to change something? | Command |
 | --- | --- |
 | No public link yet (localhost only) | `powershell -ExecutionPolicy Bypass -File C:\ASSET\scripts\start-asset.ps1 -NoTunnel` |
 | Ports still busy from a previous run | add `-Clean` |
-| Share publicly **safely** (no auto-granted admin) | add `-AdminEmail ""` |
-| Stop everything (frees 3000/8000, kills ngrok) | `powershell -ExecutionPolicy Bypass -File C:\ASSET\scripts\stop-asset.ps1` |
+| Share publicly **safely** (no auto-granted admin) | add `-AdminEmail ""` (or use the exe) |
+| Stop everything (frees 3000/8000, kills ngrok) | double-click `Stop-ASSET.exe` |
 
 Prefer the manual way? The same thing as three commands in one paste:
 

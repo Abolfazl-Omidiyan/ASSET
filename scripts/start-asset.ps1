@@ -22,8 +22,13 @@ param(
     [string]$Domain = $env:ASSET_PUBLIC_DOMAIN,
 
     # Email auto-promoted to admin. Pass "" when sharing the link publicly so a
-    # stranger cannot sign up with this address and become an admin.
+    # stranger cannot sign up with this address and become an admin. Programs
+    # spawning this script pass -NoAdmin instead (empty args can be lost there).
     [string]$AdminEmail = "admin@asset.local",
+
+    # Equivalent of -AdminEmail "" — no admin auto-grant at all (safe default
+    # for public links; promote admins with `python -m app.cli promote` later).
+    [switch]$NoAdmin,
 
     # Skip the public tunnel entirely (localhost only).
     [switch]$NoTunnel,
@@ -62,6 +67,8 @@ if ($Clean) {
     }
     Write-Host "Freed ports 3000 and 8000." -ForegroundColor DarkGray
 }
+
+if ($NoAdmin) { $AdminEmail = "" }
 
 # 1) Backend
 $apiCmd = "cd '$api'; `$env:ADMIN_EMAILS='$AdminEmail'; python -m uvicorn app.main:app --port 8000"
