@@ -1,3 +1,17 @@
+---
+title: ASSET AI
+emoji: 🎓
+colorFrom: indigo
+colorTo: purple
+sdk: docker
+app_port: 7860
+pinned: false
+short_description: "The tutor that learns you back — AI English learning platform."
+---
+
+<!-- The YAML block above is the metadata Hugging Face Spaces reads to build this
+     repo as a Docker Space (see docs/DEPLOY_HF_SPACES.md). It is harmless here. -->
+
 # ASSET — Autonomous English Learning Platform
 
 ASSET turns a teacher's prompt into customized lessons, games and exams, and gives
@@ -51,6 +65,15 @@ First time on this machine? Run the one-time installs first: backend
 (`winget install --id Ngrok.Ngrok -e`, authtoken, permanent domain) in
 [Sharing publicly](#sharing-publicly-with-a-permanent-url-ngrok).
 Full details live in [Everyday startup](#everyday-startup-windows).
+
+## Cloud deployment (free, 24/7-ish)
+
+The whole platform can run on a free **Hugging Face Space** (Docker SDK):
+one container serves the Next.js web app on the public URL and the FastAPI
+API behind it. Real visitor data collection and 2-day-sleep behavior are
+documented in **[docs/DEPLOY_HF_SPACES.md](docs/DEPLOY_HF_SPACES.md)** — it
+covers Space creation, the required secrets/variables, the `git push hf`
+deploy loop, and how to keep research data safe (export or free Postgres).
 
 ## Repository layout
 

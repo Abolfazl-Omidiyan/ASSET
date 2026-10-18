@@ -1,0 +1,5 @@
+# Cross-platform line-ending guarantees (mixed Windows/Linux repo).
+# Shell scripts are executed inside Linux containers — they must be LF.
+*.sh    text eol=lf
+*.bat   text eol=crlf
+*.ps1   text eol=crlf
