@@ -1,7 +1,6 @@
-# ASSET AI — Hugging Face Spaces (Docker SDK)
-# One container: FastAPI backend (127.0.0.1:8000, internal) + Next.js web
-# (0.0.0.0:7860, the port HF Spaces proxies to the public URL). Build context
-# is the repo root; `app_port: 7860` in README.md must match the PORT here.
+# ASSET AI — single Docker container (works on Render free tier and any
+# Docker PaaS). FastAPI backend on 127.0.0.1:8000 (internal) + Next.js web
+# on 0.0.0.0:$PORT (the platform-assigned public port; 7860 fallback).
 
 # ---------- Stage 1: build the Next.js standalone bundle ----------
 FROM node:22-bookworm-slim AS web-builder

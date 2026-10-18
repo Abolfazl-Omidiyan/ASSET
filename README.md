@@ -1,17 +1,3 @@
----
-title: ASSET AI
-emoji: 🎓
-colorFrom: indigo
-colorTo: purple
-sdk: docker
-app_port: 7860
-pinned: false
-short_description: "The tutor that learns you back — AI English learning platform."
----
-
-<!-- The YAML block above is the metadata Hugging Face Spaces reads to build this
-     repo as a Docker Space (see docs/DEPLOY_HF_SPACES.md). It is harmless here. -->
-
 # ASSET — Autonomous English Learning Platform
 
 ASSET turns a teacher's prompt into customized lessons, games and exams, and gives
@@ -66,14 +52,16 @@ First time on this machine? Run the one-time installs first: backend
 [Sharing publicly](#sharing-publicly-with-a-permanent-url-ngrok).
 Full details live in [Everyday startup](#everyday-startup-windows).
 
-## Cloud deployment (free, 24/7-ish)
+## Cloud deployment (free tier)
 
-The whole platform can run on a free **Hugging Face Space** (Docker SDK):
-one container serves the Next.js web app on the public URL and the FastAPI
-API behind it. Real visitor data collection and 2-day-sleep behavior are
-documented in **[docs/DEPLOY_HF_SPACES.md](docs/DEPLOY_HF_SPACES.md)** — it
-covers Space creation, the required secrets/variables, the `git push hf`
-deploy loop, and how to keep research data safe (export or free Postgres).
+The whole platform runs as one Docker container: the Next.js web app serves the
+public URL and proxies `/api/*` to the FastAPI API behind it. On the free
+**Render** web service (Docker runtime, no card required) this deploys with
+GitHub auto-deploy. See
+**[docs/DEPLOY_RENDER.md](docs/DEPLOY_RENDER.md)** — it covers the GitHub
+push, the required environment variables, the free-Postgres (`DATABASE_URL`)
+needed because the free tier's disk is ephemeral, and the release loop
+(`git commit` + `git push` → auto-deploy).
 
 ## Repository layout
 

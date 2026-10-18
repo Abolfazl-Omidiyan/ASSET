@@ -1,0 +1,132 @@
+# Deploy ASSET AI free on Render (24/7-ish public URL)
+
+One **Docker web service on Render's free tier** runs the whole platform:
+the Next.js web app serves the public HTTPS URL and proxies `/api/*` to the
+FastAPI API inside the same container. No credit card required.
+
+```
+Browser ──► Next.js standalone server (0.0.0.0:$PORT)  ← Render's public URL
+              └─ /api/* rewrite ──► uvicorn FastAPI (127.0.0.1:8000)
+                                       └─ Postgres (free Neon/Supabase) or SQLite
+```
+
+`Dockerfile` (repo root) builds it; `docker/space/start.sh` runs it. The
+backend already ships the Postgres driver (`psycopg[binary]`), so a server
+database is just an env var away.
+
+Free-tier facts (verified Oct 2026):
+- 512 MB RAM, **750 instance hours / month** — one always-available service
+  fits within a month.
+- **Sleeps after 15 minutes** without traffic; next visitor waits ~1 minute.
+- **Ephemeral disk** — the container's SQLite file is wiped on every
+  spin-down/restart. That's why Step 2 (free Postgres) is not optional if the
+  platform is used by real people or collects research data.
+
+> Hugging Face note: creating *Docker Spaces* now requires the paid PRO plan
+> ($9/mo). Gradio/Static Spaces are free, but don't fit this app's Next.js +
+> FastAPI stack. The container above works on Render (primary), Railway
+> ($5/mo trial → Hobby) and any Docker host, including an Oracle Cloud
+> Always-Free VM for true 24/7.
+
+---
+
+## Step 1 — Put the code on GitHub (one-time)
+
+1. Create an empty repo: <https://github.com/new> (Private works).
+2. From `C:\ASSET`:
+
+```powershell
+git remote add github https://github.com/<user>/<repo>.git
+git push -u github master
+```
+
+(HTTPS password = a GitHub token from `github.com/settings/tokens`. Or paste
+the repo URL plus a token to your assistant and let it push.)
+
+## Step 2 — Create a free Postgres (one-time, ~3 minutes)
+
+Free tiers with no card and no expiry: **Neon** (<https://neon.tech>) or
+**Supabase** (<https://supabase.com>). Create a database and copy its
+connection string, e.g.:
+
+```
+postgresql+psycopg://user:pass@host/dbname
+```
+
+(Supabase's URL works with `+psycopg`; Neon's is the same shape.)
+
+This is where user data, conversations, agent runs, and research exports live.
+Do **not** use Render's own free Postgres — it expires after 30 days.
+
+## Step 3 — Create the Render web service (~5 minutes)
+
+1. <https://dashboard.render.com> → sign in **with GitHub** → allow access to
+   the repo.
+2. **New → Web Service** → pick the repo:
+   - **Runtime**: Docker
+   - **Instance**: **Free**
+   - **Health Check Path**: `/`
+3. **Environment variables** (from your local `apps/api/.env` — same values
+   live on the server):
+
+| Type | Key | Value |
+| --- | --- | --- |
+| Secret-ish env | `SECRET_KEY` | a fresh 32-byte hex string (`python -c "import secrets; print(secrets.token_hex(32))"`) |
+| Secret-ish env | `AI_API_KEY` | your LLM provider key |
+| Env | `AI_BASE_URL` | same as your local `.env` |
+| Env | `AI_MODEL_NAME` | same as your local `.env` |
+| Env | `AI_DISABLE_THINKING` | same as your local `.env` |
+| Env | `DATABASE_URL` | the Step 2 Postgres URL |
+| Env | `ADMIN_EMAILS` | your email — the first signup with it becomes admin |
+| Env | `ENVIRONMENT` | `production` |
+| Env | `DEBUG` | `false` |
+| Env | `COOKIE_SECURE` | `true` (public URL is HTTPS) |
+
+4. Click **Create Web Service**. First build takes ~7–10 minutes (npm ci +
+   Next build + pip install + image assembly), then the URL appears:
+   `https://<service-name>.onrender.com`.
+
+## Step 4 — First look & content
+
+- Open the URL → **Sign up** with the `ADMIN_EMAILS` email → that account is
+  admin on the cloud instance (promote others via the dashboard later).
+- This instance starts with an **empty database** — your local `asset.db`
+  never leaves your PC (the deploy context excludes it by design).
+- Create teacher/class content there as needed.
+
+## Step 5 — The everyday dev loop from your PC
+
+```powershell
+# Develop and test locally, exactly like before:
+C:\ASSET\Start-ASSET.exe
+
+# Ship a change:
+git add -A
+git commit -m "your change"
+git push github master        # Render auto-rebuilds and re-releases
+```
+
+---
+
+## Notes & troubleshooting
+
+| Symptom | Cause / fix |
+| --- | --- |
+| First visit hangs ~1 minute | Normal: a free service wakes when it has been asleep for 15+ minutes. Optional: ping the URL every 5 minutes with a free uptime monitor (e.g. UptimeRobot) to keep it awake in the 750-hour allowance. |
+| Logs show `ERROR: SECRET_KEY is missing` | `ENVIRONMENT=production` without a real `SECRET_KEY` — add the secret, then **Manual Deploy → Deploy latest commit**. |
+| AI replies fail with auth errors | `AI_API_KEY` / `AI_BASE_URL` mismatch with the provider. |
+| Data vanished after redeploy | `DATABASE_URL` not set (SQLite in-container). Set it and re-run; the Postgres must house the data from that point forward. |
+| Build OOM in Logs (`heap out of memory`) | Rare on 512 MB — retry once; if persistent, set `NODE_OPTIONS=--max-old-space-size=2560` on the build command in the Dockerfile, or switch to a GitHub Actions image build + Render "Deploy from image registry". |
+| Two services wanted (web + API separate) | Keep one container: the free plan budgets **750 total hours per workspace**, and two 24/7 services would need 1440. |
+
+## Security & research notes
+
+- Passwords stay bcrypt-hashed; refresh tokens stay httpOnly cookies; admin
+  surfaces and audit trails behave as documented in `docs/ADMIN.md`.
+- `ADMIN_EMAILS` grants admin to the first signup with that address — keep it
+  to your email while the URL is publicly shared.
+- Everything participants do on the public instance is research data in the
+  released Postgres: apply the publishing-ethics notes in `docs/ADMIN.md`
+  (anonymized `?anonymize=true` export available in Admin ▸ Research).
+- Voice (microphone) needs Chrome/Edge + HTTPS — the `onrender.com` URL is
+  HTTPS already, so users just allow the mic in their browser.
