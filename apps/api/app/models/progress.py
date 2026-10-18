@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -32,7 +32,7 @@ class Attempt(Base):
     )
     skill: Mapped[str | None] = mapped_column(String(100), nullable=True)
     given_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
-    is_correct: Mapped[bool] = mapped_column(Integer, default=0, nullable=False)
+    is_correct: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
 
 
