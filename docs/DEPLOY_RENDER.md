@@ -40,8 +40,12 @@ git remote add github https://github.com/<user>/<repo>.git
 git push -u github master
 ```
 
-(HTTPS password = a GitHub token from `github.com/settings/tokens`. Or paste
-the repo URL plus a token to your assistant and let it push.)
+> **Token gotcha:** the repo includes `.github/workflows/ci.yml`, so a classic
+> Personal Access Token must have **both** `repo` and `workflow` scopes
+> (token settings → enable `workflow`), or GitHub rejects the push with
+> *"refusing to allow a Personal Access Token to create or update workflow"*.
+> Fine-grained tokens: give the repo **Contents** and **Workflows**
+> read/write permissions.
 
 ## Step 2 — Create a free Postgres (one-time, ~3 minutes)
 
@@ -53,7 +57,12 @@ connection string, e.g.:
 postgresql+psycopg://user:pass@host/dbname
 ```
 
-(Supabase's URL works with `+psycopg`; Neon's is the same shape.)
+> **Scheme gotcha:** Neon/Supabase hand you a `postgresql://...` URL — the
+> backend runs on the `psycopg` (v3) driver, which SQLAlchemy only picks when
+> the scheme is `postgresql+psycopg://`. Insert `+psycopg` after
+> `postgresql:` before pasting it into any `DATABASE_URL`. The container's
+> boot script checks migrations and exits with this exact hint if the scheme
+> is wrong.
 
 This is where user data, conversations, agent runs, and research exports live.
 Do **not** use Render's own free Postgres — it expires after 30 days.
@@ -116,6 +125,8 @@ git push github master        # Render auto-rebuilds and re-releases
 | Logs show `ERROR: SECRET_KEY is missing` | `ENVIRONMENT=production` without a real `SECRET_KEY` — add the secret, then **Manual Deploy → Deploy latest commit**. |
 | AI replies fail with auth errors | `AI_API_KEY` / `AI_BASE_URL` mismatch with the provider. |
 | Data vanished after redeploy | `DATABASE_URL` not set (SQLite in-container). Set it and re-run; the Postgres must house the data from that point forward. |
+| Logs show migrations failing or `Can't load plugin: sqlalchemy.dialects:postgresql` | `DATABASE_URL` uses plain `postgresql://` — the required scheme is `postgresql+psycopg://`. The boot script exits with this hint and does not start the API on a broken schema (tables otherwise 500 on every endpoint). |
+| Schema missing on a fresh server DB | Migrations run on every container boot (`alembic upgrade head`, 6 revisions → 15 tables). They appear in Logs as "Running Alembic migrations". |
 | Build OOM in Logs (`heap out of memory`) | Rare on 512 MB — retry once; if persistent, set `NODE_OPTIONS=--max-old-space-size=2560` on the build command in the Dockerfile, or switch to a GitHub Actions image build + Render "Deploy from image registry". |
 | Two services wanted (web + API separate) | Keep one container: the free plan budgets **750 total hours per workspace**, and two 24/7 services would need 1440. |
 
