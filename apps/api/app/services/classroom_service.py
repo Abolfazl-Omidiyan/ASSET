@@ -275,7 +275,7 @@ def list_student_assignments(db: Session, learner: User) -> list[AssignmentForSt
 def class_analytics(db: Session, teacher: User, class_id: int) -> ClassAnalytics:
     classroom = _require_owner(db, class_id, teacher)
 
-    learner_ids = list(
+    learner_ids = sorted(
         db.scalars(select(Enrollment.learner_id).where(Enrollment.class_id == class_id)).all()
     )
     assignments = db.scalars(
@@ -333,7 +333,7 @@ def class_analytics(db: Session, teacher: User, class_id: int) -> ClassAnalytics
                     attempts=sum(r.attempts for r in rows),
                 )
             )
-        skills.sort(key=lambda s: s.attempts, reverse=True)
+        skills.sort(key=lambda s: (-s.attempts, s.skill))
 
         users = {
             u.id: u
@@ -358,7 +358,12 @@ def class_analytics(db: Session, teacher: User, class_id: int) -> ClassAnalytics
             )
             if n >= AT_RISK_MIN_ATTEMPTS and acc < AT_RISK_ACCURACY:
                 rows = per_learner.get(learner_id, [])
-                weakest = min(rows, key=lambda r: r.score).skill if rows else None
+                # Lowest score wins; equal scores go to the skill with the most
+                # practice (more evidence of struggle) so the answer is the same
+                # on SQLite and Postgres, where row order is not guaranteed.
+                weakest = (
+                    min(rows, key=lambda r: (r.score, -r.attempts)).skill if rows else None
+                )
                 at_risk.append(
                     AtRiskStudent(
                         learner_id=learner_id,
@@ -368,7 +373,7 @@ def class_analytics(db: Session, teacher: User, class_id: int) -> ClassAnalytics
                         weakest_skill=weakest,
                     )
                 )
-        at_risk.sort(key=lambda s: s.accuracy)
+        at_risk.sort(key=lambda s: (s.accuracy, s.learner_id))
 
     # Hardest items: lowest accuracy first across assigned modules.
     hardest: list[ItemDifficulty] = []
@@ -401,7 +406,7 @@ def class_analytics(db: Session, teacher: User, class_id: int) -> ClassAnalytics
                     accuracy=int(round(correct / len(tries) * 100)),
                 )
             )
-        hardest.sort(key=lambda i: (i.accuracy, -i.attempts))
+        hardest.sort(key=lambda i: (i.accuracy, -i.attempts, i.question_id))
         hardest = hardest[:8]
 
     return ClassAnalytics(

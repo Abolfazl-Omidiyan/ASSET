@@ -191,8 +191,28 @@ async def test_classroom_authorization(client, teacher_token, learner_token):
     assert (await client.get(f"{API}/classes")).status_code == 401
 
 
-async def test_analytics_flags_at_risk_learners(client, teacher_token, learner_token):
+async def test_analytics_flags_at_risk_learners(client, teacher_token):
     h_teacher = {"Authorization": f"Bearer {teacher_token}"}
+    # A learner created only for this test: the shared class-wide fixture
+    # learner accumulates mastery from every other test in the session, which
+    # makes "weakest skill" assertions depend on cross-test state. A fresh
+    # learner's attempts here are the only mastery rows, so the result does not
+    # depend on DB row ordering (SQLite vs Postgres).
+    await client.post(
+        f"{API}/auth/signup",
+        json={
+            "name": "at-risk learner",
+            "email": "at_risk_learner@test.io",
+            "password": "password123",
+            "role": "learner",
+        },
+    )
+    learner_token = (
+        await client.post(
+            f"{API}/auth/login",
+            json={"email": "at_risk_learner@test.io", "password": "password123"},
+        )
+    ).json()["tokens"]["access_token"]
     h_learner = {"Authorization": f"Bearer {learner_token}"}
     module_id = _seed_published_module(owner_email="teacher@test.io", n_questions=4)
 
