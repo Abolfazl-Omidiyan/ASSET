@@ -256,16 +256,20 @@ def run_evals(
                 role=case.p_role,
             )
         except Exception as exc:  # provider errors must not abort the suite
-            results.append(
-                EvalRun(
-                    case_id=case.id,
-                    passed=False,
-                    score=0.0,
-                    checks=json.dumps(
-                        [{"check": "turn_completed", "passed": False, "detail": f"agent error: {exc}"}]
-                    ),
-                )
+            # The failure IS evidence: persist it as a failed run, exactly like
+            # any other case, so the trend shows the outage instead of losing
+            # the suite to it. (The row must join the session — a detached,
+            # unsan'd EvalRun crashes the post-commit refresh.)
+            run = EvalRun(
+                case_id=case.id,
+                passed=False,
+                score=0.0,
+                checks=json.dumps(
+                    [{"check": "turn_completed", "passed": False, "detail": f"agent error: {exc}"}]
+                ),
             )
+            db.add(run)
+            results.append(run)
             continue
 
         checks: list[dict[str, Any]] = []

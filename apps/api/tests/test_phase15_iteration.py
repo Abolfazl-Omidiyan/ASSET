@@ -271,6 +271,38 @@ async def test_evals_unknown_batch_404(client, teacher_token):
     assert res.status_code == 404
 
 
+async def test_evals_records_provider_errors(client, teacher_token, monkeypatch):
+    """A broken provider must become recorded failing evidence, not a crash.
+
+    Regression: error-path rows were left detached from the session, so the
+    post-commit refresh blew up with InvalidRequestError and whole batches
+    died the moment the model endpoint was unavailable.
+    """
+    from app.agents.providers import AgentError
+    from app.services import evals_service
+
+    def broken_turn(**kwargs):
+        raise AgentError("LLM provider error: model endpoint retired")
+
+    monkeypatch.setattr(evals_service.orchestrator, "structured_turn", broken_turn)
+
+    res = await client.post(
+        f"{API}/agents/evals/run", json={"limit": 2}, headers=_H(teacher_token)
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["runs"] == 2
+    assert body["passed"] == 0
+    assert body["avg_score"] == 0.0
+
+    summary = (await client.get(f"{API}/agents/evals/summary", headers=_H(teacher_token))).json()
+    agent_error_rows = [
+        r for r in summary["recent"]
+        if any(c["detail"].startswith("agent error") for c in r["checks"])
+    ]
+    assert len(agent_error_rows) == 2
+
+
 # --- 8D feedback + reflection ---------------------------------------------------
 
 
