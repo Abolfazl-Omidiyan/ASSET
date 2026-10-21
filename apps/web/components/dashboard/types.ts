@@ -2,7 +2,7 @@
 
 import type { LucideIcon } from "lucide-react";
 
-import type { PublicQuiz } from "@/lib/api";
+import type { LessonPlanInfo, PublicQuiz } from "@/lib/api";
 
 export type DashboardTab = "hub" | "library" | "companion" | "progress" | "profile" | "settings";
 
@@ -39,7 +39,8 @@ export interface ChatMessageItem {
   sender: string;
   text: string;
   quiz?: PublicQuiz;
-  /** Coarse display hint: "quiz" | "game" | "image" — drives the bubble chrome. */
+  plan?: LessonPlanInfo;
+  /** Coarse display hint: "quiz" | "game" | "image" | "lesson_plan" — drives the bubble chrome. */
   kind?: string | null;
   /** Image the user attached (data URL) — rendered as a thumbnail. */
   attachment?: { name: string; url: string };

@@ -194,6 +194,7 @@ export default function DashboardPage() {
               text: h.text,
               kind: h.kind ?? null,
               quiz: h.quiz ?? undefined,
+              plan: h.plan ?? undefined,
             }))
           : [{ id: makeMessageId(), sender: 'ai', text: 'Welcome back! What would you like to practice?' }],
       );
@@ -378,6 +379,27 @@ export default function DashboardPage() {
             m.id === streamId
               ? { ...m, kind, quiz: { ...quiz, questions: [...quiz.questions] } }
               : m,
+          );
+        });
+      },
+      onPlan: (plan) => {
+        const streamId = streamingIdRef.current;
+        if (!streamId) return;
+        setMessages((prev) => {
+          if (!prev.some((m) => m.id === streamId)) {
+            return [
+              ...prev,
+              {
+                id: streamId,
+                sender: 'ai',
+                text: plan.text_response || plan.title,
+                kind: 'lesson_plan',
+                plan,
+              },
+            ];
+          }
+          return prev.map((m) =>
+            m.id === streamId ? { ...m, kind: 'lesson_plan', plan } : m,
           );
         });
       },

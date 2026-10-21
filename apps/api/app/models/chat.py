@@ -36,3 +36,5 @@ class ChatHistory(Base):
     quiz_group: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     quiz_title: Mapped[str | None] = mapped_column(String(200), nullable=True)
     quiz_kind: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Whole lesson-plan documents the plan card can be rebuilt from on reload.
+    plan_json: Mapped[str | None] = mapped_column(Text, nullable=True)

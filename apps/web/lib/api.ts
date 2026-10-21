@@ -151,6 +151,7 @@ export interface TutorReply {
   sender: string;
   text: string;
   quiz: PublicQuiz | null;
+  plan?: LessonPlanInfo | null;
   meta?: Record<string, unknown> | null;
 }
 
@@ -173,10 +174,12 @@ export interface ChatMessage {
   sender: string;
   text: string;
   created_at?: string | null;
-  /** Coarse display hint: "text" | "quiz" | "game" | "image" (agent bubbles). */
+  /** Coarse display hint: "text" | "quiz" | "game" | "image" | "lesson_plan" (agent bubbles). */
   kind?: string | null;
   /** The interactive card rebuilt from practice history, when applicable. */
   quiz?: PublicQuiz | null;
+  /** The lesson-plan document, when this bubble introduced a plan. */
+  plan?: LessonPlanInfo | null;
 }
 
 /** An image the learner attaches to a chat turn (data URL). */
@@ -567,8 +570,41 @@ export interface StreamHandlers {
   onStatus?: (text: string) => void;
   onDelta?: (text: string) => void;
   onQuiz?: (quiz: PublicQuiz) => void;
+  onPlan?: (plan: LessonPlanInfo) => void;
   onDone?: (text: string) => void;
   onError?: (message: string, code?: string) => void;
+}
+
+/** One stage of a teacher lesson plan (chat plan card). */
+export interface PlanStageInfo {
+  name: string;
+  interaction?: string;
+  minutes?: number | null;
+  teacher_action?: string;
+  learner_activity?: string;
+  instructions?: string[];
+}
+
+export interface PlanProblemInfo {
+  problem: string;
+  fallback: string;
+}
+
+/** The teacher lesson-plan document (API `LessonPlan`). */
+export interface LessonPlanInfo {
+  title: string;
+  description?: string;
+  text_response?: string;
+  kind: "lesson_plan";
+  level?: string;
+  duration_minutes?: number | null;
+  objectives?: string[];
+  materials?: string[];
+  stages?: PlanStageInfo[];
+  board_plan?: string[];
+  assessment?: string[];
+  anticipated_problems?: PlanProblemInfo[];
+  extension?: string[];
 }
 
 const API = "/api/v1";
@@ -637,6 +673,7 @@ async function streamRequest(
       if (event === "status") handlers.onStatus?.(String(data.text ?? ""));
       else if (event === "delta") handlers.onDelta?.(String(data.text ?? ""));
       else if (event === "quiz") handlers.onQuiz?.(data as unknown as PublicQuiz);
+      else if (event === "plan") handlers.onPlan?.(data as unknown as LessonPlanInfo);
       else if (event === "done") handlers.onDone?.(String(data.text ?? ""));
       else if (event === "error")
         handlers.onError?.(String(data.detail ?? "Agent error"), data.code as string | undefined);

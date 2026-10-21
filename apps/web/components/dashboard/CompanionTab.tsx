@@ -12,6 +12,7 @@ import type { RefObject } from "react";
 import { motion } from "framer-motion";
 import ReactMarkdown from "react-markdown";
 import {
+  BookOpen,
   Check,
   Clock,
   Gamepad2,
@@ -32,6 +33,7 @@ import {
 } from "lucide-react";
 
 import WordOrderGame from "@/components/WordOrderGame";
+import LessonPlanCard from "@/components/LessonPlanCard";
 import { api, type PublicQuiz, type SessionSummary } from "@/lib/api";
 import {
   createRecognition,
@@ -106,6 +108,8 @@ function kindBadge(kind?: string | null) {
       return { icon: ListChecks, label: "Practice quiz" };
     case "image":
       return { icon: ImageIcon, label: "Photo practice" };
+    case "lesson_plan":
+      return { icon: BookOpen, label: "Lesson plan" };
     default:
       return null;
   }
@@ -184,6 +188,7 @@ export default function CompanionTab({
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const wasTypingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   // Google-Translate-style dictation state: accumulate finished fragments so a
   // breath pause never ends the turn mid-sentence; the recogniser only closes
   // after a quiet stretch, then everything captured is sent as one message.
@@ -245,6 +250,14 @@ export default function CompanionTab({
     },
     [],
   );
+
+  // A cleared composer (message sent or prefilled prompt swapped out) shrinks
+  // back to its single-line height.
+  useEffect(() => {
+    if (!inputMessage && composerRef.current) {
+      composerRef.current.style.height = "";
+    }
+  }, [inputMessage]);
 
   // Read the finished reply aloud once the stream stops.
   useEffect(() => {
@@ -658,6 +671,8 @@ export default function CompanionTab({
                       </div>
                     )}
 
+                    {msg.plan && <LessonPlanCard plan={msg.plan} />}
+
                     {!isTeacher && msg.sender !== "user" && (
                       <div className="mt-3 flex items-center gap-1.5 border-t border-border pt-2.5">
                         <span className="me-1 text-[9px] font-semibold uppercase tracking-wider text-muted">
@@ -908,18 +923,31 @@ export default function CompanionTab({
             >
               <Paperclip className="h-4 w-4" aria-hidden="true" />
             </button>
-            <input
-              type="text"
+            <textarea
+              ref={composerRef}
+              rows={1}
               value={inputMessage}
-              onChange={(e) => onInputChange(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && onSend()}
+              onChange={(e) => {
+                onInputChange(e.target.value);
+                // Auto-grow with the content (capped by max-h via inline clamp).
+                e.target.style.height = "auto";
+                e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`;
+              }}
+              onKeyDown={(e) => {
+                // Enter sends; Shift+Enter inserts a newline so teachers can
+                // structure multi-line briefs (lesson plans, feedback notes).
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  onSend();
+                }
+              }}
               aria-label={isTeacher ? "Message the teaching assistant" : "Message the AI companion"}
               placeholder={
                 isTeacher
                   ? "Ask your assistant to draft a lesson, a quiz or feedback…"
                   : "Ask anything — tap the mic for hands-free speaking, or tap & hold to talk…"
               }
-              className="flex-1 rounded-xl border border-border bg-background px-4 py-2.5 text-xs text-foreground outline-none transition placeholder:text-muted focus:border-brand"
+              className="max-h-32 flex-1 resize-none rounded-xl border border-border bg-background px-4 py-2.5 text-xs leading-relaxed text-foreground outline-none transition placeholder:text-muted focus:border-brand"
             />
 
             {mounted && canSynthesise && (

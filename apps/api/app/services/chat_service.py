@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.models.chat import ChatHistory
 from app.models.practice import PracticeQuestion
+from app.schemas.agent import LessonPlan
 from app.schemas.chat import ChatMessageOut, SessionSummary
 
 # Display kinds for rich bubbles. ``kind`` on the message hints at what produced
@@ -18,6 +19,7 @@ KIND_TEXT = "text"
 KIND_QUIZ = "quiz"
 KIND_GAME = "game"
 KIND_IMAGE = "image"
+KIND_PLAN = "lesson_plan"
 
 
 def list_sessions(db: Session, learner_id: int) -> list[SessionSummary]:
@@ -75,6 +77,12 @@ def get_history(db: Session, learner_id: int, session_id: str) -> list[ChatMessa
                     list(group_rows),
                     r.quiz_kind or "mcq",
                 )
+        plan = None
+        if r.sender == "agent" and r.plan_json:
+            try:
+                plan = LessonPlan.model_validate_json(r.plan_json)
+            except ValueError:
+                plan = None  # a malformed stored plan still shows its text bubble
         out.append(
             ChatMessageOut(
                 sender=("ai" if r.sender == "agent" else r.sender),
@@ -82,6 +90,7 @@ def get_history(db: Session, learner_id: int, session_id: str) -> list[ChatMessa
                 created_at=r.created_at.isoformat() if r.created_at else None,
                 kind=(r.kind or KIND_TEXT) if r.sender == "agent" else None,
                 quiz=quiz,
+                plan=plan,
             )
         )
     return out
@@ -98,6 +107,7 @@ def add_message(
     quiz_group: str | None = None,
     quiz_title: str | None = None,
     quiz_kind: str | None = None,
+    plan_json: str | None = None,
 ) -> ChatHistory:
     sender = "agent" if sender in ("ai", "agent") else "user"
     message = ChatHistory(
@@ -109,6 +119,7 @@ def add_message(
         quiz_group=quiz_group,
         quiz_title=quiz_title,
         quiz_kind=quiz_kind,
+        plan_json=plan_json,
     )
     db.add(message)
     db.commit()

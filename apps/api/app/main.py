@@ -51,6 +51,7 @@ def _ensure_sqlite_columns() -> None:
             "quiz_group": "VARCHAR(64)",
             "quiz_title": "VARCHAR(200)",
             "quiz_kind": "VARCHAR(20)",
+            "plan_json": "TEXT",
         },
         "practice_questions": {"quiz_group": "VARCHAR(64)"},
     }

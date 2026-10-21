@@ -14,6 +14,7 @@ callback to record observability + cost data (see
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -24,7 +25,7 @@ from app.agents.planner import CEFR_GUIDE, ModulePlan
 from app.agents.providers import AgentError
 from app.agents.skills import Skill, SkillContext
 from app.core.config import settings
-from app.schemas.agent import AgentPayload
+from app.schemas.agent import AgentPayload, LessonPlan, PlanProblem, PlanStage
 from app.services import iteration_service
 from app.services.grading import normalize_agent_payload
 
@@ -48,7 +49,70 @@ def wants_quiz(text: str) -> bool:
     "practice" or "exercise" must not hijack a normal chat turn into the slower
     JSON path.
     """
-    return skills.structured(text) is not None
+    skill = skills.structured(text)
+    # A lesson plan is a teacher document, not a student activity: it must not
+    # be treated as a quiz by the caller's will-quiz branch.
+    return bool(skill and skill.kind in ("mcq", "word_order"))
+
+
+# Words that make a teacher's request unambiguously a *quiz/activity* ask.
+_EXPLICIT_ACTIVITY = re.compile(
+    r"\b(quiz|quizzes|test|tests|test me|assess me|grade me|mcq|"
+    r"multiple[- ]choice|word game|word order|unscramble|jumble|"
+    r"practice questions?)\b",
+    re.IGNORECASE,
+)
+
+# Learner-style soft triggers that must not fire for teachers in passing.
+_SOFT_TEACHER_SKILLS = frozenset({"vocab", "reading", "transform"})
+
+# Lesson-planning language teachers use in briefs without the literal phrase
+# ("objectives … class time: 90 minutes … activities: pair and group work").
+# Only STRONG signals count — named stage types, explicit timing and lesson
+# vocabulary a meta-question ("what is a lead-in stage?") would not produce
+# twice.
+_TEACHER_PLAN_MARKERS = re.compile(
+    r"\b(objectives?|outcomes?|class time|board plan|concept[- ]checking|"
+    r"ccqs?|comprehension check|anticipated problems?|"
+    r"\d{1,3}\s*minutes?|\d{1,3}\s*mins|"
+    r"warm[- ]?up|lead[- ]?in|presentation|controlled practice|"
+    r"freer practice|production)\b",
+    re.IGNORECASE,
+)
+
+
+def resolve_skill(text: str, role: str | None = None) -> Skill | None:
+    """The structured skill for this message, aware of who is asking.
+
+    For teachers the bare learner triggers (a passing "vocab", "reading") must
+    not hijack a lesson-planning brief into a student quiz card — those soft
+    asks only fire in teacher texts that ALSO read like an explicit activity
+    request. Lesson-plan language (literal or marker-based) always wins.
+    """
+    matched = skills.match(text)
+    if matched is not None and matched.kind == "lesson_plan":
+        return matched
+    if role not in ("teacher", "admin"):
+        return matched
+    plan_skill = skills.get("lesson_plan")
+    plan_brief = (
+        plan_skill is not None
+        and len(_TEACHER_PLAN_MARKERS.findall(text or "")) >= 2
+    )
+    if plan_brief:
+        # Planning language wins over learner-style soft triggers.
+        return plan_skill
+    soft = (
+        matched is not None
+        and matched.mode == skills.MODE_STRUCTURED
+        and matched.kind == "mcq"
+        and matched.name in _SOFT_TEACHER_SKILLS
+    )
+    if soft and not _EXPLICIT_ACTIVITY.search(text or ""):
+        # A teacher mentioning "vocab"/"reading" inside a brief is still a
+        # colleague chat turn, not a student quiz — keep it conversational.
+        return None
+    return matched
 
 
 def wants_game(text: str) -> bool:
@@ -177,6 +241,27 @@ def memory_directive(
     return "\n".join(parts)
 
 
+def _lesson_plan_turn(result) -> tuple["LessonPlan", dict]:
+    """Validate the model's lesson-plan JSON with generous field defaults."""
+    data = result.data
+    if isinstance(data, dict) and isinstance(data.get("plan"), dict):
+        data = data["plan"]
+    try:
+        plan = LessonPlan.model_validate(data)
+    except Exception as exc:
+        raise AgentError(
+            "The lesson plan came back malformed — please ask again."
+        ) from exc
+    meta = {
+        "prompt_tokens": result.prompt_tokens,
+        "completion_tokens": result.completion_tokens,
+        "attempts": result.attempts,
+        "skill": "lesson_plan",
+        "deterministic": False,
+    }
+    return plan, meta
+
+
 def tutor_turn(
     *,
     prompt: str,
@@ -212,6 +297,8 @@ def tutor_turn(
         model=settings.tutor_model,
         disable_thinking=True,
     )
+    if skill is not None and skill.kind == "lesson_plan":
+        return _lesson_plan_turn(result)
     payload = normalize_agent_payload(result.data)
     meta = {
         "prompt_tokens": result.prompt_tokens,

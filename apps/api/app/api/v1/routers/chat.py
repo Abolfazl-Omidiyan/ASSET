@@ -124,20 +124,69 @@ def send_message(
         )
 
     # Which activity the matched skill implies (for the memory directive).
-    activity_kind = (
-        "word_order" if orchestrator.wants_game(payload.text) else "mcq"
-    ) if orchestrator.wants_quiz(payload.text) else None
-    agent_payload, meta = orchestrator.structured_turn(
-        prompt=payload.text,
-        level=current_user.level,
-        name=current_user.name,
-        goals=current_user.goals,
-        interests=current_user.interests,
-        memory_context=_memory_context(db, current_user, payload.text),
-        role=current_user.role,
-        directive=_quiz_directive(db, current_user, agent_kind=activity_kind),
-        render_prompt=render_prompt,
-    )
+    skill = orchestrator.resolve_skill(payload.text, current_user.role)
+    if skill is None:
+        # No structured intent (teacher soft mentions included): plain chat.
+        agent_payload, meta = orchestrator.tutor_turn(
+            prompt=payload.text,
+            level=current_user.level,
+            name=current_user.name,
+            goals=current_user.goals,
+            interests=current_user.interests,
+            memory_context=_memory_context(db, current_user, payload.text),
+            role=current_user.role,
+            render_prompt=render_prompt,
+        )
+    elif skill.kind == "lesson_plan":
+        plan, meta = orchestrator.structured_turn(
+            prompt=payload.text,
+            level=current_user.level,
+            name=current_user.name,
+            goals=current_user.goals,
+            interests=current_user.interests,
+            memory_context=_memory_context(db, current_user, payload.text),
+            skill=skill,
+            role=current_user.role,
+            render_prompt=render_prompt,
+        )
+        observability.record_run(
+            db,
+            user_id=current_user.id,
+            flow="tutor",
+            step="turn",
+            agent="tutor",
+            prompt_tokens=int(meta.get("prompt_tokens", 0)),
+            completion_tokens=int(meta.get("completion_tokens", 0)),
+        )
+        chat_service.add_message(
+            db,
+            current_user.id,
+            payload.session_id,
+            "agent",
+            plan.text_response or plan.title,
+            kind=chat_service.KIND_PLAN,
+            quiz_title=plan.title,
+            plan_json=plan.model_dump_json(),
+        )
+        return TutorReply(
+            text=plan.text_response or plan.title,
+            plan=plan,
+            meta={"model": settings.tutor_model, "attempts": meta.get("attempts", 1)},
+        )
+    else:
+        activity_kind = ("word_order" if skill.kind == "word_order" else "mcq")
+        agent_payload, meta = orchestrator.structured_turn(
+            prompt=payload.text,
+            level=current_user.level,
+            name=current_user.name,
+            goals=current_user.goals,
+            interests=current_user.interests,
+            memory_context=_memory_context(db, current_user, payload.text),
+            skill=skill,
+            role=current_user.role,
+            directive=_quiz_directive(db, current_user, agent_kind=activity_kind),
+            render_prompt=render_prompt,
+        )
 
     observability.record_run(
         db,
@@ -249,8 +298,12 @@ def stream_message(
     # All request-scoped work that touches ``db`` happens here, before the SSE
     # stream starts: mid-stream dependency sessions are not guaranteed to stay
     # across the response lifetime.
-    will_quiz = orchestrator.wants_quiz(text)
-    activity_kind = "word_order" if orchestrator.wants_game(text) else "mcq"
+    skill = orchestrator.resolve_skill(text, current_user.role)
+    plan_requested = skill is not None and skill.kind == "lesson_plan"
+    will_quiz = skill is not None and not plan_requested
+    activity_kind = (
+        ("word_order" if skill.kind == "word_order" else "mcq") if will_quiz else None
+    )
     directive = (
         None
         if payload.attachment
@@ -270,6 +323,7 @@ def stream_message(
         "attachment": payload.attachment.model_dump() if payload.attachment else None,
         "memory_context": _memory_context(db, current_user, payload.text),
         "will_quiz": will_quiz,
+        "skill": skill,
         "directive": directive,
     }
 
@@ -322,7 +376,48 @@ def stream_message(
                 yield _sse("done", {"text": full_text})
                 return
 
-            if orchestrator.wants_quiz(text):
+            plan_skill = snapshot.get("skill")
+            if plan_skill is not None and plan_skill.kind == "lesson_plan":
+                # Teacher document: one buffered structured call, then a plan
+                # card the UI can render (and the history can rebuild).
+                yield _sse("status", {"text": "Drafting your lesson plan…"})
+                plan, meta = orchestrator.structured_turn(
+                    prompt=snapshot["text"],
+                    level=snapshot["level"],
+                    name=snapshot["name"],
+                    goals=snapshot["goals"],
+                    interests=snapshot["interests"],
+                    memory_context=snapshot["memory_context"],
+                    skill=plan_skill,
+                    role=snapshot["role"],
+                    render_prompt=render,
+                )
+                observability.record_run(
+                    session,
+                    user_id=snapshot["user_id"],
+                    flow="tutor",
+                    step="turn",
+                    agent="tutor",
+                    prompt_tokens=int(meta.get("prompt_tokens", 0)),
+                    completion_tokens=int(meta.get("completion_tokens", 0)),
+                )
+                summary = plan.text_response or plan.title
+                chat_service.add_message(
+                    session,
+                    snapshot["user_id"],
+                    snapshot["session_id"],
+                    "agent",
+                    summary,
+                    kind=chat_service.KIND_PLAN,
+                    quiz_title=plan.title,
+                    plan_json=plan.model_dump_json(),
+                )
+                yield _sse("delta", {"text": summary})
+                yield _sse("plan", plan.model_dump())
+                yield _sse("done", {"text": summary})
+                return
+
+            if snapshot["will_quiz"]:
                 # Instant acknowledgement: the structured turn is buffered (no
                 # token deltas), so tell the UI what's happening right away.
                 yield _sse(

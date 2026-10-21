@@ -30,6 +30,47 @@ class AgentPayload(BaseModel):
     questions: list[Question] = Field(default_factory=list)
 
 
+class PlanStage(BaseModel):
+    """One stage of a teacher's lesson plan (warm-up, presentation, …)."""
+
+    name: str
+    interaction: str = ""  # e.g. "whole class", "pairs", "individual"
+    minutes: int | None = None
+    teacher_action: str = ""
+    learner_activity: str = ""
+    # Concept-checking / comprehension / eliciting questions for this stage.
+    instructions: list[str] = Field(default_factory=list)
+
+
+class PlanProblem(BaseModel):
+    """A thing that can go wrong in class and the plan's answer to it."""
+
+    problem: str
+    fallback: str = ""
+
+
+class LessonPlan(BaseModel):
+    """A complete classroom document for teachers (not a student activity).
+
+    Rendered as a structured card in the chat; every field is a section of the
+    plan a teacher would actually take into class.
+    """
+
+    title: str = "Lesson Plan"
+    description: str = ""
+    text_response: str = ""  # one-paragraph colleague-style summary
+    kind: str = "lesson_plan"
+    level: str = ""
+    duration_minutes: int | None = None
+    objectives: list[str] = Field(default_factory=list)
+    materials: list[str] = Field(default_factory=list)
+    stages: list[PlanStage] = Field(default_factory=list)
+    board_plan: list[str] = Field(default_factory=list)
+    assessment: list[str] = Field(default_factory=list)
+    anticipated_problems: list[PlanProblem] = Field(default_factory=list)
+    extension: list[str] = Field(default_factory=list)
+
+
 class GenerateRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
     level: str = "Beginner"

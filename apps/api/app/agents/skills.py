@@ -168,6 +168,42 @@ def _math_drill(ctx: SkillContext) -> AgentPayload:
 
 # --- Built-in skills ---------------------------------------------------------
 
+_LESSON_PLAN_PROMPT = (
+    "\nLESSON PLAN: the teacher asked for a complete classroom lesson plan — "
+    "NOT a quiz and NOT a student activity. Behaviour rules:\n"
+    "- Cover the WHOLE lesson: stage sequence fitting the request (for example "
+    "warm-up, lead-in, presentation, controlled practice, freer practice, "
+    "production, wrap-up — choose stages that fit the stated class time; the "
+    "minutes across stages must add up to the requested class time).\n"
+    "- `teacher_action` per stage: what the teacher actually does and says, "
+    "including conceptual device work: concept-checking questions (CCQs), "
+    "rhetorical/eliciting questions students can already answer, and "
+    "comprehension-check questions go inside the relevant stage's "
+    "`instructions` list, each a single short question.\n"
+    "- `materials` must name concrete resources (handout titles, board work, "
+    "pictures/slides, video or audio where useful).\n"
+    "- `board_plan`: exactly what to write/draw on the board, as bullets.\n"
+    "- `assessment`: how the teacher checks the objectives were met "
+    "(observable evidence, exit tasks).\n"
+    "- `anticipated_problems`: at least three likely problems (technology "
+    "failing, faster students already knowing the target, mixing up similar "
+    "structures...), each with a concrete fallback.\n"
+    "- `extension`: what to do if there is leftover time.\n"
+    "- Add an `answer_key` for any handout items inside `materials` or the "
+    "relevant stage instructions as '<handout>: answers: ...' lines.\n"
+    "Respond ONLY with strict JSON:\n"
+    '{"kind": "lesson_plan", "title": "...", "description": "focus and target '
+    'group", "level": "A2", "duration_minutes": 90, "objectives": ["By the end '
+    'students can ..."], "materials": ["..."], "stages": [{"name": "Warm-up", '
+    '"interaction": "pairs", "minutes": 10, "teacher_action": "...", '
+    '"learner_activity": "...", "instructions": ["CCQ: ..."]}], '
+    '"board_plan": ["..."], "assessment": ["..."], '
+    '"anticipated_problems": [{"problem": "...", "fallback": "..."}], '
+    '"extension": ["..."], "text_response": "one-line colleague-style summary '
+    'of the plan"}'
+)
+
+
 _QUIZ_PROMPT = (
     "\nBEHAVIOR RULES:\n"
     "Produce exactly 3 multiple-choice questions. Each question MUST have "
@@ -189,6 +225,31 @@ _WORD_ORDER_PROMPT = (
     'Respond ONLY with strict JSON: {"kind": "word_order", "text_response": "reply", '
     '"title": "...", "description": "...", "questions": [{"id": 1, "question": "...", '
     '"answer": "...", "explanation": "...", "skill": "Word order"}]}'
+)
+
+register(
+    Skill(
+        name="lesson_plan",
+        subject="english",
+        title="Lesson planner",
+        description=(
+            "A complete classroom lesson plan for teachers — stages, timing, "
+            "materials, board plan, assessment and contingencies."
+        ),
+        mode=MODE_STRUCTURED,
+        kind="lesson_plan",
+        triggers=(
+            "lesson plan",
+            "lesson planner",
+            "lesson planning",
+            "plan a lesson",
+            "plan the lesson",
+            "plan my lesson",
+            "scheme of work",
+            "teaching plan",
+        ),
+        prompt=_LESSON_PLAN_PROMPT,
+    )
 )
 
 register(
