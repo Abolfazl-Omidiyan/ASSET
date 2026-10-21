@@ -47,5 +47,25 @@ class GenerateContentRequest(BaseModel):
     level: str = Field(default="Intermediate")
 
 
+class GenerateBatchStartOut(BaseModel):
+    """202 response for the background Studio pipeline job."""
+
+    job_id: str
+    status: str
+    progress: int
+    stage: str
+
+
+class GenerateBatchStatusOut(BaseModel):
+    """Poll response Studio renders while the pipeline works."""
+
+    job_id: str
+    status: str  # running | done | error
+    progress: int
+    stage: str
+    module: ModuleOut | None = None
+    error: str | None = None
+
+
 class PublishRequest(BaseModel):
     status: str = Field(default="published", pattern="^(draft|pending|published)$")

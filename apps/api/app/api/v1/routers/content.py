@@ -6,12 +6,88 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.agents import moderation, orchestrator
+from app.agents.providers import is_configured
 from app.core.deps import get_current_user, get_db, require_role
+from app.core.config import settings
 from app.models.user import User
-from app.schemas.content import GenerateContentRequest, ModuleOut, PublishRequest
-from app.services import content_service, listening_service, observability
+from app.schemas.content import (
+    GenerateBatchStartOut,
+    GenerateBatchStatusOut,
+    GenerateContentRequest,
+    ModuleOut,
+    PublishRequest,
+)
+from app.services import (
+    content_jobs_service,
+    content_service,
+    listening_service,
+    observability,
+)
 
 router = APIRouter(prefix="/content", tags=["content"])
+
+
+@router.post(
+    "/generate/batch",
+    response_model=GenerateBatchStartOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def generate_content_batch(
+    payload: GenerateContentRequest,
+    teacher: User = Depends(require_role("teacher", "admin")),
+    db: Session = Depends(get_db),
+) -> GenerateBatchStartOut:
+    """Start the pipeline as a background job (Agent Studio).
+
+    One buffered POST of the pipeline kept the tunnel byte-silent for minutes
+    and the browser spun forever (figure 11). The job answers immediately; the
+    client polls `/generate/batch/{job_id}` for stage progress and the module.
+    """
+    if not is_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="No AI_API_KEY configured. Generation is unavailable.",
+        )
+    observability.check_ceiling(db, teacher.id)
+    verdict = moderation.check(payload.prompt)
+    if verdict.flagged:
+        raise HTTPException(status_code=400, detail=verdict.reason)
+
+    job = content_jobs_service.start_job(
+        teacher_id=teacher.id,
+        prompt=payload.prompt,
+        level=payload.level,
+        module_type=payload.module_type,
+    )
+    return GenerateBatchStartOut(
+        job_id=job["job_id"], status=job["status"], progress=job["progress"], stage=job["stage"]
+    )
+
+
+@router.get("/generate/batch/{job_id}", response_model=GenerateBatchStatusOut)
+def generate_content_batch_status(
+    job_id: str,
+    teacher: User = Depends(require_role("teacher", "admin")),
+    db: Session = Depends(get_db),
+) -> GenerateBatchStatusOut:
+    state = content_jobs_service.job_status(job_id, teacher.id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="Unknown generation job.")
+    module_out: ModuleOut | None = None
+    if state["module_id"] is not None:
+        try:
+            module = content_service.get_module(db, state["module_id"], user=teacher)
+            module_out = module  # service already returns ModuleOut
+        except HTTPException:  # pragma: no cover - deleted mid-poll
+            module_out = None
+    return GenerateBatchStatusOut(
+        job_id=state["job_id"],
+        status=state["status"],
+        progress=state["progress"],
+        stage=state["stage"],
+        module=module_out,
+        error=state["error"],
+    )
 
 
 @router.post("/generate", response_model=ModuleOut, status_code=status.HTTP_201_CREATED)

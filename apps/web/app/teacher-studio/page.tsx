@@ -66,6 +66,9 @@ export default function TeacherStudioPage() {
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<ContentModule | null>(null);
+  // Real pipeline liveness (figure 11): the job polls keep these moving.
+  const [stageText, setStageText] = useState('Waking the pipeline…');
+  const [progress, setProgress] = useState(5);
   const router = useRouter();
 
   useEffect(() => {
@@ -88,14 +91,53 @@ export default function TeacherStudioPage() {
     setLoading(true);
     setError('');
     setResult(null);
+    setStageText('Waking the pipeline…');
+    setProgress(5);
 
     try {
-      const created = await api.content.generate({
+      const job = await api.content.generateBatchStart({
         prompt,
         module_type: moduleType,
         level,
       });
-      setResult(created);
+      // Poll the small status endpoint every 2s: each poll carries fresh bytes
+      // (no idle tunnel timeout), and drives the real Planner → Generator →
+      // Verifier progress instead of the old fake 65% bar.
+      const stageLabel = (stage: string, fallback: string): string => {
+        const map: Record<string, string> = {
+          started: 'Waking the pipeline…',
+          plan: 'Planning the module outline…',
+          generate: 'Drafting the body and questions…',
+          regenerate: 'Reworking the draft (verifier asked for changes)…',
+          verify: 'Checking quality and level fit…',
+          moderation: 'Screening content before review…',
+          persist: 'Saving your draft…',
+          done: 'Finished.',
+          error: 'Failed.',
+        };
+        return map[stage] ?? fallback;
+      };
+      const deadline = Date.now() + 8 * 60 * 1000;
+      let best = 5;
+      for (;;) {
+        if (Date.now() > deadline) {
+          setError('The pipeline is taking unusually long — no module arrived. Please try again.');
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 2000));
+        const status = await api.content.generateBatchStatus(job.job_id);
+        best = Math.max(best, status.progress);
+        setProgress(best);
+        setStageText(stageLabel(status.stage, 'Working…'));
+        if (status.status === 'done' && status.module) {
+          setResult(status.module);
+          return;
+        }
+        if (status.status === 'error') {
+          setError(status.error || 'The agent pipeline failed — please try again.');
+          return;
+        }
+      }
     } catch (err) {
       setError(
         err instanceof ApiError
@@ -232,11 +274,11 @@ export default function TeacherStudioPage() {
                 <div>
                   <p className="text-sm font-bold text-foreground">The agent is working</p>
                   <p className="mt-0.5 text-[11px] text-muted">
-                    Drafting the body, then writing and checking the questions…
+                    {stageText || 'Drafting the body, then writing and checking the questions…'}
                   </p>
                 </div>
               </div>
-              <ProgressBar value={65} tone="brand" label="Pipeline" hint="Planner → Generator → Verifier" />
+              <ProgressBar value={progress} tone="brand" label="Pipeline" hint="Planner → Generator → Verifier" />
             </Card>
           )}
 

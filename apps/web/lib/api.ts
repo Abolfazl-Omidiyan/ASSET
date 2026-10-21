@@ -265,6 +265,16 @@ export interface ContentModule {
   questions: ModuleQuestion[];
 }
 
+/** Agent Studio background pipeline job (poll shape). */
+export interface GenerateBatchStatus {
+  job_id: string;
+  status: "running" | "done" | "error";
+  progress: number;
+  stage: string;
+  module: ContentModule | null;
+  error: string | null;
+}
+
 export interface Mastery {
   skill: string;
   score: number;
@@ -938,6 +948,22 @@ export const api = {
   content: {
     generate(input: { prompt: string; module_type: string; level: string }): Promise<ContentModule> {
       return request<ContentModule>(`${API}/content/generate`, { method: "POST", body: input });
+    },
+    // Background pipeline job (Agent Studio): start, then poll for stage
+    // progress. One buffered POST kept the tunnel silent for minutes — the
+    // "Agent Studio does not respond" bug (figure 11).
+    generateBatchStart(input: {
+      prompt: string;
+      module_type: string;
+      level: string;
+    }): Promise<{ job_id: string; status: string; progress: number; stage: string }> {
+      return request<{ job_id: string; status: string; progress: number; stage: string }>(
+        `${API}/content/generate/batch`,
+        { method: "POST", body: input },
+      );
+    },
+    generateBatchStatus(jobId: string): Promise<GenerateBatchStatus> {
+      return request<GenerateBatchStatus>(`${API}/content/generate/batch/${jobId}`);
     },
     list(params: { mine?: boolean; status?: string } = {}): Promise<ContentModule[]> {
       const query = new URLSearchParams();
