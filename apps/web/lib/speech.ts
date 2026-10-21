@@ -264,8 +264,33 @@ const DRILL_SENTENCES: Record<string, string[]> = {
   ],
 };
 
+/**
+ * CEFR levels shown in every level picker (pronunciation coach, teacher
+ * planning prompts), per school convention — teachers speak CEFR, not
+ * "beginner/intermediate".
+ */
+export const CEFR_LEVELS: readonly string[] = ["A1", "A2", "B1", "B2", "C1", "C2"];
+
+/** The coarse profile level a CEFR band belongs to (drill pools live per band). */
+export function cefrToLevel(cefr: string): string {
+  switch (cefr) {
+    case "A1":
+    case "A2":
+      return "Beginner";
+    case "B1":
+    case "B2":
+      return "Intermediate";
+    case "C1":
+    case "C2":
+      return "Advanced";
+    default:
+      return "Intermediate";
+  }
+}
+
 export function pronunciationTargets(level: string): string[] {
-  return DRILL_SENTENCES[level] ?? DRILL_SENTENCES.Intermediate;
+  if (DRILL_SENTENCES[level]) return DRILL_SENTENCES[level];
+  return DRILL_SENTENCES[cefrToLevel(level)];
 }
 
 /**

@@ -36,6 +36,7 @@ import WordOrderGame from "@/components/WordOrderGame";
 import LessonPlanCard from "@/components/LessonPlanCard";
 import { api, type PublicQuiz, type SessionSummary } from "@/lib/api";
 import {
+  CEFR_LEVELS,
   createRecognition,
   isSpeechRecognitionSupported,
   isSpeechSynthesisSupported,
@@ -81,7 +82,6 @@ const LEARNER_ACTIONS: QuickAction[] = [
 ];
 
 const TEACHER_ACTIONS: QuickAction[] = [
-  { emoji: "🎯", label: "Pronunciation coach", prompt: "", special: "pronunciation" },
   { emoji: "📋", label: "Lesson plan", prompt: "Draft a lesson plan for ", prefill: true },
   { emoji: "🧪", label: "Make a quiz", prompt: "Create a class quiz on ", prefill: true },
   {
@@ -92,6 +92,10 @@ const TEACHER_ACTIONS: QuickAction[] = [
   },
   { emoji: "📚", label: "Adapt a text", prompt: "Adapt this text for a lower level:\n\n", prefill: true },
 ];
+
+/** Prefill prompts that work best with an explicit CEFR target (figure 5: the
+ * level button on the coach should exist for these too). */
+const LEVELLED_PROMPT_PREFIXES = ["Draft a lesson plan", "Create a class quiz on", "Adapt this text for"];
 
 const SELECT_CLASS_COMPANION =
   "rounded-lg border border-border bg-background px-2 py-1 text-[11px] text-foreground outline-none transition focus:border-brand";
@@ -179,7 +183,9 @@ export default function CompanionTab({
   const [rated, setRated] = useState<Record<string, "thumb_up" | "thumb_down">>({});
   // --- pronunciation coach ---
   const [pronOpen, setPronOpen] = useState(false);
-  const [pronLevel, setPronLevel] = useState("Intermediate");
+  const [pronLevel, setPronLevel] = useState("B1"); // CEFR tag (pools band internally)
+  // CEFR target for the teacher's planning prompts (lesson plan / quiz / adapt).
+  const [targetLevel, setTargetLevel] = useState("B1");
   const [pronIndex, setPronIndex] = useState(0);
   const [pronListening, setPronListening] = useState(false);
   const [pronHeard, setPronHeard] = useState("");
@@ -567,6 +573,25 @@ export default function CompanionTab({
     onSend(action.prompt);
   };
 
+  // Teachers get an explicit CEFR target for planning prompts (lesson plan,
+  // quiz, adapt-a-text) — figure 5 asked for the coach's level button here too.
+  const planningPrefill =
+    isTeacher &&
+    LEVELLED_PROMPT_PREFIXES.some((prefix) => inputMessage.startsWith(prefix));
+
+  const sendWithLevel = () => {
+    if (!planningPrefill) {
+      onSend();
+      return;
+    }
+    const base = inputMessage
+      .replace(/\s*proficiency level:.*$/m, "")
+      .trimEnd();
+    const text = `${base}\n\nproficiency level: ${targetLevel} (CEFR)`;
+    onInputChange(text);
+    onSend(text);
+  };
+
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col">
       <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-2.5">
@@ -773,7 +798,7 @@ export default function CompanionTab({
             </p>
           )}
 
-          {pronOpen && (
+          {!isTeacher && pronOpen && (
             <motion.div
               role="region"
               aria-label="Pronunciation coach"
@@ -797,7 +822,7 @@ export default function CompanionTab({
                       onChange={(e) => rotateDrill(e.target.value)}
                       className={SELECT_CLASS_COMPANION}
                     >
-                      {["Beginner", "Intermediate", "Advanced"].map((level) => (
+                      {CEFR_LEVELS.map((level) => (
                         <option key={level} value={level}>
                           {level}
                         </option>
@@ -919,6 +944,24 @@ export default function CompanionTab({
             </div>
           )}
 
+          {planningPrefill && (
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 text-[10px] font-semibold text-muted">
+              <span>Target level</span>
+              <select
+                value={targetLevel}
+                onChange={(e) => setTargetLevel(e.target.value)}
+                aria-label="CEFR target level for the request"
+                className={SELECT_CLASS_COMPANION}
+              >
+                {CEFR_LEVELS.map((level) => (
+                  <option key={level} value={level}>
+                    {level}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="flex shrink-0 gap-2 border-t border-border pt-2">
             <input
               ref={fileInputRef}
@@ -958,7 +1001,7 @@ export default function CompanionTab({
                 // structure multi-line briefs (lesson plans, feedback notes).
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
-                  onSend();
+                  sendWithLevel();
                 }
               }}
               aria-label={isTeacher ? "Message the teaching assistant" : "Message the AI companion"}
@@ -1035,7 +1078,7 @@ export default function CompanionTab({
             )}
 
             <button
-              onClick={() => onSend()}
+              onClick={sendWithLevel}
               aria-label="Send message"
               className="rounded-xl bg-brand px-4 py-2.5 text-white shadow-lg shadow-brand/25 transition hover:brightness-110"
             >
