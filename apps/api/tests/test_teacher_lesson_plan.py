@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.agents import orchestrator
-from app.schemas.agent import LessonPlan, PlanProblem, PlanStage
+from app.schemas.agent import AgentPayload, LessonPlan, PlanProblem, PlanStage
 
 API = "/api/v1"
 pytestmark = pytest.mark.anyio
@@ -129,3 +129,73 @@ async def test_teacher_brief_without_literal_phrase_still_plans(
     reply = res.json()
     assert reply["plan"]["kind"] == "lesson_plan"
     assert reply["plan"]["objectives"]
+
+
+async def test_conversation_history_reaches_the_model(
+    client, learner_token, monkeypatch
+):
+    """Regression for the turn-amnesia bug: follow-ups must see the chat."""
+    captured: dict = {}
+
+    def fake_tutor_turn(**kwargs):
+        captured["history"] = kwargs.get("history")
+        payload = AgentPayload(text_response="Sure — continuing the plan.")
+        return payload, {"attempts": 1}
+
+    monkeypatch.setattr(orchestrator, "tutor_turn", fake_tutor_turn)
+
+    first = await client.post(
+        f"{API}/chat/messages",
+        json={"text": "help me with restaurant words", "session_id": "mem-1"},
+        headers=_auth(learner_token),
+    )
+    assert first.status_code == 200
+
+    second = await client.post(
+        f"{API}/chat/messages",
+        json={"text": "what about the rest?", "session_id": "mem-1"},
+        headers=_auth(learner_token),
+    )
+    assert second.status_code == 200
+
+    history = captured["history"]
+    contents = [turn["content"] for turn in history]
+    assert "help me with restaurant words" in " ".join(contents)
+    assert "what about the rest?" not in " ".join(contents)  # current turn excluded
+    assert all(t["role"] in ("user", "assistant") for t in history)
+
+
+async def test_plan_history_carries_the_document(
+    client, teacher_token, monkeypatch
+):
+    """A stored plan must reach the next turn as a document, not a title line."""
+    def fake_plan_turn(**kwargs):
+        return _plan(), {"attempts": 1}
+
+    monkeypatch.setattr(orchestrator, "structured_turn", fake_plan_turn)
+
+    await client.post(
+        f"{API}/chat/messages",
+        json={"text": "give me a lesson plan for restaurant language", "session_id": "mem-plan"},
+        headers=_auth(teacher_token),
+    )
+
+    captured: dict = {}
+
+    def fake_tutor_turn(**kwargs):
+        captured["history"] = kwargs.get("history")
+        return AgentPayload(text_response="Here is the rest of your plan."), {
+            "attempts": 1
+        }
+
+    monkeypatch.setattr(orchestrator, "tutor_turn", fake_tutor_turn)
+    await client.post(
+        f"{API}/chat/messages",
+        json={"text": "what about the rest of it?", "session_id": "mem-plan"},
+        headers=_auth(teacher_token),
+    )
+
+    joined = "\n".join(t["content"] for t in captured["history"])
+    assert "Lesson plan — Restaurant Language (A2)" in joined
+    assert "Warm-up" in joined  # stage detail, not just the summary line
+    assert "Board plan" in joined

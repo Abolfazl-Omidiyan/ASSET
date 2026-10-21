@@ -79,7 +79,12 @@ def send_message(
 
     text = payload.text
     if payload.attachment:
-        text += f"\n\n[Attached image: {payload.attachment.name}]"
+        text += f"\n[Attached image: {payload.attachment.name}]"
+    # Continuity: read the recent conversation BEFORE the current turn is
+    # persisted, so the prompt's history excludes the message being answered.
+    history = chat_service.recent_for_prompt(
+        db, current_user.id, payload.session_id, settings.max_chat_history
+    )
     chat_service.add_message(db, current_user.id, payload.session_id, "user", text)
 
     render_prompt = _prompt_renderer(db)
@@ -95,6 +100,7 @@ def send_message(
             memory_context=_memory_context(db, current_user, payload.text),
             role=current_user.role,
             images=[payload.attachment.data],
+            history=history,
             render_prompt=render_prompt,
         )
         chat_service.add_message(
@@ -135,6 +141,7 @@ def send_message(
             interests=current_user.interests,
             memory_context=_memory_context(db, current_user, payload.text),
             role=current_user.role,
+            history=history,
             render_prompt=render_prompt,
         )
     elif skill.kind == "lesson_plan":
@@ -147,6 +154,7 @@ def send_message(
             memory_context=_memory_context(db, current_user, payload.text),
             skill=skill,
             role=current_user.role,
+            history=history,
             render_prompt=render_prompt,
         )
         observability.record_run(
@@ -185,6 +193,7 @@ def send_message(
             skill=skill,
             role=current_user.role,
             directive=_quiz_directive(db, current_user, agent_kind=activity_kind),
+            history=history,
             render_prompt=render_prompt,
         )
 
@@ -292,7 +301,12 @@ def stream_message(
 
     text = payload.text
     if payload.attachment:
-        text += f"\n\n[Attached image: {payload.attachment.name}]"
+        text += f"\n[Attached image: {payload.attachment.name}]"
+    # Continuity: read the recent conversation BEFORE the current turn is
+    # persisted, so the prompt's history excludes the message being answered.
+    history = chat_service.recent_for_prompt(
+        db, current_user.id, payload.session_id, settings.max_chat_history
+    )
     chat_service.add_message(db, current_user.id, payload.session_id, "user", text)
 
     # All request-scoped work that touches ``db`` happens here, before the SSE
@@ -324,6 +338,7 @@ def stream_message(
         "memory_context": _memory_context(db, current_user, payload.text),
         "will_quiz": will_quiz,
         "skill": skill,
+        "history": history,
         "directive": directive,
     }
 
@@ -345,6 +360,7 @@ def stream_message(
                         memory_context=snapshot["memory_context"],
                         role=snapshot["role"],
                         images=[snapshot["attachment"]["data"]],
+                        history=snapshot["history"],
                         render_prompt=render,
                     ):
                         buffer.append(chunk)
@@ -360,6 +376,7 @@ def stream_message(
                             memory_context=snapshot["memory_context"],
                             role=snapshot["role"],
                             images=None,
+                            history=snapshot["history"],
                             render_prompt=render,
                         )
                         buffer = [fallback]
@@ -390,6 +407,7 @@ def stream_message(
                     memory_context=snapshot["memory_context"],
                     skill=plan_skill,
                     role=snapshot["role"],
+                    history=snapshot["history"],
                     render_prompt=render,
                 )
                 observability.record_run(
@@ -437,6 +455,7 @@ def stream_message(
                     memory_context=snapshot["memory_context"],
                     role=snapshot["role"],
                     directive=snapshot["directive"],
+                    history=snapshot["history"],
                     render_prompt=render,
                 )
                 observability.record_run(
@@ -486,6 +505,7 @@ def stream_message(
                 interests=snapshot["interests"],
                 memory_context=snapshot["memory_context"],
                 role=snapshot["role"],
+                history=snapshot["history"],
                 render_prompt=render,
             ):
                 buffer.append(chunk)

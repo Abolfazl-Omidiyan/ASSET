@@ -144,6 +144,10 @@ class Settings(BaseSettings):
     stream_max_tokens: int = 400
     # Max output tokens for the structured quiz/game turn.
     quiz_max_tokens: int = 900
+    # A whole lesson plan (stages, CCQs, board work, answer keys) is a big
+    # document — far beyond the quiz budget, or the JSON gets truncated and
+    # cannot be parsed at all.
+    lesson_max_tokens: int = 2600
     # Word-order grading: when a learner's arrangement differs from the stored key
     # but is built from exactly the same words, one cheap LLM call adjudicates
     # whether it is grammatical English. This is what stops valid alternative

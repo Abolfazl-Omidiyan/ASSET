@@ -162,6 +162,7 @@ def _tutor_system_prompt(
     memory_context: str | None,
     skill: Skill | None = None,
     role: str = "learner",
+    history: list[dict[str, str]] | None = None,
     render_prompt: PromptRenderer | None = None,
 ) -> str:
     # Versioned prompts (8C): the persona + tutor rules come from the prompt
@@ -200,6 +201,10 @@ def _tutor_system_prompt(
             "directly relevant to the current message; never mention them "
             f"unprompted and never steer the conversation towards them): {memory_context}\n"
         )
+
+    # Recent-conversation continuity: without it every turn is a cold start and
+    # follow-ups like "give me the rest" make no sense to the model.
+    system_prompt += _history_block(history)
 
     # The matched skill owns its own instructions, so a new capability is a
     # registry entry rather than a change to this function.
@@ -246,12 +251,24 @@ def _lesson_plan_turn(result) -> tuple["LessonPlan", dict]:
     data = result.data
     if isinstance(data, dict) and isinstance(data.get("plan"), dict):
         data = data["plan"]
+    if isinstance(data, dict) and data.get("_parse_error"):
+        # Unparseable output is almost always a truncated document — retrying
+        # beats showing the teacher a hollow card.
+        raise AgentError(
+            "The lesson plan came back malformed — please ask again."
+        )
     try:
         plan = LessonPlan.model_validate(data)
     except Exception as exc:
         raise AgentError(
             "The lesson plan came back malformed — please ask again."
         ) from exc
+    if not (plan.stages or plan.objectives or plan.materials):
+        # A structurally valid but empty plan means the JSON was parsed from
+        # prose instead of a real document — treat it as a failure.
+        raise AgentError(
+            "The lesson plan came back incomplete — please ask again."
+        )
     meta = {
         "prompt_tokens": result.prompt_tokens,
         "completion_tokens": result.completion_tokens,
@@ -260,6 +277,26 @@ def _lesson_plan_turn(result) -> tuple["LessonPlan", dict]:
         "deterministic": False,
     }
     return plan, meta
+
+
+def _history_block(history: list[dict[str, str]] | None) -> str:
+    """Compact recent-conversation transcript for the system prompt.
+
+    This is what gives the tutor continuity between turns: without it every
+    reply is a cold start ("Could you remind me what topic…"). The caller
+    excludes the current message, which arrives as the user prompt itself.
+    """
+    turns = [h for h in (history or []) if h.get("content")]
+    if not turns:
+        return ""
+    lines = "\n".join(
+        f"[{'user' if h['role'] == 'user' else 'you'}] {h['content']}"
+        for h in turns
+    )
+    return (
+        "\n\nRecent conversation, oldest first (\"user\" = the person you are "
+        f"talking to, \"you\" = your earlier replies):\n{lines}\n"
+    )
 
 
 def tutor_turn(
@@ -274,6 +311,7 @@ def tutor_turn(
     role: str = "learner",
     directive: str | None = None,
     images: list[str] | None = None,
+    history: list[dict[str, str]] | None = None,
     render_prompt: PromptRenderer | None = None,
 ) -> tuple[AgentPayload, dict]:
     """Student-facing tutor reply (conversational turns + on-demand activities)."""
@@ -285,6 +323,7 @@ def tutor_turn(
         memory_context=memory_context,
         skill=skill,
         role=role,
+        history=history,
         render_prompt=render_prompt,
     )
     if directive:
@@ -293,7 +332,11 @@ def tutor_turn(
         system_prompt,
         prompt,
         temperature=0.6,
-        max_tokens=settings.quiz_max_tokens,
+        max_tokens=(
+            settings.lesson_max_tokens
+            if skill is not None and skill.kind == "lesson_plan"
+            else settings.quiz_max_tokens
+        ),
         model=settings.tutor_model,
         disable_thinking=True,
     )
@@ -321,6 +364,7 @@ def structured_turn(
     skill: Skill | None = None,
     role: str = "learner",
     directive: str | None = None,
+    history: list[dict[str, str]] | None = None,
     render_prompt: PromptRenderer | None = None,
 ) -> tuple[AgentPayload, dict]:
     """Produce a structured activity, preferring a skill's deterministic handler.
@@ -350,6 +394,7 @@ def structured_turn(
         skill=skill,
         role=role,
         directive=directive,
+        history=history,
         render_prompt=render_prompt,
     )
 
@@ -364,6 +409,7 @@ def stream_tutor_reply(
     memory_context: str | None = None,
     role: str = "learner",
     images: list[str] | None = None,
+    history: list[dict[str, str]] | None = None,
     render_prompt: PromptRenderer | None = None,
 ) -> Iterator[str]:
     """Yield a plain-text conversational reply (no quiz JSON) for streaming."""
@@ -374,6 +420,7 @@ def stream_tutor_reply(
         interests=interests,
         memory_context=memory_context,
         role=role,
+        history=history,
         render_prompt=render_prompt,
     )
     system_prompt += (
@@ -413,6 +460,7 @@ def image_tutor_reply(
     memory_context: str | None = None,
     role: str = "learner",
     images: list[str] | None = None,
+    history: list[dict[str, str]] | None = None,
     render_prompt: PromptRenderer | None = None,
 ) -> tuple[str, dict]:
     """Buffered conversational reply for a turn that carries an image.
@@ -427,6 +475,7 @@ def image_tutor_reply(
         interests=interests,
         memory_context=memory_context,
         role=role,
+        history=history,
         render_prompt=render_prompt,
     )
     system_prompt += (

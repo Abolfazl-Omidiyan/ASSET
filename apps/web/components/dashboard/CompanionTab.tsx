@@ -197,6 +197,8 @@ export default function CompanionTab({
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const finalizeRef = useRef<(() => void) | null>(null);
   const pointerDownAtRef = useRef(0);
+  // When this capture session started (for the longer warm-up silence window).
+  const captureStartRef = useRef(0);
   // auto = Google-style silence detection · hold = push-to-talk (release sends)
   const captureModeRef = useRef<"auto" | "hold" | "pron">("auto");
 
@@ -285,6 +287,7 @@ export default function CompanionTab({
 
   const stopListening = () => {
     disarmSilence();
+    captureStartRef.current = 0;
     recognitionRef.current?.abort();
     recognitionRef.current = null;
     setListening(false);
@@ -312,6 +315,7 @@ export default function CompanionTab({
 
     const finalize = () => {
       disarmSilence();
+      captureStartRef.current = 0;
       recognitionRef.current?.abort();
       recognitionRef.current = null;
       setListening(false);
@@ -345,7 +349,15 @@ export default function CompanionTab({
       onInputChange(finalsRef.current || lastInterimRef.current);
       // Every fresh evidence of speech postpones the end-of-turn — this is the
       // anti-mid-sentence-cut guarantee. In hold mode the finger decides.
-      if (captureModeRef.current === "auto" && event.results.length) armSilence(1600);
+      //
+      // The window is generous on purpose: a language learner thinking of the
+      // next clause pauses far longer than a native speaker's breath. The
+      // first stretch of a capture is even more patient, because finishing
+      // "one sentence" is usually the opening of several.
+      if (captureModeRef.current === "auto" && event.results.length) {
+        const speakingForMs = Date.now() - captureStartRef.current;
+        armSilence(speakingForMs < 10_000 ? 4000 : 2600);
+      }
     };
     recognition.onerror = (event) => {
       // An intentional restart aborts the previous session — its "aborted"
@@ -355,10 +367,18 @@ export default function CompanionTab({
       stopListening();
     };
     recognition.onend = () => {
+      // The engine can stop itself after a long quiet stretch. In auto mode
+      // ship what was captured instead of leaving the mic silently dead —
+      // otherwise the learner taps and speaks into a stopped recogniser.
+      if (recognitionRef.current === recognition && captureModeRef.current === "auto") {
+        finalize();
+        return;
+      }
       setListening(false);
       setCapturing(false);
     };
     setListening(true);
+    captureStartRef.current = Date.now();
     try {
       recognition.start();
     } catch {

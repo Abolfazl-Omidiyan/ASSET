@@ -164,15 +164,71 @@ __all__ = [
 ]
 
 
-def recent_for_prompt(db: Session, learner_id: int, session_id: str, limit: int) -> list[dict]:
+def recent_for_prompt(
+    db: Session, learner_id: int, session_id: str, limit: int
+) -> list[dict[str, str]]:
+    """The last ``limit`` turns of a session, oldest first, for the LLM prompt.
+
+    Lesson-plan agent rows contribute their compacted document (not the
+    one-line summary) so a follow-up like "give me the rest of the plan"
+    continues the real plan instead of starting from a remembered title.
+    """
     rows = db.scalars(
         select(ChatHistory)
         .where(
             ChatHistory.learner_id == learner_id,
             ChatHistory.session_id == session_id,
         )
-        .order_by(ChatHistory.created_at.desc())
+        .order_by(ChatHistory.created_at.desc(), ChatHistory.id.desc())
         .limit(limit)
     ).all()
-    # Return oldest-first for the prompt.
-    return [{"sender": r.sender, "text": r.text} for r in reversed(rows)]
+    turns: list[dict[str, str]] = []
+    for r in reversed(rows):
+        content = r.text
+        if r.sender == "agent" and r.plan_json:
+            try:
+                content = compact_plan_text(
+                    LessonPlan.model_validate_json(r.plan_json)
+                )
+            except ValueError:
+                content = r.text
+        turns.append(
+            {
+                "role": "user" if r.sender == "user" else "assistant",
+                "content": content or "",
+            }
+        )
+    return turns
+
+
+def compact_plan_text(plan: LessonPlan) -> str:
+    """A compact plain-text rendering of a lesson plan for the model's context.
+
+    Carries the whole structure so the model can extend or amend the plan,
+    without the JSON noise.
+    """
+    parts: list[str] = [f"Lesson plan — {plan.title}"]
+    if plan.level:
+        parts.append(f"Level: {plan.level}")
+    if plan.duration_minutes:
+        parts.append(f"Duration: {plan.duration_minutes} minutes")
+    if plan.objectives:
+        parts.append("Objectives: " + "; ".join(plan.objectives))
+    for s in plan.stages:
+        stage = f"Stage {s.name}"
+        if s.minutes:
+            stage += f" ({s.minutes} min)"
+        if s.interaction:
+            stage += f" [{s.interaction}]"
+        if s.teacher_action:
+            stage += f": teacher — {s.teacher_action}"
+        if s.learner_activity:
+            stage += f"; students — {s.learner_activity}"
+        parts.append(stage)
+    if plan.board_plan:
+        parts.append("Board plan: " + " | ".join(plan.board_plan))
+    if plan.materials:
+        parts.append("Materials: " + "; ".join(plan.materials))
+    if plan.assessment:
+        parts.append("Assessment: " + "; ".join(plan.assessment))
+    return "\n".join(parts)
