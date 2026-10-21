@@ -1,0 +1,100 @@
+# Self-improvement cron: wakes the sleeping Render service, then drives the
+# agent's improvement loop (reflect + golden evals) as a dedicated admin,
+# exactly like a teacher pressing the buttons from the improvements console.
+#
+# Free-tier notes baked into this design:
+# - Render sleeps after ~15 min idle and needs ~1 min to wake → the first step
+#   retries the root URL until it answers 200.
+# - The full eval suite runs one real model turn per case (~30 s each), which
+#   overruns per-request timeouts → the suite starts as a background batch
+#   (HTTP 202) and this job polls until it settles, keeping the container warm.
+#
+# Required repository secrets (Settings → Secrets and variables → Actions):
+#   ASSET_URL            e.g. https://asset-wuss.onrender.com (no trailing slash)
+#   ASSET_CRON_EMAIL     the cron admin account's email
+#   ASSET_CRON_PASSWORD  that account's password
+
+name: self-improve
+
+on:
+  schedule:
+    # 04:00 UTC daily (= 07:30 Iran) — before the school day starts.
+    - cron: "0 4 * * *"
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: self-improve
+  cancel-in-progress: false
+
+jobs:
+  improve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ASSET_URL: ${{ secrets.ASSET_URL }}
+      CRON_EMAIL: ${{ secrets.ASSET_CRON_EMAIL }}
+      CRON_PASSWORD: ${{ secrets.ASSET_CRON_PASSWORD }}
+    steps:
+      - name: Wake the service
+        run: |
+          if [ -z "$ASSET_URL" ]; then echo "ASSET_URL secret is missing"; exit 1; fi
+          up=0
+          for i in $(seq 1 40); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" "$ASSET_URL/" || true)
+            if [ "$code" = "200" ]; then
+              echo "service is up (attempt $i)"
+              up=1
+              break
+            fi
+            echo "attempt $i -> HTTP $code; sleeping 15 s"
+            sleep 15
+          done
+          if [ "$up" != "1" ]; then echo "::error::service did not wake up"; exit 1; fi
+
+      - name: Login as the cron admin
+        run: |
+          TOKEN=$(curl -sf -X POST "$ASSET_URL/api/v1/auth/login" \
+            -H 'Content-Type: application/json' \
+            -d "{\"email\":\"$CRON_EMAIL\",\"password\":\"$CRON_PASSWORD\"}" \
+            | python3 -c 'import json,sys;print(json.load(sys.stdin)["tokens"]["access_token"])')
+          echo "::add-mask::$TOKEN"
+          echo "TOKEN=$TOKEN" >> "$GITHUB_ENV"
+
+      - name: Reflect (mine signals → proposals; safe ones auto-apply)
+        run: |
+          curl -sf -X POST "$ASSET_URL/api/v1/agents/improvements/reflect" \
+            -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+            -d '{}' | tee reflect.json
+
+      - name: Run the golden eval suite (background batch)
+        run: |
+          set -o pipefail
+          BATCH=$(curl -sf -X POST "$ASSET_URL/api/v1/agents/evals/run" \
+            -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+            -d '{"judge": false}')
+          echo "$BATCH"
+          ID=$(echo "$BATCH" | python3 -c 'import json,sys;print(json.load(sys.stdin)["batch_id"])')
+          STATUS="running"
+          for i in $(seq 1 90); do
+            sleep 10
+            STATE=$(curl -sf "$ASSET_URL/api/v1/agents/evals/run/$ID" \
+              -H "Authorization: Bearer $TOKEN")
+            echo "poll $i: $STATE"
+            STATUS=$(echo "$STATE" | python3 -c 'import json,sys;print(json.load(sys.stdin)["status"])')
+            case "$STATUS" in
+              done) break ;;
+              error) echo "::error::eval batch failed"; exit 1 ;;
+            esac
+          done
+          if [ "$STATUS" != "done" ]; then
+            echo "::error::eval batch did not finish in time (last status: $STATUS)"
+            exit 1
+          fi
+
+      - name: Verify new eval evidence landed
+        run: |
+          curl -sf "$ASSET_URL/api/v1/agents/evals/summary" \
+            -H "Authorization: Bearer $TOKEN" \
+            | python3 -c 'import json,sys;d=json.load(sys.stdin);print("total_runs:",d["total_runs"],"passed:",d["passed"],"avg:",d["avg_score"])'

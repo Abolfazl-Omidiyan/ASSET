@@ -129,6 +129,50 @@ git push github master        # Render auto-rebuilds and re-releases
 | Schema missing on a fresh server DB | Migrations run on every container boot (`alembic upgrade head`, 6 revisions → 15 tables). They appear in Logs as "Running Alembic migrations". |
 | Build OOM in Logs (`heap out of memory`) | Rare on 512 MB — retry once; if persistent, set `NODE_OPTIONS=--max-old-space-size=2560` on the build command in the Dockerfile, or switch to a GitHub Actions image build + Render "Deploy from image registry". |
 | Two services wanted (web + API separate) | Keep one container: the free plan budgets **750 total hours per workspace**, and two 24/7 services would need 1440. |
+| AI replies fail with `Function … Not found` / 404 | NVIDIA retired the model id in `AI_MODEL_NAME`. Get the current id from `https://integrate.api.nvidia.com/v1/models` with your key and update `AI_MODEL_NAME` in Render's Environment (as of Oct 2026: `nvidia/nemotron-3.5-super-vl-120b-a12b`). |
+
+## The self-improvement cron (GitHub Actions)
+
+The agent's improvement loop runs daily without anyone opening the console:
+`.github/workflows/self-improve.yml` wakes the sleeping service, logs in as a
+dedicated admin (`asset.cron.bot@gmail.com` — promoted via SQL, never in
+`ADMIN_EMAILS`), then:
+
+1. **Reflect** — `POST /api/v1/agents/improvements/reflect` mines production
+   signals into proposals and auto-applies the safe ones (policy focus).
+2. **Golden evals** — `POST /api/v1/agents/evals/run` starts the full suite as
+   a background batch (one real model turn per case) and polls
+   `GET /api/v1/agents/evals/run/{batch_id}` until it settles, so the job fits
+   inside request-timeout limits and the evidence lands in `eval_runs`.
+
+Schedule: 04:00 UTC daily (= 07:30 Iran time) plus a manual
+`workflow_dispatch` button. Credentials live in three **repository secrets**
+(set via the GitHub API with pynacl sealed boxes — never in the repo):
+
+| Secret | Value |
+| --- | --- |
+| `ASSET_URL` | `https://asset-wuss.onrender.com` (no trailing slash) |
+| `ASSET_CRON_EMAIL` | `asset.cron.bot@gmail.com` |
+| `ASSET_CRON_PASSWORD` | (the cron account's password — ask the owner) |
+
+After any runtime edit (prompt deactivation, code change), test manually:
+**Actions ▸ self-improve ▸ Run workflow**. Success criteria: a green job and
+new `eval_runs` rows (improvements console → trend visible).
+
+## Schema-drift convention
+
+Models in `app/models/**` are the source of truth, but a model change without
+a migration makes the next boot fail against Postgres. Rule:
+
+1. Edit the model (locally against a **server** DB, e.g. `NEON_DATABASE_URL`
+   exported, not the dev SQLite).
+2. `alembic revision --autogenerate -m "what changed"` from `apps/api` and
+   commit the generated file with the model change. Fresh columns on
+   `chat_history`/`practice_questions` also go into the SQLite self-heal map
+   in `app/main.py` so dev DBs keep booting.
+3. Never edit a released migration; add a new revision.
+4. Deployed migrations run automatically on container boot — verify in the
+   Render logs ("Running Alembic migrations").
 
 ## Security & research notes
 
