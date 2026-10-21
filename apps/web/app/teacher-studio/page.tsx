@@ -139,11 +139,15 @@ export default function TeacherStudioPage() {
         }
       }
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : 'Agent generation failed. Check that the API and AI provider are configured.',
-      );
+      if (err instanceof ApiError && err.status === 404) {
+        setError('The pipeline was interrupted (server restart) — please try again.');
+      } else {
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : 'Agent generation failed. Check that the API and AI provider are configured.',
+        );
+      }
     } finally {
       setLoading(false);
     }
