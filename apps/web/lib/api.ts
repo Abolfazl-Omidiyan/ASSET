@@ -658,6 +658,13 @@ const API = "/api/v1";
 /**
  * POST an SSE request and dispatch parsed events. EventSource can't POST or set
  * an Authorization header, so we read the response body stream ourselves.
+ *
+ * Liveness rules (figure 10: "keeps thinking; no response"):
+ * - The server pings SSE comments every few seconds while the model thinks, so
+ *   any real silence here means the connection is dead: abort and surface it.
+ * - A stream that ends WITHOUT a done/error event (proxy cut, hiccup) is an
+ *   error, never a silent success — a silent end used to leave the bubble
+ *   spinning forever.
  */
 async function streamRequest(
   path: string,
@@ -665,65 +672,113 @@ async function streamRequest(
   handlers: StreamHandlers,
 ): Promise<void> {
   const tokens = getTokens();
-  const res = await fetch(path, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-      ...(tokens?.access_token ? { Authorization: `Bearer ${tokens.access_token}` } : {}),
-    },
-    body: JSON.stringify(body),
-  });
+  const controller = new AbortController();
+  const SILENCE_MS = 35_000; // server pings ~every 8s; anything longer means death
+  const TOTAL_MS = 8 * 60 * 1000;
+  const state = { startedAt: Date.now(), lastBytesAt: Date.now(), terminated: false };
 
-  if (!res.ok || !res.body) {
-    let detail = `Request failed (${res.status})`;
-    try {
-      const payload = await res.json();
-      if (payload?.detail !== undefined) detail = describeError(payload.detail, res.status);
-    } catch {
-      /* not JSON */
+  const finish = (message: string): void => {
+    if (state.terminated) return;
+    state.terminated = true;
+    controller.abort();
+    handlers.onError?.(message);
+  };
+
+  const watchdog = setInterval(() => {
+    if (
+      Date.now() - state.lastBytesAt > SILENCE_MS ||
+      Date.now() - state.startedAt > TOTAL_MS
+    ) {
+      finish("The AI was taking unusually long and the reply was stopped — please try again.");
     }
-    if (res.status === 401) {
-      clearSession();
-      if (typeof window !== "undefined") window.location.href = "/login";
-    }
-    handlers.onError?.(detail);
-    return;
-  }
+  }, 4_000);
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
+  try {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+        ...(tokens?.access_token ? { Authorization: `Bearer ${tokens.access_token}` } : {}),
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
 
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    const frames = buffer.split("\n\n");
-    buffer = frames.pop() ?? "";
-    for (const frame of frames) {
-      let event = "message";
-      let dataLine = "";
-      for (const line of frame.split("\n")) {
-        if (line.startsWith("event:")) event = line.slice(6).trim();
-        else if (line.startsWith("data:")) dataLine += line.slice(5).trim();
-      }
-      if (!dataLine) continue;
-      let data: Record<string, unknown> = {};
+    if (!res.ok || !res.body) {
+      let detail = `Request failed (${res.status})`;
       try {
-        data = JSON.parse(dataLine) as Record<string, unknown>;
+        const payload = await res.json();
+        if (payload?.detail !== undefined) detail = describeError(payload.detail, res.status);
       } catch {
-        continue;
+        /* not JSON */
       }
-      if (event === "status") handlers.onStatus?.(String(data.text ?? ""));
-      else if (event === "delta") handlers.onDelta?.(String(data.text ?? ""));
-      else if (event === "quiz") handlers.onQuiz?.(data as unknown as PublicQuiz);
-      else if (event === "plan") handlers.onPlan?.(data as unknown as LessonPlanInfo);
-      else if (event === "done") handlers.onDone?.(String(data.text ?? ""));
-      else if (event === "error")
-        handlers.onError?.(String(data.detail ?? "Agent error"), data.code as string | undefined);
+      if (res.status === 401) {
+        state.terminated = true;
+        clearInterval(watchdog);
+        clearSession();
+        if (typeof window !== "undefined") window.location.href = "/login";
+        return;
+      }
+      state.terminated = true;
+      clearInterval(watchdog);
+      handlers.onError?.(detail);
+      return;
     }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let sawTerminator = false;
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      state.lastBytesAt = Date.now();
+      buffer += decoder.decode(value, { stream: true });
+
+      const frames = buffer.split("\n\n");
+      buffer = frames.pop() ?? "";
+      for (const frame of frames) {
+        let eventName = "message";
+        let dataLine = "";
+        for (const line of frame.split("\n")) {
+          if (line.startsWith("event:")) eventName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLine += line.slice(5).trim();
+        }
+        if (!dataLine) continue;
+        let data: Record<string, unknown> = {};
+        try {
+          data = JSON.parse(dataLine) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        if (eventName === "status") handlers.onStatus?.(String(data.text ?? ""));
+        else if (eventName === "delta") handlers.onDelta?.(String(data.text ?? ""));
+        else if (eventName === "quiz") handlers.onQuiz?.(data as unknown as PublicQuiz);
+        else if (eventName === "plan") handlers.onPlan?.(data as unknown as LessonPlanInfo);
+        else if (eventName === "done") {
+          sawTerminator = true;
+          handlers.onDone?.(String(data.text ?? ""));
+        } else if (eventName === "error") {
+          sawTerminator = true;
+          handlers.onError?.(
+            String(data.detail ?? "Agent error"),
+            data.code as string | undefined,
+          );
+        }
+      }
+    }
+
+    if (!sawTerminator) {
+      finish("The reply stream was cut off before it finished — please try again.");
+    }
+  } catch (err) {
+    if (!state.terminated) {
+      finish(`Connection error: ${(err as Error)?.message ?? String(err)}`);
+    }
+  } finally {
+    clearInterval(watchdog);
   }
 }
 

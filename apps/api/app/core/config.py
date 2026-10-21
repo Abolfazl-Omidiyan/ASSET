@@ -126,6 +126,11 @@ class Settings(BaseSettings):
     # Ask reasoning-capable models to skip hidden chain-of-thought, which is the
     # single biggest latency win (Nemotron/vLLM "chat_template_kwargs" convention).
     # Disable for providers that reject unknown body fields (e.g. OpenAI).
+    #
+    # NOTE: the tutor's streamed turns forcefully request thinking=off. Earlier
+    # the flag here GATED that behaviour, so an environment missing this var
+    # silently re-enabled reasoning and every tutor turn stalled behind hidden
+    # tokens the UI cannot show — the "keeps thinking" hang (figure 10).
     ai_disable_thinking: bool = False
     # Escape hatch: raw JSON merged into the request body (provider-specific knobs
     # such as {"reasoning_effort": "low"}). Takes precedence over the flag above.
@@ -148,8 +153,18 @@ class Settings(BaseSettings):
     level_min_attempts: int = 10
     level_promote_accuracy: int = 85
     level_demote_accuracy: int = 45
-    # Streaming tutor guardrails.
-    stream_max_tokens: int = 400
+    # Streaming tutor guardrails. 1200 (≈900 words) so pasted-essay feedback is
+    # no longer chopped mid-word by the old 400 budget.
+    stream_max_tokens: int = 1200
+    # Provider stream liveness (figure 10): no *content* token for this long
+    # aborts the attempt with a clean, visible error instead of idling until a
+    # proxy silently drops the connection and the UI spins forever. Cold model
+    # queues measured up to ~60s to the first token, so 110 covers them while
+    # still bounding the wait.
+    ai_stream_read_timeout_s: float = 110.0
+    ai_stream_silence_s: float = 110.0
+    # Keepalive cadence: SSE ping every N seconds while the provider thinks.
+    ai_stream_heartbeat_s: float = 8.0
     # Max output tokens for the structured quiz/game turn.
     quiz_max_tokens: int = 900
     # A whole lesson plan (stages, CCQs, board work, answer keys) is a big
@@ -214,6 +229,11 @@ class Settings(BaseSettings):
         ``disable_thinking`` skips the model's hidden reasoning tokens; callers
         opt in for latency-sensitive paths (the tutor chat) and leave it off for
         quality-sensitive ones (the planner/generator/verifier pipeline).
+
+        NOTE: the opt-in is honoured unconditionally. Earlier it was gated on
+        ``ai_disable_thinking``, so an environment without that var silently
+        re-enabled reasoning on every streamed tutor turn — minutes of hidden
+        tokens the UI cannot show (figure 10's "keeps thinking").
         """
         body: dict[str, Any] = {}
         if self.ai_extra_body.strip():
@@ -223,7 +243,7 @@ class Settings(BaseSettings):
                     body.update(parsed)
             except json.JSONDecodeError:
                 pass
-        if disable_thinking and self.ai_disable_thinking:
+        if disable_thinking:
             kwargs = dict(body.get("chat_template_kwargs") or {})
             kwargs.setdefault("thinking", False)
             body["chat_template_kwargs"] = kwargs

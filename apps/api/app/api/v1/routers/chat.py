@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.agents import moderation, orchestrator
+from app.agents.llm import STREAM_PING
 from app.agents.providers import AgentError, AgentNotConfigured, is_configured
 from app.core.config import settings
 from app.core.deps import get_current_user, get_db
@@ -278,6 +281,41 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+_SSE_PING = ": ping\n\n"
+
+
+def _ping_keepalive(work, *, heartbeat_s: float, dead_s: float):
+    """Run a blocking LLM turn, yielding ``None`` pings while it computes.
+
+    Buffered branches (quiz, lesson plan, image fallback) otherwise send one
+    status event and then go silent for the whole provider call — long enough
+    for some tunnels to close the response, which the client renders as an
+    eternal spinner. The work keeps running in its thread; if it outlives
+    ``dead_s`` the iteration ends with an AgentError (the caller's handler
+    turns that into a visible SSE error event).
+    """
+    outcome: dict = {}
+
+    def run() -> None:
+        try:
+            outcome["value"] = work()
+        except BaseException as exc:  # noqa: BLE001 - relayed to the consumer
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=run, name="asset-sse-work", daemon=True)
+    started = time.monotonic()
+    thread.start()
+    while thread.is_alive():
+        thread.join(timeout=heartbeat_s)
+        if thread.is_alive() and time.monotonic() - started > dead_s:
+            raise AgentError("The AI took too long for this request — please try again.")
+        if thread.is_alive():
+            yield None  # ping
+    if "error" in outcome:
+        raise outcome["error"]
+    yield outcome["value"]  # single terminal item — the work's result
+
+
 @router.post("/stream")
 def stream_message(
     payload: ChatMessageIn,
@@ -343,8 +381,12 @@ def stream_message(
     }
 
     def event_stream():
-        session = SessionLocal()
+        # NOTE: every pre-yield statement stays inside try — a raise here would
+        # otherwise be sent as a headers-only 200 the client treats as "stream
+        # ended with nothing", i.e. the eternal-spinner experience.
+        session = None
         try:
+            session = SessionLocal()
             text = snapshot["text"]
             if snapshot["attachment"]:
                 # Photo turn: a conversational multimodal reply, streamed.
@@ -363,22 +405,35 @@ def stream_message(
                         history=snapshot["history"],
                         render_prompt=render,
                     ):
+                        if chunk is STREAM_PING:
+                            yield _SSE_PING
+                            continue
                         buffer.append(chunk)
                         yield _sse("delta", {"text": chunk})
                 except AgentError:
                     if not buffer:
-                        fallback, _meta = orchestrator.image_tutor_reply(
-                            prompt=snapshot["text"],
-                            level=snapshot["level"],
-                            name=snapshot["name"],
-                            goals=snapshot["goals"],
-                            interests=snapshot["interests"],
-                            memory_context=snapshot["memory_context"],
-                            role=snapshot["role"],
-                            images=None,
-                            history=snapshot["history"],
-                            render_prompt=render,
-                        )
+                        fallback, _meta = None, None
+                        for item in _ping_keepalive(
+                            lambda: orchestrator.image_tutor_reply(
+                                prompt=snapshot["text"],
+                                level=snapshot["level"],
+                                name=snapshot["name"],
+                                goals=snapshot["goals"],
+                                interests=snapshot["interests"],
+                                memory_context=snapshot["memory_context"],
+                                role=snapshot["role"],
+                                images=None,
+                                history=snapshot["history"],
+                                render_prompt=render,
+                            ),
+                            heartbeat_s=settings.ai_stream_heartbeat_s,
+                            dead_s=max(settings.ai_stream_silence_s, 150.0),
+                        ):
+                            if item is None:
+                                yield _SSE_PING
+                                continue
+                            fallback, _meta = item
+                            break
                         buffer = [fallback]
                         yield _sse("delta", {"text": fallback})
                 full_text = "".join(buffer).strip() or "Nice photo!"
@@ -398,18 +453,28 @@ def stream_message(
                 # Teacher document: one buffered structured call, then a plan
                 # card the UI can render (and the history can rebuild).
                 yield _sse("status", {"text": "Drafting your lesson plan…"})
-                plan, meta = orchestrator.structured_turn(
-                    prompt=snapshot["text"],
-                    level=snapshot["level"],
-                    name=snapshot["name"],
-                    goals=snapshot["goals"],
-                    interests=snapshot["interests"],
-                    memory_context=snapshot["memory_context"],
-                    skill=plan_skill,
-                    role=snapshot["role"],
-                    history=snapshot["history"],
-                    render_prompt=render,
-                )
+                plan, meta = None, None
+                for item in _ping_keepalive(
+                    lambda: orchestrator.structured_turn(
+                        prompt=snapshot["text"],
+                        level=snapshot["level"],
+                        name=snapshot["name"],
+                        goals=snapshot["goals"],
+                        interests=snapshot["interests"],
+                        memory_context=snapshot["memory_context"],
+                        skill=plan_skill,
+                        role=snapshot["role"],
+                        history=snapshot["history"],
+                        render_prompt=render,
+                    ),
+                    heartbeat_s=settings.ai_stream_heartbeat_s,
+                    dead_s=max(settings.ai_stream_silence_s, 150.0),
+                ):
+                    if item is None:
+                        yield _SSE_PING
+                        continue
+                    plan, meta = item
+                    break
                 observability.record_run(
                     session,
                     user_id=snapshot["user_id"],
@@ -446,18 +511,28 @@ def stream_message(
                         else "Writing your quiz…"
                     },
                 )
-                agent_payload, meta = orchestrator.structured_turn(
-                    prompt=snapshot["text"],
-                    level=snapshot["level"],
-                    name=snapshot["name"],
-                    goals=snapshot["goals"],
-                    interests=snapshot["interests"],
-                    memory_context=snapshot["memory_context"],
-                    role=snapshot["role"],
-                    directive=snapshot["directive"],
-                    history=snapshot["history"],
-                    render_prompt=render,
-                )
+                agent_payload, meta = None, None
+                for item in _ping_keepalive(
+                    lambda: orchestrator.structured_turn(
+                        prompt=snapshot["text"],
+                        level=snapshot["level"],
+                        name=snapshot["name"],
+                        goals=snapshot["goals"],
+                        interests=snapshot["interests"],
+                        memory_context=snapshot["memory_context"],
+                        role=snapshot["role"],
+                        directive=snapshot["directive"],
+                        history=snapshot["history"],
+                        render_prompt=render,
+                    ),
+                    heartbeat_s=settings.ai_stream_heartbeat_s,
+                    dead_s=max(settings.ai_stream_silence_s, 150.0),
+                ):
+                    if item is None:
+                        yield _SSE_PING
+                        continue
+                    agent_payload, meta = item
+                    break
                 observability.record_run(
                     session,
                     user_id=snapshot["user_id"],
@@ -508,6 +583,9 @@ def stream_message(
                 history=snapshot["history"],
                 render_prompt=render,
             ):
+                if chunk is STREAM_PING:
+                    yield _SSE_PING
+                    continue
                 buffer.append(chunk)
                 yield _sse("delta", {"text": chunk})
 

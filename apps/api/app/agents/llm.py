@@ -11,8 +11,10 @@ setting ``AI_BASE_URL`` / ``AI_MODEL_NAME``.
 
 from __future__ import annotations
 
+import httpx
 import json
 import logging
+import queue
 import re
 import threading
 import time
@@ -36,6 +38,29 @@ _JSON_FENCE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```")
 
 _working_model_lock = threading.Lock()
 _working_model: str | None = None
+
+
+class _StreamPing:
+    """A "provider is thinking, connection still alive" heartbeat marker.
+
+    ``llm.stream`` yields this between silent stretches; SSE consumers respond
+    with a keepalive comment so tunnels don't close an idle response, and any
+    other consumer simply ignores it. A module singleton so identity checks
+    stay cheap across generator boundaries.
+    """
+
+    _instance: "_StreamPing | None" = None
+
+    def __new__(cls) -> "_StreamPing":
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __repr__(self) -> str:  # pragma: no cover - debug nicety
+        return "<STREAM_PING>"
+
+
+STREAM_PING = _StreamPing()
 
 
 def _model_candidates(requested: str | None) -> list[str]:
@@ -269,33 +294,73 @@ def stream(
     model: str | None = None,
     disable_thinking: bool = False,
     images: list[str] | None = None,
-) -> Iterator[str]:
-    """Yield incremental text deltas for a streaming completion."""
+) -> Iterator[str | object]:
+    """Yield incremental text deltas for a streaming completion.
+
+    Event-stream UX: ``STREAM_PING`` is yielded between chunks whenever the
+    provider goes quiet, so the SSE caller can send keepalive bytes. Tunnels
+    (Cloudflare/Render in front of the app) otherwise close a silent stream
+    and the teacher is left staring at "Thinking…" forever — figure 10.
+
+    Also owns the stall deadline itself: if no *content* arrives within
+    ``ai_stream_silence_s`` (longer than the usual first-token wait on cold
+    model queues), the attempt is abandoned with a clean AgentError instead of
+    an ever-idling socket.
+    """
     client = get_client()
     extra_body = settings.llm_extra_body(disable_thinking=disable_thinking)
-    try:
-        stream = _chat_completions(
-            client,
-            model=model,
-            messages=_messages(system_prompt, user_prompt, images=images),
-            temperature=temperature,
-            max_tokens=max_tokens or settings.stream_max_tokens,
-            stream=True,
-            **({"extra_body": extra_body} if extra_body else {}),
-        )
-    except Exception as exc:
-        if isinstance(exc, AgentError):
-            raise
-        raise AgentError(f"LLM provider error: {exc}") from exc
 
-    try:
-        for chunk in stream:
-            try:
-                delta = chunk.choices[0].delta
-            except Exception:
-                continue
-            piece = getattr(delta, "content", None) or ""
-            if piece:
-                yield str(piece)
-    except Exception as exc:  # pragma: no cover - mid-stream provider failure
-        raise AgentError(f"LLM stream error: {exc}") from exc
+    inbox: queue.Queue = queue.Queue()
+    _DONE = object()
+
+    def feed() -> None:
+        request_timeout = httpx.Timeout(
+            None, connect=15.0, read=settings.ai_stream_read_timeout_s, write=30.0
+        )
+        try:
+            completion_stream = _chat_completions(
+                client,
+                model=model,
+                messages=_messages(system_prompt, user_prompt, images=images),
+                temperature=temperature,
+                max_tokens=max_tokens or settings.stream_max_tokens,
+                stream=True,
+                timeout=request_timeout,
+                **({"extra_body": extra_body} if extra_body else {}),
+            )
+            for chunk in completion_stream:
+                inbox.put(chunk)
+        except BaseException as exc:  # noqa: BLE001 - forwarded to the consumer
+            inbox.put(exc)
+        inbox.put(_DONE)
+
+    threading.Thread(target=feed, name="asset-llm-stream", daemon=True).start()
+
+    heartbeat_s = float(settings.ai_stream_heartbeat_s)
+    if heartbeat_s <= 0:
+        heartbeat_s = 8.0
+    last_content = time.monotonic()
+    while True:
+        try:
+            item = inbox.get(timeout=heartbeat_s)
+        except queue.Empty:
+            if time.monotonic() - last_content > settings.ai_stream_silence_s:
+                raise AgentError(
+                    "The AI took too long to reply this time — please try again."
+                ) from None
+            yield STREAM_PING
+            continue
+        if item is _DONE:
+            break
+        if isinstance(item, BaseException):
+            if isinstance(item, Exception):
+                raise AgentError(f"LLM stream error: {item}") from item
+            raise item
+        try:
+            delta = item.choices[0].delta
+        except Exception:
+            continue
+        piece = getattr(delta, "content", None) or ""
+        if piece:
+            last_content = time.monotonic()
+            yield str(piece)
