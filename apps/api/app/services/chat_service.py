@@ -192,6 +192,11 @@ def recent_for_prompt(
                 )
             except ValueError:
                 content = r.text
+        # Long teacher turns (pasted student essays) are compacted for the
+        # context block: the model just read the CURRENT essay in full — this
+        # list only has to give later turns their gist, not a copy-bloat.
+        if len(content) > 2400:
+            content = content[:2400].rstrip() + " …"
         turns.append(
             {
                 "role": "user" if r.sender == "user" else "assistant",

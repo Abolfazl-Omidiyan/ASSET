@@ -199,3 +199,49 @@ async def test_plan_history_carries_the_document(
     assert "Lesson plan — Restaurant Language (A2)" in joined
     assert "Warm-up" in joined  # stage detail, not just the summary line
     assert "Board plan" in joined
+
+
+async def test_pasted_essay_is_accepted_and_history_stays_compact(
+    client, teacher_token, monkeypatch
+):
+    """Figure 9 regression: teachers paste whole student essays for feedback.
+
+    A 4073-character turn broke the old 4000-char body cap (HTTP 422, shown to
+    the user as a useless "[object Object]" toast). It must be accepted — and
+    later prompts must receive the essay compacted, not verbatim.
+    """
+    captured: dict = {}
+
+    def fake_tutor_turn(**kwargs):
+        captured["history"] = kwargs.get("history")
+        return AgentPayload(text_response="Here is detailed feedback."), {"attempts": 1}
+
+    monkeypatch.setattr(orchestrator, "tutor_turn", fake_tutor_turn)
+
+    essay = "The Clown Vs. the Crown In the battle between two fast food giants…" * 12
+    res = await client.post(
+        f"{API}/chat/messages",
+        json={"text": essay, "session_id": "essay-paste-1"},
+        headers=_auth(teacher_token),
+    )
+    assert res.status_code == 200, res.text
+
+    # The NEXT turn's prompt history holds the essay compacted (the current
+    # turn reaches the model in full; history only carries its gist).
+    def second_turn(**kwargs):
+        captured["history"] = kwargs.get("history")
+        return AgentPayload(text_response="Follow-up feedback."), {"attempts": 1}
+
+    monkeypatch.setattr(orchestrator, "tutor_turn", second_turn)
+    res = await client.post(
+        f"{API}/chat/messages",
+        json={"text": "now rewrite the intro paragraph", "session_id": "essay-paste-1"},
+        headers=_auth(teacher_token),
+    )
+    assert res.status_code == 200, res.text
+
+    user_turns = [t for t in captured["history"] if t["role"] == "user"]
+    assert user_turns, "the pasted essay must appear in the prompt's history"
+    pasted = max(user_turns, key=lambda t: len(t["content"]))["content"]
+    assert len(pasted) <= 2401  # compacted with the " …" marker
+    assert pasted.endswith("…")

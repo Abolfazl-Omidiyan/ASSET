@@ -38,7 +38,9 @@ class ChatAttachmentIn(BaseModel):
 
 
 class ChatMessageIn(BaseModel):
-    text: str = Field(min_length=1, max_length=4000)
+    # Teachers paste whole student essays (the feedback workflow) — the cap
+    # exists to bound abuse, not to clip a classroom's homework: ~7 pages.
+    text: str = Field(min_length=1, max_length=20000)
     session_id: str = Field(default="main_session", max_length=100)
     attachment: ChatAttachmentIn | None = None
 

@@ -40,6 +40,34 @@ interface RequestOptions {
  */
 let refreshInFlight: Promise<boolean> | null = null;
 
+/** Human-readable text for any error payload — validation errors arrive as
+ * object/array `detail`, and `String()` would print the useless
+ * "[object Object]" the teacher saw in figure 9's toast. */
+function describeError(detail: unknown, status: number): string {
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === "string") return item;
+        const loc = Array.isArray((item as { loc?: unknown }).loc)
+          ? (item as { loc: unknown[] }).loc.slice(1).join(".")
+          : "";
+        const msg = (item as { msg?: unknown }).msg;
+        return [loc, typeof msg === "string" ? msg : ""].filter(Boolean).join(": ");
+      })
+      .filter(Boolean);
+    if (parts.length) return `${parts.join(" · ")} (HTTP ${status})`;
+  }
+  if (typeof detail === "object" && detail !== null) {
+    try {
+      return JSON.stringify(detail);
+    } catch {
+      /* circular or non-serializable */
+    }
+  }
+  return `Request failed (${status})`;
+}
+
 async function refreshExpiredSession(): Promise<boolean> {
   if (!refreshInFlight) {
     refreshInFlight = (async () => {
@@ -98,10 +126,11 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   const payload = contentType.includes("application/json") ? await res.json() : await res.text();
 
   if (!res.ok) {
-    const detail =
-      typeof payload === "object" && payload !== null && "detail" in payload
-        ? String((payload as { detail: unknown }).detail)
-        : `Request failed (${res.status})`;
+    const hasDetail =
+      typeof payload === "object" && payload !== null && "detail" in payload;
+    const detail = hasDetail
+      ? describeError((payload as { detail: unknown }).detail, res.status)
+      : `Request failed (${res.status})`;
     const code =
       typeof payload === "object" && payload !== null && "code" in payload
         ? String((payload as { code: unknown }).code)
@@ -650,7 +679,7 @@ async function streamRequest(
     let detail = `Request failed (${res.status})`;
     try {
       const payload = await res.json();
-      if (payload?.detail) detail = String(payload.detail);
+      if (payload?.detail !== undefined) detail = describeError(payload.detail, res.status);
     } catch {
       /* not JSON */
     }
