@@ -27,7 +27,7 @@ BASE_DIR = Path(__file__).resolve().parents[2]
 # pydantic-settings (<2.3) JSON-decodes ``list`` fields from the environment
 # *before* field validators run, so we bypass decoding for these and let the
 # validator below split the string.
-_CSV_LIST_FIELDS = frozenset({"cors_origins", "admin_emails"})
+_CSV_LIST_FIELDS = frozenset({"cors_origins", "admin_emails", "ai_model_fallbacks"})
 
 
 class _CsvListMixin:
@@ -114,6 +114,14 @@ class Settings(BaseSettings):
     ai_model_name: str = "gpt-4o"
     # Optional faster model for latency-sensitive tutor chat; empty => ai_model_name.
     ai_tutor_model_name: str = ""
+    # Failover ids (comma-separated in .env) for the day a provider retires the
+    # configured model — NVIDIA removed nemotron-3-super mid-October 2026 and
+    # every tutor turn started 404ing. When the primary answers "not found",
+    # the next known-good id takes over and is remembered for the process.
+    ai_model_fallbacks: list[str] = [
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+    ]
     ai_request_timeout_s: int = 60
     # Ask reasoning-capable models to skip hidden chain-of-thought, which is the
     # single biggest latency win (Nemotron/vLLM "chat_template_kwargs" convention).
@@ -177,7 +185,7 @@ class Settings(BaseSettings):
             file_secret_settings,
         )
 
-    @field_validator("cors_origins", "admin_emails", mode="before")
+    @field_validator("cors_origins", "admin_emails", "ai_model_fallbacks", mode="before")
     @classmethod
     def _split_list(cls, value: object) -> object:
         """Accept either a JSON list or a comma-separated string."""

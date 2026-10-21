@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -25,6 +26,45 @@ from app.core.config import settings
 logger = logging.getLogger("asset.agents.llm")
 
 _JSON_FENCE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```")
+
+# --- Model failover -----------------------------------------------------------
+# NVIDIA retired nemotron-3-super mid-October 2026 and the live site started
+# answering every turn with "Error code: 404 - Not found for account". Rather
+# than a dead tutor waiting on a config change, a "model gone" error now walks
+# the configured fallback chain (settings.ai_model_fallbacks) and the winner is
+# remembered for the process, so the outage costs exactly one extra call.
+
+_working_model_lock = threading.Lock()
+_working_model: str | None = None
+
+
+def _model_candidates(requested: str | None) -> list[str]:
+    """Ids to try, most preferred first."""
+    chain: list[str] = [requested or settings.ai_model_name]
+    for candidate in settings.ai_model_fallbacks:
+        if candidate and candidate not in chain:
+            chain.append(candidate)
+    return chain
+
+
+def _ordered_candidates(requested: str | None) -> list[str]:
+    """Candidate chain with an already-proven model hoisted to the front."""
+    with _working_model_lock:
+        proven = _working_model
+    chain = _model_candidates(requested)
+    if proven and proven in chain and proven != chain[0]:
+        chain.remove(proven)
+        chain.insert(0, proven)
+    return chain
+
+
+def _is_missing_model(exc: Exception) -> bool:
+    """True only when the provider says this *model* no longer exists."""
+    status = getattr(exc, "status_code", None)
+    if status == 404:
+        return True
+    text = str(exc)
+    return "404" in text and "not found" in text.lower()
 
 
 @dataclass
@@ -111,6 +151,34 @@ def _messages(
     ]
 
 
+def _chat_completions(client: Any, **kwargs: Any) -> Any:
+    """``chat.completions.create`` with model failover.
+
+    A "model not found" failure moves to the next candidate; anything else
+    (auth, network, quota) propagates untouched. The first working model is
+    remembered for the process so a retired primary costs one extra call, ever.
+    """
+    global _working_model
+    last: Exception | None = None
+    for candidate in _ordered_candidates(kwargs.get("model")):
+        kwargs["model"] = candidate
+        try:
+            response = client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            if not _is_missing_model(exc):
+                raise
+            last = exc
+            logger.warning("model '%s' is gone from the provider (%s); trying the next id", candidate, exc)
+            with _working_model_lock:
+                if _working_model == candidate:
+                    _working_model = None
+            continue
+        with _working_model_lock:
+            _working_model = candidate
+        return response
+    raise AgentError(f"LLM provider error: {last}") from last
+
+
 def complete(
     system_prompt: str,
     user_prompt: str,
@@ -125,13 +193,16 @@ def complete(
     client = get_client()
     extra_body = settings.llm_extra_body(disable_thinking=disable_thinking)
     try:
-        completion = client.chat.completions.create(
-            model=model or settings.ai_model_name,
+        completion = _chat_completions(
+            client,
+            model=model,
             messages=_messages(system_prompt, user_prompt, images=images),
             temperature=temperature,
             max_tokens=max_tokens,
             **({"extra_body": extra_body} if extra_body else {}),
         )
+    except AgentError:
+        raise
     except Exception as exc:  # network, auth, provider errors
         raise AgentError(f"LLM provider error: {exc}") from exc
 
@@ -203,8 +274,9 @@ def stream(
     client = get_client()
     extra_body = settings.llm_extra_body(disable_thinking=disable_thinking)
     try:
-        stream = client.chat.completions.create(
-            model=model or settings.ai_model_name,
+        stream = _chat_completions(
+            client,
+            model=model,
             messages=_messages(system_prompt, user_prompt, images=images),
             temperature=temperature,
             max_tokens=max_tokens or settings.stream_max_tokens,
@@ -212,6 +284,8 @@ def stream(
             **({"extra_body": extra_body} if extra_body else {}),
         )
     except Exception as exc:
+        if isinstance(exc, AgentError):
+            raise
         raise AgentError(f"LLM provider error: {exc}") from exc
 
     try:
