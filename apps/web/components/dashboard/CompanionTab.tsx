@@ -225,28 +225,66 @@ export default function CompanionTab({
       });
   };
 
+  /**
+   * Photos travel as data URLs inside the JSON body, so a phone snapshot can
+   * grow to megabytes of base64 that proxies (and slow connections) choke on
+   * — the teacher's "adapt this text" photo 500'd exactly there. Downscale to
+   * a classroom-readable size and re-encode before upload: page text stays
+   * legible while the payload shrinks ~10×, far under the server guardrail.
+   */
+  const compressAttachment = async (file: File): Promise<string | null> => {
+    const canvas = document.createElement("canvas");
+    const bitmap = await createImageBitmap(file);
+    try {
+      const maxSide = 1600;
+      const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      let quality = 0.82;
+      let dataUrl = canvas.toDataURL("image/jpeg", quality);
+      while (dataUrl.length > 1_100_000 && quality > 0.4) {
+        quality -= 0.15;
+        dataUrl = canvas.toDataURL("image/jpeg", quality);
+      }
+      return dataUrl;
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+      bitmap.close?.();
+    }
+  };
+
   const pickAttachment = (file: File | undefined) => {
     if (!file) return;
     if (!file.type.startsWith("image/")) {
       setSpeechError("Only image files can be attached for now.");
       return;
     }
-    // Keep the data URL well under the server's 2M-char guardrail.
-    if (file.size > 1_400_000) {
-      setSpeechError("That image is too large — keep attachments under ~1.4 MB.");
-      return;
-    }
     setSpeechError("");
-    const reader = new FileReader();
-    reader.onload = () => {
-      onAttachmentChange({
-        name: file.name,
-        mime: file.type || "image/png",
-        data: String(reader.result || ""),
-      });
-    };
-    reader.onerror = () => setSpeechError("Couldn't read that file — please try again.");
-    reader.readAsDataURL(file);
+    void compressAttachment(file)
+      .then((dataUrl) => {
+        if (dataUrl) {
+          onAttachmentChange({ name: file.name, mime: "image/jpeg", data: dataUrl });
+          return;
+        }
+        // Decode-compress unavailable (or canvas rejected): raw passthrough.
+        const reader = new FileReader();
+        reader.onload = () => {
+          const data = String(reader.result || "");
+          // Backstop: still keep the data URL under the server's 2M-char guardrail.
+          if (data.length > 1_900_000) {
+            setSpeechError("That image is too large — keep attachments under ~1.4 MB.");
+            return;
+          }
+          onAttachmentChange({ name: file.name, mime: file.type || "image/png", data });
+        };
+        reader.onerror = () => setSpeechError("Couldn't read that file — please try again.");
+        reader.readAsDataURL(file);
+      })
+      .catch(() => setSpeechError("Couldn't read that file — please try again."));
   };
 
   // Release the microphone and any in-flight speech when the tab unmounts.
