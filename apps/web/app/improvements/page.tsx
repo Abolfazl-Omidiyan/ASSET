@@ -21,7 +21,7 @@ import {
   Wand2,
 } from 'lucide-react';
 
-import { api, ApiError, type ImprovementsSnapshot } from '@/lib/api';
+import { api, ApiError, isEvalBatchStart, type ImprovementsSnapshot } from '@/lib/api';
 import { isAuthenticated } from '@/lib/auth';
 import AppShell from '@/components/layout/AppShell';
 import { Card, CardHeader } from '@/components/ui/Card';
@@ -108,10 +108,35 @@ export default function ImprovementsPage() {
 
   const runEvals = () =>
     run('evals', async () => {
-      const result = await api.improvements.runEvals({ judge: false });
-      setNotice(
-        `Eval suite: ${result.passed}/${result.runs} golden cases passed (avg ${result.avg_score ?? '—'}).`,
-      );
+      const started = await api.improvements.runEvals({ judge: false });
+      if (!isEvalBatchStart(started)) {
+        setNotice(
+          `Eval suite: ${started.passed}/${started.runs} golden cases passed (avg ${started.avg_score ?? '—'}).`,
+        );
+        await load();
+        return;
+      }
+      // Full suite: cases run one real model turn each, so the suite lives in
+      // a background batch and the page follows it until it settles.
+      setNotice(`Eval suite running: 0/${started.cases_total} cases…`);
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        const state = await api.improvements.evalBatch(started.batch_id);
+        if (state.status === 'error') {
+          throw new Error(state.error || 'The eval suite failed.');
+        }
+        if (state.status === 'running') {
+          setNotice(`Eval suite running: ${state.cases_done}/${state.cases_total} cases…`);
+          continue;
+        }
+        const done = state.results;
+        setNotice(
+          done
+            ? `Eval suite: ${done.passed}/${done.runs} golden cases passed (avg ${done.avg_score ?? '—'}).`
+            : 'Eval suite finished.',
+        );
+        break;
+      }
       await load();
     });
 

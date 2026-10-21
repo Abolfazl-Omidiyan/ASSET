@@ -344,6 +344,23 @@ export interface EvalRunResult {
   run_ids?: number[];
 }
 
+/** Handle for a full eval suite started in the background (HTTP 202). */
+export interface EvalBatchStart {
+  batch_id: number;
+  status: "running" | "done" | "error";
+  cases_total: number;
+  cases_done: number;
+  results: EvalRunResult | null;
+  error: string | null;
+}
+
+/** Either the legacy synchronous result or a background batch handle. */
+export type EvalRunReply = EvalRunResult | EvalBatchStart;
+
+export function isEvalBatchStart(reply: EvalRunReply): reply is EvalBatchStart {
+  return "batch_id" in reply;
+}
+
 export interface Progress {
   total_attempts: number;
   correct_attempts: number;
@@ -825,8 +842,11 @@ export const api = {
         { method: "POST", body: { key, version } },
       );
     },
-    runEvals(input: { limit?: number; judge?: boolean } = {}): Promise<EvalRunResult> {
-      return request<EvalRunResult>(`${API}/agents/evals/run`, { method: "POST", body: input });
+    runEvals(input: { limit?: number; judge?: boolean } = {}): Promise<EvalRunReply> {
+      return request<EvalRunReply>(`${API}/agents/evals/run`, { method: "POST", body: input });
+    },
+    evalBatch(batchId: number): Promise<EvalBatchStart> {
+      return request<EvalBatchStart>(`${API}/agents/evals/run/${batchId}`);
     },
   },
 

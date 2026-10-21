@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import anyio
 import httpx
 import pytest
 from sqlalchemy import select
@@ -197,16 +198,31 @@ async def test_evals_run_deterministic_checks(client, teacher_token, monkeypatch
     monkeypatch.setattr(
         evals_service.orchestrator, "structured_turn", _fake_turn_factory()
     )
+    # limit > 2 starts as a background batch (202) and is followed by polling.
     res = await client.post(
         f"{API}/agents/evals/run",
         json={"limit": 3},
         headers=_H(teacher_token),
     )
-    assert res.status_code == 200, res.text
-    body = res.json()
-    assert body["runs"] == 3
-    assert body["passed"] == 3
-    assert body["avg_score"] == 1.0
+    assert res.status_code == 202, res.text
+    batch = res.json()
+    assert batch["status"] == "running"
+    assert batch["cases_total"] == 3
+
+    for _ in range(100):
+        await anyio.sleep(0.05)
+        poll = await client.get(
+            f"{API}/agents/evals/run/{batch['batch_id']}", headers=_H(teacher_token)
+        )
+        assert poll.status_code == 200
+        state = poll.json()
+        if state["status"] != "running":
+            break
+    assert state["status"] == "done", state
+    result = state["results"]
+    assert result["runs"] == 3
+    assert result["passed"] == 3
+    assert result["avg_score"] == 1.0
 
     summary = (await client.get(f"{API}/agents/evals/summary", headers=_H(teacher_token))).json()
     assert summary["total_runs"] >= 3
@@ -248,6 +264,11 @@ async def test_evals_detect_failures(client, teacher_token, monkeypatch):
     body = res.json()
     assert body["runs"] == 2
     assert body["passed"] <= 1  # the chit-chat case must fail kind_matches
+
+
+async def test_evals_unknown_batch_404(client, teacher_token):
+    res = await client.get(f"{API}/agents/evals/run/424242", headers=_H(teacher_token))
+    assert res.status_code == 404
 
 
 # --- 8D feedback + reflection ---------------------------------------------------

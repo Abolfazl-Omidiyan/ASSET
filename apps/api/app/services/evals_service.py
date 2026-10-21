@@ -13,8 +13,10 @@ prompt change? — is answerable from the dashboard.
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
+import threading
 from typing import Any
 
 from sqlalchemy import select
@@ -23,8 +25,20 @@ from sqlalchemy.orm import Session
 from app.agents import orchestrator
 from app.agents.providers import is_configured
 from app.core.config import settings
+from app.db.session import SessionLocal
 from app.models.iteration import EvalCase, EvalRun
 from app.services.grading import answers_match
+
+# --- Background suite batches ---------------------------------------------------
+# A full suite makes one real LLM turn per case (~30 s each on the cloud
+# provider), which overruns Render's ~100 s proxy timeout when run inside the
+# request. Batches therefore run in a daemon thread; the route answers 202
+# immediately and the client polls batch_status until done. State is
+# process-local: a container restart drops the poll handle (the client re-runs).
+
+_BATCHES: dict[int, dict[str, Any]] = {}
+_BATCH_LOCK = threading.Lock()
+_BATCH_SEQ = itertools.count(1)
 
 # --- Golden scenarios (seeded once) --------------------------------------------
 # Deterministic seeds: persona + input, with checkable expectations.
@@ -136,18 +150,90 @@ def _combined_text(payload: Any) -> str:
     return " ".join(p for p in parts if p).lower()
 
 
+def _pending_case_count(db: Session, limit: int | None) -> int:
+    stmt = select(EvalCase).where(EvalCase.active.is_(True))
+    cases = list(db.scalars(stmt).all())
+    return len(cases) if limit is None else min(len(cases), limit)
+
+
+def start_batch(
+    *, limit: int | None, judge: bool, user_id: int | None = None
+) -> dict[str, Any]:
+    """Kick the suite off in a daemon thread; return the batch handle."""
+    batch_id = next(_BATCH_SEQ)
+    with SessionLocal() as seed_db:
+        seed_cases(seed_db)  # idempotent; fresh DBs get the golden set here
+        total = _pending_case_count(seed_db, limit)
+    _BATCHES[batch_id] = {
+        "batch_id": batch_id,
+        "status": "running",
+        "cases_total": total,
+        "cases_done": 0,
+        "results": None,
+        "error": None,
+    }
+    thread = threading.Thread(
+        target=_run_batch,
+        args=(batch_id, limit, judge, user_id),
+        name=f"eval-batch-{batch_id}",
+        daemon=True,
+    )
+    thread.start()
+    return dict(_BATCHES[batch_id])
+
+
+def _run_batch(
+    batch_id: int, limit: int | None, judge: bool, user_id: int | None
+) -> None:
+    try:
+        with SessionLocal() as db:
+            result = run_evals(
+                db,
+                limit=limit,
+                judge=judge,
+                user_id=user_id,
+                progress=lambda done: _batch_progress(batch_id, done),
+            )
+        with _BATCH_LOCK:
+            state = _BATCHES[batch_id]
+            state["cases_done"] = result.get("runs", state["cases_total"])
+            state["status"] = "done"
+            state["results"] = result
+    except Exception as exc:  # noqa: BLE001 - surface any failure to the poller
+        with _BATCH_LOCK:
+            state = _BATCHES.get(batch_id)
+            if state is not None:
+                state["status"] = "error"
+                state["error"] = f"{type(exc).__name__}: {exc}"
+
+
+def _batch_progress(batch_id: int, done: int) -> None:
+    with _BATCH_LOCK:
+        state = _BATCHES.get(batch_id)
+        if state is not None:
+            state["cases_done"] = done
+
+
+def batch_status(batch_id: int) -> dict[str, Any] | None:
+    with _BATCH_LOCK:
+        state = _BATCHES.get(batch_id)
+        return dict(state) if state is not None else None
+
+
 def run_evals(
     db: Session,
     *,
     limit: int | None = None,
     judge: bool = False,
     user_id: int | None = None,
+    progress: Any | None = None,
 ) -> dict[str, Any]:
     """Run every active golden case through the tutor and score it.
 
     Deterministic checks only by default; ``judge=True`` additionally asks the
     configured model to rate the reply 0-10 (recorded for the trend, but the
-    pass decision stays deterministic).
+    pass decision stays deterministic). ``progress(done:int)`` is called after
+    each case so long suites can report incremental completion.
     """
     seed_cases(db)
     stmt = select(EvalCase).where(EvalCase.active.is_(True)).order_by(EvalCase.id)
@@ -263,6 +349,11 @@ def run_evals(
     db.commit()
     for run in results:
         db.refresh(run)
+    if progress is not None:
+        try:
+            progress(len(results))
+        except Exception:  # pragma: no cover - progress is advisory only
+            pass
 
     passed = sum(1 for r in results if r.passed)
     avg = round(sum(r.score for r in results) / len(results), 3)
@@ -342,4 +433,11 @@ def summary(db: Session, *, limit: int = 40) -> dict[str, Any]:
     }
 
 
-__all__ = ["GOLDEN_CASES", "seed_cases", "run_evals", "summary"]
+__all__ = [
+    "GOLDEN_CASES",
+    "seed_cases",
+    "run_evals",
+    "start_batch",
+    "batch_status",
+    "summary",
+]

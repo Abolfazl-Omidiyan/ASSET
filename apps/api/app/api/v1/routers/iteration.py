@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -239,12 +240,38 @@ def evals_run(
     user: User = Depends(require_role("teacher", "admin")),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Run the golden eval suite (deterministic checks; optional LLM judge)."""
+    """Run the golden eval suite (deterministic checks; optional LLM judge).
+
+    A full suite makes one real model turn per case — far beyond a proxy's
+    patience — so anything larger than 2 cases starts as a background batch:
+    the reply is a 202 handle, and ``GET /evals/run/{batch_id}`` carries the
+    progress and final results. Small explicit runs stay synchronous.
+    """
     if payload.limit is not None and not 1 <= payload.limit <= 20:
         raise HTTPException(status_code=422, detail="limit must be 1..20")
+    background = payload.limit is None or payload.limit > 2
+    if background:
+        return JSONResponse(
+            status_code=202,
+            content=evals_service.start_batch(
+                limit=payload.limit, judge=payload.judge, user_id=user.id
+            ),
+        )
     return evals_service.run_evals(
         db, limit=payload.limit, judge=payload.judge, user_id=user.id
     )
+
+
+@router.get("/evals/run/{batch_id}")
+def evals_batch(
+    batch_id: int,
+    _user: User = Depends(require_role("teacher", "admin")),
+) -> dict:
+    """Poll a background eval batch (``status``: running | done | error)."""
+    state = evals_service.batch_status(batch_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="unknown eval batch")
+    return state
 
 
 @router.get("/evals/summary")
