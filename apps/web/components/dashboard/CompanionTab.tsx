@@ -79,6 +79,7 @@ const LEARNER_ACTIONS: QuickAction[] = [
   { emoji: "📝", label: "Quiz Me", prompt: "Quiz Me" },
   { emoji: "📖", label: "Reading", prompt: "Give me reading comprehension practice" },
   { emoji: "🔤", label: "Vocabulary", prompt: "Vocabulary practice" },
+  { emoji: "🎭", label: "Role-play", prompt: "Start a role-play conversation with me at my level. Turn on the microphone so I can speak.", speaking: true },
 ];
 
 const TEACHER_ACTIONS: QuickAction[] = [
