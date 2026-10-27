@@ -229,7 +229,8 @@ export default function HubTab({
         </div>
       </section>
 
-      {/* Telemetry */}
+      {/* Telemetry — learner stats only */}
+      {isLearner && (
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         {stats.map(({ label, value, icon: Icon }) => (
           <StatCard
@@ -240,6 +241,7 @@ export default function HubTab({
           />
         ))}
       </div>
+      )}
 
       {/* One-tap activities */}
       <section className="space-y-4">
@@ -275,7 +277,8 @@ export default function HubTab({
         </div>
       </section>
 
-      {/* Assignments */}
+      {/* Assignments — learner-only (teachers manage classes from the Classroom tab) */}
+      {isLearner && (
       <Card className="p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -391,6 +394,7 @@ export default function HubTab({
           </div>
         )}
       </Card>
+      )}
     </div>
   );
 }

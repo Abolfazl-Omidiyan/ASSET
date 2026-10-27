@@ -595,7 +595,7 @@ export default function DashboardPage() {
   };
 
   const navItems: NavItem[] = [
-    { id: 'hub', labelKey: 'nav.hub', label: 'Learning Hub', icon: Home },
+    { id: 'hub', labelKey: 'nav.hub', label: user.role === 'learner' ? 'Learning Hub' : 'Teaching Hub', icon: Home },
     { id: 'library', labelKey: 'nav.library', label: 'Content Library & Quality', icon: BookOpen },
     { id: 'companion', labelKey: 'nav.companion', label: 'AI Companion', icon: Bot },
     { id: 'progress', labelKey: 'nav.progress', label: 'Progress & Analytics', icon: BarChart2 },
