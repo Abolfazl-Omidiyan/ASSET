@@ -11,6 +11,7 @@ import {
   ClipboardList,
   FileText,
   Headphones,
+  Layers,
   Search,
   ShieldCheck,
   Sparkles,
@@ -39,6 +40,7 @@ const TYPE_ICONS: Record<string, LucideIcon> = {
   lesson: BookOpen,
   reading: FileText,
   listening: Headphones,
+  flashcard: Layers,
 };
 
 const STATUS_TONES = {

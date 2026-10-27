@@ -225,6 +225,7 @@ export default function TeacherStudioPage() {
                   <option value="lesson">Structured Lesson</option>
                   <option value="reading">Reading Passage</option>
                   <option value="listening">Listening Audio (curated)</option>
+                  <option value="flashcard">Flashcards (spaced repetition)</option>
                 </SelectField>
                 <SelectField
                   id="studio-level"
@@ -355,7 +356,7 @@ export default function TeacherStudioPage() {
                 </div>
               )}
 
-              {result.questions.length > 0 && (
+              {result.questions.length > 0 && result.module_type !== 'flashcard' && (
                 <div className="mt-6 space-y-3">
                   <h4 className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted">
                     Answer key — teachers only
@@ -385,7 +386,33 @@ export default function TeacherStudioPage() {
                 </div>
               )}
 
-              <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-border pt-5">
+               {result.questions.length > 0 && result.module_type === 'flashcard' && (
+                <div className="mt-6 space-y-3">
+                  <h4 className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted">
+                    Flashcards — {result.questions.length} cards (front / back)
+                  </h4>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {result.questions.map((q, i) => (
+                      <div
+                        key={q.id}
+                        className="rounded-2xl border border-border bg-surface-2 p-4"
+                      >
+                        <div className="mb-2 flex items-center gap-2">
+                          <span className="font-mono text-[10px] font-bold text-muted">#{i + 1}</span>
+                        </div>
+                        <p className="text-sm font-bold text-foreground">{q.question}</p>
+                        <div className="my-2 border-t border-dashed border-border" />
+                        <p className="text-xs text-muted">{q.answer}</p>
+                        {q.explanation && (
+                          <p className="mt-2 text-[10px] italic text-muted">{q.explanation}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+               )}
+
+               <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-border pt-5">
                 <Button
                   variant={result.status === 'published' ? 'secondary' : 'success'}
                   onClick={handlePublish}

@@ -80,16 +80,39 @@ export default function PracticeModal({
                 </div>
               )}
 
-              {module.questions.map((q, qIdx) => (
-                <McqCard
-                  key={q.id}
-                  question={q}
-                  index={qIdx}
-                  state={state[q.id]}
-                  correctLabel="🎉 Correct!"
-                  onSelect={(option) => onSelect(q.id, option)}
-                />
-              ))}
+               {module.module_type === "flashcard" ? (
+                module.questions.map((q, qIdx) => (
+                  <div
+                    key={q.id}
+                    className="rounded-2xl border border-border bg-surface-2 p-5"
+                  >
+                    <div className="mb-2 flex items-center gap-2">
+                      <span className="font-mono text-[10px] font-bold text-muted">#{qIdx + 1}</span>
+                    </div>
+                    <p className="text-sm font-bold text-foreground">{q.question}</p>
+                    <details className="mt-3">
+                      <summary className="cursor-pointer text-xs font-semibold text-brand">
+                        Reveal answer
+                      </summary>
+                      <p className="mt-2 text-xs text-muted">{q.answer}</p>
+                      {q.explanation && (
+                        <p className="mt-1 text-[10px] italic text-muted">{q.explanation}</p>
+                      )}
+                    </details>
+                  </div>
+                ))
+              ) : (
+                module.questions.map((q, qIdx) => (
+                  <McqCard
+                    key={q.id}
+                    question={q}
+                    index={qIdx}
+                    state={state[q.id]}
+                    correctLabel="🎉 Correct!"
+                    onSelect={(option) => onSelect(q.id, option)}
+                  />
+                ))
+              )}
             </div>
           </motion.div>
         </motion.div>

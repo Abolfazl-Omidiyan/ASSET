@@ -20,7 +20,7 @@ CEFR_GUIDE = {
 }
 
 # Questions each module type should contain (also used by the Verifier).
-QUESTION_COUNT = {"quiz": 6, "game": 5, "lesson": 3, "reading": 4}
+QUESTION_COUNT = {"quiz": 6, "game": 5, "lesson": 3, "reading": 4, "flashcard": 10}
 
 
 class ModulePlan(BaseModel):

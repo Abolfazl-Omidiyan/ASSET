@@ -36,7 +36,7 @@ class VerificationResult(BaseModel):
     completion_tokens: int = 0
 
 
-def _repair_question(question: Question) -> tuple[Question, list[VerificationIssue]]:
+def _repair_question(question: Question, *, is_flashcard: bool = False) -> tuple[Question, list[VerificationIssue]]:
     issues: list[VerificationIssue] = []
 
     # Deduplicate options while preserving order.
@@ -54,7 +54,8 @@ def _repair_question(question: Question) -> tuple[Question, list[VerificationIss
     question.options = unique_options
 
     # If the answer is an option letter ("B") or prefixed ("B) foo"), resolve it.
-    if question.answer and question.options:
+    # (Only relevant for MCQ-style questions; flashcards have no options.)
+    if not is_flashcard and question.answer and question.options:
         if not any(answers_match(question.answer, opt) for opt in question.options):
             letter = question.answer.strip().lower()[:1]
             if letter in "abcd":
@@ -68,22 +69,23 @@ def _repair_question(question: Question) -> tuple[Question, list[VerificationIss
                         )
                     )
 
-    if not question.options or len(question.options) < MIN_OPTIONS:
-        issues.append(
-            VerificationIssue(
-                severity="error", message="Question needs at least 2 options"
+    if not is_flashcard:
+        if not question.options or len(question.options) < MIN_OPTIONS:
+            issues.append(
+                VerificationIssue(
+                    severity="error", message="Question needs at least 2 options"
+                )
             )
-        )
-    elif not question.answer or not any(
-        answers_match(question.answer, opt) for opt in question.options
-    ):
-        issues.append(
-            VerificationIssue(
-                severity="error",
-                message="Correct answer does not match any option",
-                question_index=None,
+        elif not question.answer or not any(
+            answers_match(question.answer, opt) for opt in question.options
+        ):
+            issues.append(
+                VerificationIssue(
+                    severity="error",
+                    message="Correct answer does not match any option",
+                    question_index=None,
+                )
             )
-        )
 
     if not question.explanation:
         issues.append(
@@ -91,6 +93,17 @@ def _repair_question(question: Question) -> tuple[Question, list[VerificationIss
         )
     if not question.skill:
         question.skill = question.skill or None
+
+    # Flashcard-specific: front (question) and back (answer) must both be present.
+    if is_flashcard:
+        if not question.question.strip():
+            issues.append(
+                VerificationIssue(severity="error", message="Flashcard front (question) is empty")
+            )
+        if not question.answer.strip():
+            issues.append(
+                VerificationIssue(severity="error", message="Flashcard back (answer) is empty")
+            )
 
     return question, issues
 
@@ -125,6 +138,7 @@ def _llm_review(payload: AgentPayload) -> list[VerificationIssue]:
 def verify(*, payload: AgentPayload, level: str, module_type: str) -> VerificationResult:
     issues: list[VerificationIssue] = []
     repaired = False
+    is_flashcard = module_type == "flashcard"
 
     if not payload.text_response.strip():
         issues.append(VerificationIssue(severity="warning", message="Empty body text"))
@@ -139,7 +153,7 @@ def verify(*, payload: AgentPayload, level: str, module_type: str) -> Verificati
         )
 
     for idx, question in enumerate(payload.questions):
-        fixed, q_issues = _repair_question(question)
+        fixed, q_issues = _repair_question(question, is_flashcard=is_flashcard)
         for issue in q_issues:
             if issue.question_index is None:
                 issue = issue.model_copy(update={"question_index": idx})

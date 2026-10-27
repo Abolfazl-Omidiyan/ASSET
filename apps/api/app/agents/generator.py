@@ -18,6 +18,9 @@ _INSTRUCTION = {
     "game": "a gamified word challenge",
     "lesson": "a structured lesson (explanatory text plus check questions)",
     "reading": "a level-matched reading passage followed by comprehension questions",
+    "flashcard": "a set of flashcards: each question is a FRONT (term/phrase) and "
+    "each answer is the BACK (definition/example). No multiple-choice options — "
+    "the learner flips the card to reveal the answer.",
 }
 
 _SYSTEM = (
@@ -26,7 +29,10 @@ _SYSTEM = (
     "Return ONLY strict JSON with keys: title, description, "
     "text_response (the lesson/exam body; markdown allowed), questions[]. "
     "Each question needs: id, question, options (4 choices), answer (the EXACT "
-    "text of one option), explanation, and skill (copy one of the plan skills)."
+    "text of one option), explanation, and skill (copy one of the plan skills). "
+    "For flashcard modules: question = the FRONT (term/phrase), answer = the BACK "
+    "(definition or example sentence), options = [] (empty), and explanation = an "
+    "optional usage example. Do NOT invent multiple-choice options for flashcards."
 )
 
 
