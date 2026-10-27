@@ -21,6 +21,10 @@ _INSTRUCTION = {
     "flashcard": "a set of flashcards: each question is a FRONT (term/phrase) and "
     "each answer is the BACK (definition/example). No multiple-choice options — "
     "the learner flips the card to reveal the answer.",
+    "mini_app": "an interactive mini-app: a self-contained learning activity with a "
+    "visual (graph, chart, or diagram), a vocabulary bank, a task prompt for the "
+    "learner, and a model answer with feedback criteria. No MCQ questions — the "
+    "module IS the app.",
 }
 
 _SYSTEM = (
@@ -32,7 +36,15 @@ _SYSTEM = (
     "text of one option), explanation, and skill (copy one of the plan skills). "
     "For flashcard modules: question = the FRONT (term/phrase), answer = the BACK "
     "(definition or example sentence), options = [] (empty), and explanation = an "
-    "optional usage example. Do NOT invent multiple-choice options for flashcards."
+    "optional usage example. Do NOT invent multiple-choice options for flashcards. "
+    "For mini_app modules: questions = [] (empty). text_response must contain, in "
+    "this order: (1) a markdown heading '## Task' with the learner's task prompt, "
+    "(2) a markdown heading '## Visual' with a JSON code block describing the "
+    "graph/chart/diagram (keys: type, title, data as an array of {label, value} "
+    "pairs, x_axis, y_axis), (3) a markdown heading '## Vocabulary' with a "
+    "bulleted list of 8-12 key terms with brief definitions, (4) a markdown "
+    "heading '## Model Answer' with a sample response, (5) a markdown heading "
+    "'## Feedback Criteria' with a bulleted rubric the teacher can use to grade."
 )
 
 

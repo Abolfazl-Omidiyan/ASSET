@@ -101,6 +101,12 @@ export default function PracticeModal({
                     </details>
                   </div>
                 ))
+              ) : module.module_type === "mini_app" ? (
+                <div className="rounded-2xl border border-border bg-surface-2 p-5">
+                  <div className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">
+                    {module.body}
+                  </div>
+                </div>
               ) : (
                 module.questions.map((q, qIdx) => (
                   <McqCard

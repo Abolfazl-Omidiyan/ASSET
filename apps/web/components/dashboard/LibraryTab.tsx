@@ -41,6 +41,7 @@ const TYPE_ICONS: Record<string, LucideIcon> = {
   reading: FileText,
   listening: Headphones,
   flashcard: Layers,
+  mini_app: Sparkles,
 };
 
 const STATUS_TONES = {

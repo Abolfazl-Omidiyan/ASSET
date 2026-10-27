@@ -226,6 +226,7 @@ export default function TeacherStudioPage() {
                   <option value="reading">Reading Passage</option>
                   <option value="listening">Listening Audio (curated)</option>
                   <option value="flashcard">Flashcards (spaced repetition)</option>
+                  <option value="mini_app">Interactive Mini-App (graph + task + feedback)</option>
                 </SelectField>
                 <SelectField
                   id="studio-level"
@@ -409,6 +410,23 @@ export default function TeacherStudioPage() {
                       </div>
                     ))}
                   </div>
+                </div>
+               )}
+
+               {result.module_type === 'mini_app' && (
+                <div className="mt-6 space-y-4">
+                  <h4 className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted">
+                    Mini-App preview
+                  </h4>
+                  <div className="rounded-2xl border border-border bg-surface-2 p-5">
+                    <p className="text-xs leading-relaxed text-foreground whitespace-pre-wrap">
+                      {result.body}
+                    </p>
+                  </div>
+                  <p className="text-[11px] text-muted">
+                    The mini-app renders the graph, vocabulary, and writing task above.
+                    Learners interact with it from the Classroom page once published.
+                  </p>
                 </div>
                )}
 

@@ -139,6 +139,7 @@ def verify(*, payload: AgentPayload, level: str, module_type: str) -> Verificati
     issues: list[VerificationIssue] = []
     repaired = False
     is_flashcard = module_type == "flashcard"
+    is_mini_app = module_type == "mini_app"
 
     if not payload.text_response.strip():
         issues.append(VerificationIssue(severity="warning", message="Empty body text"))
@@ -161,6 +162,15 @@ def verify(*, payload: AgentPayload, level: str, module_type: str) -> Verificati
             if issue.severity == "warning":
                 repaired = True
         payload.questions[idx] = fixed
+
+    # Mini-app-specific: the body must contain the required sections.
+    if is_mini_app:
+        body = payload.text_response
+        for heading in ("## Task", "## Visual", "## Vocabulary", "## Model Answer", "## Feedback Criteria"):
+            if heading not in body:
+                issues.append(
+                    VerificationIssue(severity="warning", message=f"Missing section: {heading}")
+                )
 
     if settings.enable_llm_verifier:
         issues.extend(_llm_review(payload))
