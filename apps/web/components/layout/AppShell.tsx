@@ -65,7 +65,7 @@ export default function AppShell({
   const logout = () => {
     void api.logout(); // also clears the httpOnly refresh cookie server-side
     clearSession();
-    router.replace("/login");
+    window.location.href = "/login";
   };
 
   const navPill = (item: (typeof NAV_ITEMS)[number], onPick?: () => void) => {

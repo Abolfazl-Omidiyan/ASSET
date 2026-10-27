@@ -555,7 +555,7 @@ export default function DashboardPage() {
   const handleLogout = () => {
     void api.logout(); // also clears the httpOnly refresh cookie server-side
     clearSession();
-    router.replace('/login');
+    window.location.href = "/login";
   };
 
   const handleExportData = async () => {
