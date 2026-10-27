@@ -95,11 +95,23 @@ export default function TeacherStudioPage() {
     setProgress(5);
 
     try {
-      const job = await api.content.generateBatchStart({
-        prompt,
-        module_type: moduleType,
-        level,
-      });
+      let job: { job_id: string; status: string; progress: number; stage: string };
+      try {
+        job = await api.content.generateBatchStart({
+          prompt,
+          module_type: moduleType,
+          level,
+        });
+      } catch (err) {
+        // Old builds (or a mid-deploy rotation) don't have the batch endpoint:
+        // fall back to the synchronous pipeline so the teacher isn't blocked.
+        if (err instanceof ApiError && err.status === 404) {
+          const created = await api.content.generate({ prompt, module_type: moduleType, level });
+          setResult(created);
+          return;
+        }
+        throw err;
+      }
       // Poll the small status endpoint every 2s: each poll carries fresh bytes
       // (no idle tunnel timeout), and drives the real Planner → Generator →
       // Verifier progress instead of the old fake 65% bar.
