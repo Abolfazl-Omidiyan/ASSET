@@ -56,11 +56,13 @@ export default function LibraryTab({
   items,
   role,
   onAction,
+  onOpen,
   onOpenStudio,
 }: {
   items: ContentModule[];
   role: string;
   onAction: (id: number, newStatus: string) => void;
+  onOpen?: (moduleId: number) => void;
   onOpenStudio: () => void;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
@@ -168,7 +170,8 @@ export default function LibraryTab({
             return (
               <Card
                 key={item.id}
-                className="flex flex-col gap-4 p-5 transition hover:border-brand/40 hover:shadow-lg hover:shadow-brand/5"
+                className="flex flex-col gap-4 p-5 transition hover:border-brand/40 hover:shadow-lg hover:shadow-brand/5 cursor-pointer"
+                onClick={() => onOpen?.(item.id)}
               >
                 <div className="flex items-start gap-3">
                   <IconTile tone={status === "published" ? "success" : "brand"}>

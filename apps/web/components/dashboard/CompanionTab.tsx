@@ -1039,6 +1039,20 @@ export default function CompanionTab({
                 e.target.style.height = "auto";
                 e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`;
               }}
+              onPaste={(e) => {
+                const items = e.clipboardData?.items;
+                if (!items) return;
+                for (const item of Array.from(items)) {
+                  if (item.type.startsWith("image/")) {
+                    const file = item.getAsFile();
+                    if (file) {
+                      e.preventDefault();
+                      pickAttachment(file);
+                      return;
+                    }
+                  }
+                }
+              }}
               onKeyDown={(e) => {
                 // Enter sends; Shift+Enter inserts a newline so teachers can
                 // structure multi-line briefs (lesson plans, feedback notes).

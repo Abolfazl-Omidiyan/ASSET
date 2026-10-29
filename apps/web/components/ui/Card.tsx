@@ -5,12 +5,17 @@ import type { ReactNode } from "react";
 export function Card({
   className = "",
   children,
+  onClick,
 }: {
   className?: string;
   children: ReactNode;
+  onClick?: () => void;
 }) {
   return (
-    <section className={`rounded-2xl border border-border bg-surface ${className}`}>
+    <section
+      className={`rounded-2xl border border-border bg-surface ${className} ${onClick ? "cursor-pointer" : ""}`}
+      onClick={onClick}
+    >
       {children}
     </section>
   );
