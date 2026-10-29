@@ -7,6 +7,7 @@ import { FileText, Headphones, Play, X } from "lucide-react";
 
 import type { ContentModule } from "@/lib/api";
 import McqCard from "./McqCard";
+import { MiniAppChart } from "./MiniAppChart";
 import type { QuestionState } from "./types";
 
 export default function PracticeModal({
@@ -120,9 +121,12 @@ export default function PracticeModal({
                   </div>
                 ))
               ) : module.module_type === "mini_app" ? (
-                <div className="rounded-2xl border border-border bg-surface-2 p-5">
-                  <div className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">
-                    {module.body}
+                <div className="space-y-3">
+                  <MiniAppChart body={module.body ?? ""} />
+                  <div className="rounded-2xl border border-border bg-surface-2 p-5">
+                    <div className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">
+                      {module.body}
+                    </div>
                   </div>
                 </div>
               ) : (

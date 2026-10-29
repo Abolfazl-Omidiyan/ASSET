@@ -22,6 +22,7 @@ import { api, ApiError, type ContentModule } from '@/lib/api';
 import { isAuthenticated, getUser } from '@/lib/auth';
 import AppShell from '@/components/layout/AppShell';
 import { Card, CardHeader } from '@/components/ui/Card';
+import { MiniAppChart } from "@/components/dashboard/MiniAppChart";
 import { TextAreaField, SelectField } from '@/components/ui/Field';
 import Button from '@/components/ui/Button';
 import Badge from '@/components/ui/Badge';
@@ -500,6 +501,7 @@ export default function TeacherStudioPage() {
                   <h4 className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted">
                     Mini-App preview
                   </h4>
+                  <MiniAppChart body={result.body ?? ''} />
                   <div className="rounded-2xl border border-border bg-surface-2 p-5">
                     <p className="text-xs leading-relaxed text-foreground whitespace-pre-wrap">
                       {result.body}
