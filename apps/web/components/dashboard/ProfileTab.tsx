@@ -47,7 +47,7 @@ function LevelCard({
       role="radio"
       aria-checked={selected}
       onClick={onSelect}
-      className={`group flex w-full flex-col gap-1.5 rounded-2xl border p-4 text-start transition ${
+      className={`group flex w-full cursor-pointer flex-col gap-1.5 rounded-2xl border p-4 text-start transition ${
         selected
           ? SELECTED_TONES[option.tone]
           : "border-border bg-surface-2 hover:-translate-y-0.5 hover:border-brand/40 hover:bg-surface"
@@ -139,7 +139,7 @@ export default function ProfileTab({
   onInterestsChange: (value: string) => void;
   onSave: (e: React.FormEvent) => void;
 }) {
-  const isLearner = user.role === "learner";
+  const isLearner = String(user?.role ?? "").toLowerCase() === "learner";
   const chosen = LEVELS.find((level) => level.value === editLevel) ?? LEVELS[0];
 
   return (

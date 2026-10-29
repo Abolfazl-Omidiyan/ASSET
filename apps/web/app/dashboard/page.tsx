@@ -429,7 +429,7 @@ export default function DashboardPage() {
     setProfileMsg('');
     setProfileError('');
     try {
-      const isLearner = user.role === 'learner';
+      const isLearner = String(user?.role ?? '').toLowerCase() === 'learner';
       const updated = await api.updateMe({
         goals: editGoals,
         interests: editInterests,

@@ -29,10 +29,9 @@ def update_me(
 ) -> User:
     data = payload.model_dump(exclude_unset=True)
 
-    # Choosing a level is a deliberate act: pin it so the adaptive engine does not
-    # quietly undo the choice on the learner's next submission. Sending
-    # ``level_locked`` explicitly still wins, which is how the UI hands control
-    # back to automatic adjustment.
+    # A level change is a deliberate act: pin it by default so the adaptive
+    # engine cannot silently undo the choice. An explicit level_locked value
+    # (including False to hand control back) always wins.
     if "level" in data and "level_locked" not in data:
         data["level_locked"] = True
 
