@@ -100,7 +100,7 @@ const TEACHER_ACTIONS: QuickAction[] = [
 
 /** Prefill prompts that work best with an explicit CEFR target (figure 5: the
  * level button on the coach should exist for these too). */
-const LEVELLED_PROMPT_PREFIXES = ["Draft a lesson plan", "Create a class quiz on", "Adapt this text for"];
+const LEVELLED_PROMPT_PREFIXES = ["Draft a lesson plan", "Create a class quiz on", "Adapt this text for", "Help me write feedback"];
 
 const SELECT_CLASS_COMPANION =
   "rounded-lg border border-border bg-background px-2 py-1 text-[11px] text-foreground outline-none transition focus:border-brand";

@@ -145,6 +145,20 @@ export default function ClassroomPage() {
         </Alert>
       )}
 
+      <Card className="mb-6 p-5">
+        <CardHeader
+          icon={<Users className="h-4 w-4" />}
+          title={<span className="text-sm">How to connect with learners</span>}
+        />
+        <ol className="mt-3 space-y-2 text-xs leading-relaxed text-muted">
+          <li><strong className="text-foreground">1. Create a class</strong> — give it a name (e.g. &quot;Business English A2&quot;) and an optional description.</li>
+          <li><strong className="text-foreground">2. Share the class code</strong> — learners enter it in their Learning Hub to join.</li>
+          <li><strong className="text-foreground">3. Generate &amp; publish modules</strong> — use the Teacher Studio to create quizzes, readings, listening, flashcards or mini-apps, then publish them.</li>
+          <li><strong className="text-foreground">4. Assign modules</strong> — pick a published module from the dropdown below and click Assign. It appears in every learner&apos;s hub.</li>
+          <li><strong className="text-foreground">5. Track progress</strong> — the Assignments card shows completion rates and learner counts per module.</li>
+        </ol>
+      </Card>
+
       <main className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           {/* Left: classes + create */}
           <section className="space-y-6">
