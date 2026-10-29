@@ -46,6 +46,9 @@ class GenerateContentRequest(BaseModel):
     # flashcard = spaced-repetition front/back pairs.
     module_type: str = Field(default="quiz", pattern="^(quiz|game|lesson|reading|listening|flashcard|mini_app)$")
     level: str = Field(default="Intermediate")
+    # Listening filters (ignored for other module types).
+    length: str | None = Field(default=None, pattern="^(short|medium|long|any)$")
+    subject: str | None = Field(default=None, max_length=50)
 
 
 class GenerateBatchStartOut(BaseModel):

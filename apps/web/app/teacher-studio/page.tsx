@@ -62,6 +62,8 @@ export default function TeacherStudioPage() {
   const [prompt, setPrompt] = useState('');
   const [moduleType, setModuleType] = useState('quiz');
   const [level, setLevel] = useState('Intermediate');
+  const [listenLength, setListenLength] = useState('any');
+  const [listenSubject, setListenSubject] = useState('any');
   const [loading, setLoading] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState('');
@@ -101,6 +103,8 @@ export default function TeacherStudioPage() {
           prompt,
           module_type: moduleType,
           level,
+          length: moduleType === 'listening' ? listenLength : null,
+          subject: moduleType === 'listening' ? listenSubject : null,
         });
       } catch (err) {
         // Old builds (or a mid-deploy rotation) don't have the batch endpoint:
@@ -239,6 +243,34 @@ export default function TeacherStudioPage() {
                   <option value="Advanced">Advanced (C1–C2)</option>
                 </SelectField>
               </div>
+
+              {moduleType === 'listening' && (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <SelectField
+                    id="studio-length"
+                    label="Audio length"
+                    value={listenLength}
+                    onChange={(e) => setListenLength(e.target.value)}
+                  >
+                    <option value="any">Any length</option>
+                    <option value="short">Short (&lt;2 min)</option>
+                    <option value="medium">Medium (2–5 min)</option>
+                    <option value="long">Long (&gt;5 min)</option>
+                  </SelectField>
+                  <SelectField
+                    id="studio-subject"
+                    label="Subject / topic"
+                    value={listenSubject}
+                    onChange={(e) => setListenSubject(e.target.value)}
+                  >
+                    <option value="any">Any subject</option>
+                    <option value="fables">Fables</option>
+                    <option value="fairy tales">Fairy tales</option>
+                    <option value="animals">Animals</option>
+                    <option value="people">People</option>
+                  </SelectField>
+                </div>
+              )}
 
               <Button type="submit" className="w-full" loading={loading}>
                 {loading ? 'Agent is reasoning…' : 'Generate module'}

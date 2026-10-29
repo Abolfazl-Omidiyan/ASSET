@@ -61,7 +61,7 @@ def _snapshot(job: dict[str, Any]) -> dict[str, Any]:
         }
 
 
-def start_job(*, teacher_id: int, prompt: str, level: str, module_type: str) -> dict[str, Any]:
+def start_job(*, teacher_id: int, prompt: str, level: str, module_type: str, length: str | None = None, subject: str | None = None) -> dict[str, Any]:
     """Create the job and run the pipeline in a daemon thread."""
     job_id = f"cgj_{uuid.uuid4().hex[:20]}"
     with _LOCK:
@@ -78,7 +78,7 @@ def start_job(*, teacher_id: int, prompt: str, level: str, module_type: str) -> 
         }
     thread = threading.Thread(
         target=_run_job,
-        args=(job_id, teacher_id, prompt, level, module_type),
+        args=(job_id, teacher_id, prompt, level, module_type, length, subject),
         name=f"content-job-{job_id}",
         daemon=True,
     )
@@ -114,7 +114,7 @@ def _advance(job_id: str, stage: str) -> Callable[[], None]:
     return touch
 
 
-def _run_job(job_id: str, teacher_id: int, prompt: str, level: str, module_type: str) -> None:
+def _run_job(job_id: str, teacher_id: int, prompt: str, level: str, module_type: str, length: str | None = None, subject: str | None = None) -> None:
     """The pipeline itself. Owns its DB session (the HTTP one is long gone)."""
     from app.schemas.agent import GenerateRequest  # local import: schema ↔ service is a cycle
 
@@ -124,7 +124,7 @@ def _run_job(job_id: str, teacher_id: int, prompt: str, level: str, module_type:
                 from app.services import listening_service
 
                 track, agent_payload = listening_service.teacher_module(
-                    db, level=level, prompt=prompt
+                    db, level=level, prompt=prompt, length=length, subject=subject
                 )
                 _advance(job_id, "moderation")()
                 verdict = moderation.check_agent_payload(agent_payload)

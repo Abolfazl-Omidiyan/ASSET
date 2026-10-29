@@ -58,6 +58,8 @@ def generate_content_batch(
         prompt=payload.prompt,
         level=payload.level,
         module_type=payload.module_type,
+        length=payload.length,
+        subject=payload.subject,
     )
     return GenerateBatchStartOut(
         job_id=job["job_id"], status=job["status"], progress=job["progress"], stage=job["stage"]
@@ -106,7 +108,8 @@ def generate_content(
             raise HTTPException(status_code=400, detail=verdict.reason)
 
         track, agent_payload = listening_service.teacher_module(
-            db, level=payload.level, prompt=payload.prompt
+            db, level=payload.level, prompt=payload.prompt,
+            length=payload.length, subject=payload.subject,
         )
         content_verdict = moderation.check_agent_payload(agent_payload)
         if content_verdict.flagged:

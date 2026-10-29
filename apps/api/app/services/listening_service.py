@@ -55,6 +55,20 @@ class ListeningTrack:
     def quiz_group(self) -> str:
         return f"listening:{self.key}"
 
+    @property
+    def length(self) -> str:
+        """Short (<2 min), medium (2-5 min), or long (>5 min)."""
+        if self.seconds < 120:
+            return "short"
+        if self.seconds <= 300:
+            return "medium"
+        return "long"
+
+    @property
+    def subject(self) -> str:
+        """Primary subject/topic for filtering."""
+        return self.topics[0] if self.topics else "general"
+
 
 TRACKS: tuple[ListeningTrack, ...] = (
     ListeningTrack(
@@ -454,7 +468,7 @@ def start(db: Session, user: User) -> dict:
 _STOP_WORDS = {"the", "and", "a", "of", "an", "to", "in", "its", "his", "her", "was"}
 
 
-def teacher_module(db: Session, *, level: str, prompt: str) -> tuple[ListeningTrack, AgentPayload]:
+def teacher_module(db: Session, *, level: str, prompt: str, length: str | None = None, subject: str | None = None) -> tuple[ListeningTrack, AgentPayload]:
     """Curate a listening module for the Content Library — no LLM call.
 
     Deterministic and auditable:
@@ -486,13 +500,22 @@ def teacher_module(db: Session, *, level: str, prompt: str) -> tuple[ListeningTr
         if best_words < 2:
             wanted = None  # a lone generic word is not a track request
 
+    # Apply length/subject filters if requested.
+    filtered = list(TRACKS)
+    if length and length != "any":
+        filtered = [t for t in filtered if t.length == length]
+    if subject and subject != "any":
+        filtered = [t for t in filtered if subject.lower() in [tp.lower() for tp in t.topics]]
+    if not filtered:
+        filtered = list(TRACKS)  # fall back to full catalog
+
     used_urls: set[str] = {
         str(url)
         for url in db.scalars(select(ContentModule.body).where(ContentModule.module_type == "listening"))
         if url
     }
-    pool = [t for t in TRACKS if t.mp3_url not in used_urls] or list(TRACKS)
-    track = wanted if wanted is not None else min(pool, key=lambda t: (abs(t.level - rank),))
+    pool = [t for t in filtered if t.mp3_url not in used_urls] or filtered
+    track = wanted if (wanted is not None and wanted in filtered) else min(pool, key=lambda t: (abs(t.level - rank),))
 
     questions = [
         Question(id=idx + 1, skill=LISTENING_SKILL, **raw)

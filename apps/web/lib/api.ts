@@ -956,6 +956,8 @@ export const api = {
       prompt: string;
       module_type: string;
       level: string;
+      length?: string | null;
+      subject?: string | null;
     }): Promise<{ job_id: string; status: string; progress: number; stage: string }> {
       return request<{ job_id: string; status: string; progress: number; stage: string }>(
         `${API}/content/generate/batch`,
