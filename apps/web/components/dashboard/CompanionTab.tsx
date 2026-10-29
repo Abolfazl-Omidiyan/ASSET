@@ -79,6 +79,8 @@ const LEARNER_ACTIONS: QuickAction[] = [
   { emoji: "📝", label: "Quiz Me", prompt: "Quiz Me" },
   { emoji: "📖", label: "Reading", prompt: "Give me reading comprehension practice" },
   { emoji: "🔤", label: "Vocabulary", prompt: "Vocabulary practice" },
+  { emoji: "🎬", label: "Video", prompt: "Give me a video comprehension exercise with a TED talk at my level." },
+  { emoji: "🎬", label: "Video", prompt: "Give me a video comprehension exercise with a TED talk at my level." },
   { emoji: "📖", label: "Reading", prompt: "Give me a reading passage with comprehension questions at my level." },
   { emoji: "🎧", label: "Listening", prompt: "Give me a listening exercise with audio at my level." },
   { emoji: "🎭", label: "Role-play", prompt: "Start a role-play conversation with me at my level. Turn on the microphone so I can speak.", speaking: true },

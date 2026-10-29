@@ -3,7 +3,7 @@
 /** Full-screen practice overlay for an assigned module (server-graded, no answer key). */
 
 import { motion } from "framer-motion";
-import { FileText, Headphones, X } from "lucide-react";
+import { FileText, Headphones, Play, X } from "lucide-react";
 
 import type { ContentModule } from "@/lib/api";
 import McqCard from "./McqCard";
@@ -76,6 +76,24 @@ export default function PracticeModal({
                   </div>
                   <div className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">
                     {module.body}
+                  </div>
+                </div>
+              )}
+
+              {module.module_type === "video" && module.body && (
+                <div className="rounded-2xl border border-border bg-brand/5 p-4">
+                  <div className="mb-2 flex items-center gap-2 text-xs font-bold text-foreground">
+                    <Play className="h-4 w-4" aria-hidden="true" />
+                    Watch the video, then answer
+                  </div>
+                  <div className="aspect-video w-full overflow-hidden rounded-xl">
+                    <iframe
+                      src={module.body.replace("watch?v=", "embed/")}
+                      title={module.title}
+                      className="h-full w-full"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
                   </div>
                 </div>
               )}

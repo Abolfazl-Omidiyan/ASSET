@@ -129,6 +129,35 @@ def generate_content(
             verification=listening_service.teacher_verification(track),
         )
 
+    if payload.module_type == "video":
+        verdict = moderation.check(payload.prompt)
+        if verdict.flagged:
+            raise HTTPException(status_code=400, detail=verdict.reason)
+
+        from app.services import video_service
+        track, agent_payload = video_service.teacher_module(
+            db, level=payload.level, prompt=payload.prompt,
+            length=payload.length, subject=payload.subject,
+        )
+        content_verdict = moderation.check_agent_payload(agent_payload)
+        if content_verdict.flagged:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Generated content was rejected by moderation: {content_verdict.reason}",
+            )
+        return content_service.create_module(
+            db,
+            teacher_id=teacher.id,
+            prompt=f"video:{track.key} - {payload.prompt}",
+            module_type="video",
+            level=payload.level,
+            payload=agent_payload,
+            confidence=0.99,
+            status="pending",
+            verification=video_service.teacher_verification(track),
+        )
+
+
     observability.check_ceiling(db, teacher.id)
 
     verdict = moderation.check(payload.prompt)

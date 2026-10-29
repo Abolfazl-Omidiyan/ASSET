@@ -103,8 +103,8 @@ export default function TeacherStudioPage() {
           prompt,
           module_type: moduleType,
           level,
-          length: moduleType === 'listening' ? listenLength : null,
-          subject: (moduleType === 'listening' || moduleType === 'reading') ? listenSubject : null,
+          length: (moduleType === 'listening' || moduleType === 'video') ? listenLength : null,
+          subject: (moduleType === 'listening' || moduleType === 'reading' || moduleType === 'video') ? listenSubject : null,
         });
       } catch (err) {
         // Old builds (or a mid-deploy rotation) don't have the batch endpoint:
@@ -229,6 +229,8 @@ export default function TeacherStudioPage() {
                   <option value="lesson">Structured Lesson</option>
                   <option value="reading">Reading Passage</option>
                   <option value="listening">Listening Audio (curated)</option>
+                  <option value="video">Video (TED Talk comprehension)</option>
+                  <option value="video">Video (TED Talk comprehension)</option>
                   <option value="flashcard">Flashcards (spaced repetition)</option>
                   <option value="mini_app">Interactive Mini-App (graph + task + feedback)</option>
                 </SelectField>
@@ -286,6 +288,36 @@ export default function TeacherStudioPage() {
                     <option value="culture">Culture & society</option>
                     <option value="business">Business & economy</option>
                     <option value="environment">Environment & nature</option>
+                  </SelectField>
+                </div>
+              )}
+
+              {moduleType === 'video' && (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <SelectField
+                    id="studio-video-length"
+                    label="Video length"
+                    value={listenLength}
+                    onChange={(e) => setListenLength(e.target.value)}
+                  >
+                    <option value="any">Any length</option>
+                    <option value="short">Short (&lt;5 min)</option>
+                    <option value="medium">Medium (5–15 min)</option>
+                    <option value="long">Long (&gt;15 min)</option>
+                  </SelectField>
+                  <SelectField
+                    id="studio-video-subject"
+                    label="Subject / topic"
+                    value={listenSubject}
+                    onChange={(e) => setListenSubject(e.target.value)}
+                  >
+                    <option value="any">Any subject</option>
+                    <option value="education">Education</option>
+                    <option value="psychology">Psychology</option>
+                    <option value="leadership">Leadership</option>
+                    <option value="science">Science</option>
+                    <option value="happiness">Happiness</option>
+                    <option value="nature">Nature</option>
                   </SelectField>
                 </div>
               )}

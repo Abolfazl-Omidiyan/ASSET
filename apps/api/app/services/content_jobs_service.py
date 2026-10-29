@@ -142,6 +142,29 @@ def _run_job(job_id: str, teacher_id: int, prompt: str, level: str, module_type:
                     status="pending",
                     verification=listening_service.teacher_verification(track),
                 )
+
+            elif module_type == "video":
+                from app.services import video_service
+
+                track, agent_payload = video_service.teacher_module(
+                    db, level=level, prompt=prompt, length=length, subject=subject
+                )
+                _advance(job_id, "moderation")()
+                verdict = moderation.check_agent_payload(agent_payload)
+                if verdict.flagged:
+                    raise ValueError(f"Moderation rejected the track: {verdict.reason}")
+                _advance(job_id, "persist")()
+                module = content_service.create_module(
+                    db,
+                    teacher_id=teacher_id,
+                    prompt=f"video:{track.key} - {prompt}",
+                    module_type="video",
+                    level=level,
+                    payload=agent_payload,
+                    confidence=0.99,
+                    status="pending",
+                    verification=video_service.teacher_verification(track),
+                )
             else:
                 step_cb = observability.step_recorder(db, user_id=teacher_id, flow="content")
 

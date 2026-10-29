@@ -12,6 +12,7 @@ import {
   FileText,
   Headphones,
   Layers,
+  Play,
   Search,
   ShieldCheck,
   Sparkles,
@@ -42,6 +43,7 @@ const TYPE_ICONS: Record<string, LucideIcon> = {
   listening: Headphones,
   flashcard: Layers,
   mini_app: Sparkles,
+  video: Play,
 };
 
 const STATUS_TONES = {

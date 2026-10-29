@@ -44,7 +44,7 @@ class GenerateContentRequest(BaseModel):
     prompt: str = Field(min_length=3, max_length=4000)
     # listening = agent-curated audio card (deterministic, no LLM call).
     # flashcard = spaced-repetition front/back pairs.
-    module_type: str = Field(default="quiz", pattern="^(quiz|game|lesson|reading|listening|flashcard|mini_app)$")
+    module_type: str = Field(default="quiz", pattern="^(quiz|game|lesson|reading|listening|flashcard|mini_app|video)$")
     level: str = Field(default="Intermediate")
     # Listening filters (ignored for other module types).
     length: str | None = Field(default=None, pattern="^(short|medium|long|any)$")
