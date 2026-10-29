@@ -104,7 +104,7 @@ export default function TeacherStudioPage() {
           module_type: moduleType,
           level,
           length: moduleType === 'listening' ? listenLength : null,
-          subject: moduleType === 'listening' ? listenSubject : null,
+          subject: (moduleType === 'listening' || moduleType === 'reading') ? listenSubject : null,
         });
       } catch (err) {
         // Old builds (or a mid-deploy rotation) don't have the batch endpoint:
@@ -268,6 +268,24 @@ export default function TeacherStudioPage() {
                     <option value="fairy tales">Fairy tales</option>
                     <option value="animals">Animals</option>
                     <option value="people">People</option>
+                  </SelectField>
+                </div>
+              )}
+
+              {moduleType === 'reading' && (
+                <div className="grid gap-4 sm:grid-cols-1">
+                  <SelectField
+                    id="studio-reading-subject"
+                    label="Subject / topic"
+                    value={listenSubject}
+                    onChange={(e) => setListenSubject(e.target.value)}
+                  >
+                    <option value="any">Any subject</option>
+                    <option value="news">News & current events</option>
+                    <option value="science">Science & technology</option>
+                    <option value="culture">Culture & society</option>
+                    <option value="business">Business & economy</option>
+                    <option value="environment">Environment & nature</option>
                   </SelectField>
                 </div>
               )}
