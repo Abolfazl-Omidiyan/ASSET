@@ -11,7 +11,7 @@ from app.core.deps import get_current_user, get_db
 from app.models.user import User
 from app.schemas.account import AccountDeleted
 from app.schemas.user import UserOut, UserUpdate
-from app.services import account_service, audit
+from app.services import account_service, audit, proficiency_service
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -58,6 +58,32 @@ def export_me(
         target_id=current_user.id,
     )
     return payload
+
+
+@router.post("/proficiency-test/generate")
+def generate_proficiency_test(
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Generate a 15-question proficiency test (5 per level)."""
+    questions = proficiency_service.generate_test()
+    return {"questions": questions}
+
+
+@router.post("/proficiency-test/score")
+def score_proficiency_test(
+    payload: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Score the test and set the learner's level."""
+    answers = payload.get("answers", [])
+    level = proficiency_service.score_test(answers)
+    current_user.level = level
+    current_user.level_locked = True
+    db.add(current_user)
+    db.commit()
+    db.refresh(current_user)
+    return {"level": level, "message": f"Your level has been set to {level}."}
 
 
 @router.delete("/me", response_model=AccountDeleted)

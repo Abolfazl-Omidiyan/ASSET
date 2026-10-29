@@ -203,6 +203,13 @@ export default function ProfileTab({
               ))}
             </div>
 
+            <p className="text-[11px] text-muted">
+              Not sure of your level?{' '}
+              <a href="/proficiency-test" className="font-semibold text-brand-ink underline">
+                Take a proficiency test
+              </a>
+            </p>
+
             <div className="rounded-2xl border border-brand-soft bg-brand-soft p-4">
               <div className="flex items-center gap-2">
                 <Sparkles className="h-3.5 w-3.5 text-brand-ink" aria-hidden="true" />

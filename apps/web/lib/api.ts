@@ -944,6 +944,22 @@ export const api = {
     },
   },
 
+  // --- proficiency test (learner) ---
+  proficiencyTest: {
+    generate(): Promise<{ questions: Array<{ id: number; level: string; question: string; options: string[]; answer: string; explanation: string }> }> {
+      return request<{ questions: Array<{ id: number; level: string; question: string; options: string[]; answer: string; explanation: string }> }>(
+        `${API}/users/proficiency-test/generate`,
+        { method: "POST" },
+      );
+    },
+    score(answers: Array<{ level: string; correct: boolean }>): Promise<{ level: string; message: string }> {
+      return request<{ level: string; message: string }>(
+        `${API}/users/proficiency-test/score`,
+        { method: "POST", body: { answers } },
+      );
+    },
+  },
+
   // --- content (teacher) ---
   content: {
     generate(input: { prompt: string; module_type: string; level: string }): Promise<ContentModule> {

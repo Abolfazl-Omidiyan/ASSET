@@ -58,7 +58,9 @@ export default function SignupPage() {
         email,
         password,
         role,
-        ...(isLearner ? { level } : {}),
+        ...(isLearner
+          ? { level: level === 'unknown' ? 'Beginner' : level, level_locked: level !== 'unknown' }
+          : {}),
       });
       router.push('/login');
     } catch (err) {
@@ -154,6 +156,7 @@ export default function SignupPage() {
                   <option value="Beginner">Beginner</option>
                   <option value="Intermediate">Intermediate</option>
                   <option value="Advanced">Advanced</option>
+                  <option value="unknown">I don&apos;t know my level</option>
                 </SelectField>
               </div>
           </motion.div>
