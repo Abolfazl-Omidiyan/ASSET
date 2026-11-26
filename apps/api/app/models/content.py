@@ -29,6 +29,8 @@ class ContentModule(Base):
     source_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="draft", nullable=False)  # draft|pending|published
+    # Structured, format-specific artifact (JSON). Nullable for legacy rows.
+    artifact_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     # JSON: verifier score/issues/plan captured during the agent pipeline.
     verification: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)

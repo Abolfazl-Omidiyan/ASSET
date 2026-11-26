@@ -38,6 +38,7 @@ class ModuleOut(BaseModel):
     # Verifier output (score/issues/plan). Only exposed to teachers/admins.
     verification: dict[str, Any] | None = None
     questions: list[QuestionOut] = Field(default_factory=list)
+    artifact: dict[str, Any] | None = None
 
 
 class GenerateContentRequest(BaseModel):

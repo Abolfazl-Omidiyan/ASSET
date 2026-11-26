@@ -49,6 +49,7 @@ def _serialize(module: ContentModule, *, include_answers: bool) -> ModuleOut:
         created_at=module.created_at,
         verification=verification,
         questions=questions,
+        artifact=json.loads(module.artifact_json) if module.artifact_json else None,
     )
 
 
@@ -70,6 +71,7 @@ def create_module(
     confidence: float = 0.0,
     status: str = "pending",
     verification: dict[str, Any] | None = None,
+    artifact: dict[str, Any] | None = None,
 ) -> ModuleOut:
     module = ContentModule(
         title=payload.title or prompt[:60],
@@ -82,6 +84,7 @@ def create_module(
         confidence=confidence,
         status=status,
         verification=json.dumps(verification) if verification else None,
+        artifact_json=json.dumps(artifact) if artifact else None,
         created_by=teacher_id,
     )
     db.add(module)
