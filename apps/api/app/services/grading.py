@@ -132,6 +132,7 @@ def normalize_agent_payload(raw_data: Any) -> AgentPayload:
         text_response=str(text_reply).strip(),
         kind=kind,
         questions=questions,
+        artifact=raw_data.get("artifact") if isinstance(raw_data.get("artifact"), dict) else None,
     )
 
 

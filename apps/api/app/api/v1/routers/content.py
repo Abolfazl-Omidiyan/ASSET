@@ -188,6 +188,7 @@ def generate_content(
         payload=outcome.payload,
         confidence=outcome.confidence,
         status="pending",
+        artifact=outcome.payload.artifact,
         verification={
             "status": outcome.status,
             "score": outcome.verification.score,

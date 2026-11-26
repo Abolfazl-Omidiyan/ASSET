@@ -25,7 +25,7 @@ class AgentPayload(BaseModel):
     title: str = "Interactive Practice"
     description: str = ""
     text_response: str = ""
-    # "mcq" (options to pick) or "word_order" (shuffled words to drag into order).
+    artifact: dict[str, Any] | None = None    # "mcq" (options to pick) or "word_order" (shuffled words to drag into order).
     kind: str = "mcq"
     questions: list[Question] = Field(default_factory=list)
 

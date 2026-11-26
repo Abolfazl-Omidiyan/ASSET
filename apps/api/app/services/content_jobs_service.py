@@ -133,7 +133,7 @@ def _run_job(job_id, teacher_id, prompt, level, module_type, length, subject):
                 if module_type in ("quiz", "game", "flashcards") and not outcome.payload.questions:
                     raise ValueError("Generated content contained no questions; treating as failure.")
                 _advance(job_id, "persist")()
-                module = content_service.create_module(db, teacher_id=teacher_id, prompt=prompt, module_type=module_type, level=level, payload=outcome.payload, confidence=outcome.confidence, status="pending", verification={"status": outcome.status, "score": outcome.verification.score, "issues": outcome.issues, "plan": outcome.plan.model_dump()})
+                module = content_service.create_module(db, teacher_id=teacher_id, prompt=prompt, module_type=module_type, level=level, payload=outcome.payload, confidence=outcome.confidence, status="pending", verification={"status": outcome.status, "score": outcome.verification.score, "issues": outcome.issues, "plan": outcome.plan.model_dump()}, artifact=outcome.payload.artifact)
             db.commit()
             with SessionLocal() as sdb:
                 cj = sdb.get(ContentJob, job_id)

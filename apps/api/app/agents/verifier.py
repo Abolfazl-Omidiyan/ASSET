@@ -163,6 +163,14 @@ def verify(*, payload: AgentPayload, level: str, module_type: str) -> Verificati
                 repaired = True
         payload.questions[idx] = fixed
 
+    # Artifact structural check: type must match module_type.
+    _TYPE_MAP = {"mini_app": "mini_app", "flashcard": "flashcard", "game": "game", "quiz": "quiz"}
+    expected_artifact_type = _TYPE_MAP.get(module_type)
+    if expected_artifact_type is not None:
+        art = payload.artifact
+        if not isinstance(art, dict) or art.get("type") != expected_artifact_type:
+            issues.append(VerificationIssue(severity="error", message=f"Missing or invalid artifact of type {expected_artifact_type}"))
+
     # Mini-app-specific: the body must contain the required sections.
     if is_mini_app:
         body = payload.text_response
