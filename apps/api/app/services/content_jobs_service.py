@@ -193,6 +193,9 @@ def _run_job(job_id: str, teacher_id: int, prompt: str, level: str, module_type:
                     raise ValueError(
                         f"Generated content was rejected by moderation: {content_verdict.reason}"
                     )
+                # Explicitly reject silent zero-question results for quiz/game types.
+                if module_type in ("quiz", "game", "flashcards") and not outcome.payload.questions:
+                    raise ValueError("Generated content contained no questions; treating as failure.")
 
                 _advance(job_id, "persist")()
                 module = content_service.create_module(
