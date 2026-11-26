@@ -88,7 +88,8 @@ def send_message(
     history = chat_service.recent_for_prompt(
         db, current_user.id, payload.session_id, settings.max_chat_history
     )
-    chat_service.add_message(db, current_user.id, payload.session_id, "user", text)
+    _atts = ([{"name": payload.attachment.name, "mime": payload.attachment.mime, "data": payload.attachment.data}] if payload.attachment else None)
+    chat_service.add_message(db, current_user.id, payload.session_id, "user", text, attachments=_atts)
 
     render_prompt = _prompt_renderer(db)
 
@@ -277,6 +278,18 @@ def _quiz_directive(db: Session, user: User, *, agent_kind: str | None) -> str |
     return directive
 
 
+@router.delete("/sessions/{session_id}", status_code=204)
+def delete_session(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ok = chat_service.delete_session(db, current_user.id, session_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return None
+
+
 def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
@@ -345,7 +358,8 @@ def stream_message(
     history = chat_service.recent_for_prompt(
         db, current_user.id, payload.session_id, settings.max_chat_history
     )
-    chat_service.add_message(db, current_user.id, payload.session_id, "user", text)
+    _atts = ([{"name": payload.attachment.name, "mime": payload.attachment.mime, "data": payload.attachment.data}] if payload.attachment else None)
+    chat_service.add_message(db, current_user.id, payload.session_id, "user", text, attachments=_atts)
 
     # All request-scoped work that touches ``db`` happens here, before the SSE
     # stream starts: mid-stream dependency sessions are not guaranteed to stay

@@ -209,6 +209,8 @@ export interface ChatMessage {
   quiz?: PublicQuiz | null;
   /** The lesson-plan document, when this bubble introduced a plan. */
   plan?: LessonPlanInfo | null;
+  /** Durable attachments (images) associated with this message. */
+  attachments?: ChatAttachment[] | null;
 }
 
 /** An image the learner attaches to a chat turn (data URL). */
@@ -853,6 +855,9 @@ export const api = {
     },
     messages(sessionId: string): Promise<ChatMessage[]> {
       return request<ChatMessage[]>(`${API}/chat/sessions/${encodeURIComponent(sessionId)}/messages`);
+    },
+    deleteSession(sessionId: string): Promise<void> {
+      return request<void>(`${API}/chat/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
     },
     send(text: string, sessionId: string, attachment?: ChatAttachment | null): Promise<TutorReply> {
       return request<TutorReply>(`${API}/chat/messages`, {

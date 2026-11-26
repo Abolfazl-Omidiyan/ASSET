@@ -45,10 +45,16 @@ class ChatMessageIn(BaseModel):
     attachment: ChatAttachmentIn | None = None
 
 
+class ChatAttachmentOut(BaseModel):
+    name: str
+    mime: str
+    data: str
+
 class ChatMessageOut(BaseModel):
     sender: str
     text: str
     created_at: str | None = None
+    attachments: list[ChatAttachmentOut] = []
     # Coarse display hint ("text" | "quiz" | "game" | "image" | "lesson_plan")
     # + the interactive card rebuilt from practice history, when this bubble
     # introduced one.

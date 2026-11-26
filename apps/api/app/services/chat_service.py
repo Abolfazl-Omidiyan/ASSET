@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.chat import ChatHistory
+from app.models.chat_attachment import ChatAttachment
 from app.models.practice import PracticeQuestion
 from app.schemas.agent import LessonPlan
 from app.schemas.chat import ChatMessageOut, SessionSummary
@@ -40,7 +41,7 @@ def list_sessions(db: Session, learner_id: int) -> list[SessionSummary]:
             )
             .order_by(ChatHistory.created_at.asc())
         )
-        title = (first.text[:28] + "...") if first else "Learning Thread"
+        title = _title_from_text(first.text) if first else "Learning Thread"
         summaries.append(SessionSummary(session_id=session_id, title=title))
     return summaries
 
@@ -59,6 +60,10 @@ def get_history(db: Session, learner_id: int, session_id: str) -> list[ChatMessa
 
     out: list[ChatMessageOut] = []
     for r in rows:
+        attachments = db.scalars(
+            select(ChatAttachment).where(ChatAttachment.message_id == r.id)
+        ).all()
+        att = [{"name": a.name, "mime": a.mime, "data": a.data} for a in attachments]
         quiz = None
         if r.sender == "agent" and r.quiz_group:
             group_rows = db.scalars(
@@ -91,6 +96,7 @@ def get_history(db: Session, learner_id: int, session_id: str) -> list[ChatMessa
                 kind=(r.kind or KIND_TEXT) if r.sender == "agent" else None,
                 quiz=quiz,
                 plan=plan,
+                attachments=att,
             )
         )
     return out
@@ -108,6 +114,7 @@ def add_message(
     quiz_title: str | None = None,
     quiz_kind: str | None = None,
     plan_json: str | None = None,
+    attachments: list[dict] | None = None,
 ) -> ChatHistory:
     sender = "agent" if sender in ("ai", "agent") else "user"
     message = ChatHistory(
@@ -124,8 +131,34 @@ def add_message(
     db.add(message)
     db.commit()
     db.refresh(message)
+    if attachments:
+        for a in attachments:
+            db.add(ChatAttachment(
+                message_id=message.id,
+                learner_id=learner_id,
+                name=a.get("name", "image"),
+                mime=a.get("mime", "image/png"),
+                data=a.get("data", ""),
+            ))
+        db.commit()
     return message
 
+
+def delete_session(db: Session, learner_id: int, session_id: str) -> bool:
+    rows = db.scalars(
+        select(ChatHistory).where(
+            ChatHistory.learner_id == learner_id,
+            ChatHistory.session_id == session_id,
+        )
+    ).all()
+    if not rows:
+        return False
+    ids = [r.id for r in rows]
+    db.query(ChatAttachment).filter(ChatAttachment.message_id.in_(ids)).delete(synchronize_session=False)
+    for r in rows:
+        db.delete(r)
+    db.commit()
+    return True
 
 def last_activity_kind(db: Session, learner_id: int) -> str | None:
     """The ``quiz_kind`` of the most recent generated activity, for variety.
@@ -148,6 +181,18 @@ def last_activity_kind(db: Session, learner_id: int) -> str | None:
 
 def new_quiz_group() -> str:
     return uuid.uuid4().hex[:16]
+
+
+def _title_from_text(text: str) -> str:
+    import re
+    t = text.strip()
+    # strip attachment placeholders
+    t = re.sub(r"\n\[Attached image:.*?\]", "", t).strip()
+    words = [w for w in re.findall(r"[A-Za-z']+", t) if w.lower() not in {"hi", "hello", "hey", "thanks", "thank", "please"}]
+    if not words:
+        return "New conversation"
+    title = " ".join(words[:6])
+    return title[:40]
 
 
 __all__ = [
