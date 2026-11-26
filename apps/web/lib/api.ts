@@ -123,7 +123,13 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   }
 
   const contentType = res.headers.get("content-type") ?? "";
-  const payload = contentType.includes("application/json") ? await res.json() : await res.text();
+  let payload: unknown = null;
+  if (res.status !== 204) {
+    const raw = await res.text();
+    if (raw) {
+      payload = contentType.includes("application/json") ? JSON.parse(raw) : raw;
+    }
+  }
 
   if (!res.ok) {
     const hasDetail =
