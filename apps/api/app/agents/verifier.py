@@ -164,7 +164,7 @@ def verify(*, payload: AgentPayload, level: str, module_type: str) -> Verificati
         payload.questions[idx] = fixed
 
     # Artifact structural check: type must match module_type.
-    _TYPE_MAP = {"mini_app": "mini_app", "flashcard": "flashcard", "game": "game", "quiz": "quiz"}
+    _TYPE_MAP = {"mini_app": "mini_app", "flashcard": "flashcard", "game": "game", "quiz": "quiz", "exam": "exam"}
     expected_artifact_type = _TYPE_MAP.get(module_type)
     if expected_artifact_type is not None:
         art = payload.artifact

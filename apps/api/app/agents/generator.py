@@ -34,6 +34,8 @@ _SYSTEM = (
     "text_response (the lesson/exam body; markdown allowed), questions[], "
     "and artifact (a structured object whose 'type' matches the requested "
     "module type: mini_app, flashcard, game, quiz, or exam). "
+    "Example artifact for flashcard: {\"type\":\"flashcard\",\"title\":\"...\",\"cards\":[{\"front\":\"term\",\"back\":\"def\"}]}. "
+    "Example for game: {\"type\":\"game\",\"title\":\"...\",\"game_type\":\"vocab_match\",\"rules\":\"...\",\"rounds\":[{\"prompt\":\"...\",\"answer\":\"...\"}],\"scoring\":\"...\",\"completion\":\"...\"}. "
     "Each question needs: id, question, options (4 choices), answer (the EXACT "
     "text of one option), explanation, and skill (copy one of the plan skills). "
     "For flashcard modules: question = the FRONT (term/phrase), answer = the BACK "
