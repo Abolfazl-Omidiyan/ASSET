@@ -181,6 +181,19 @@ export default function DashboardPage() {
     }
   }, []);
 
+  const deleteSession = useCallback(async (sessionId: string) => {
+    if (!window.confirm('Delete this conversation? This cannot be undone.')) return;
+    try {
+      await api.chat.deleteSession(sessionId);
+      setPastSessions((prev) => prev.filter((s) => s.session_id !== sessionId));
+      if (currentSessionId === sessionId) {
+        startNewSession();
+      }
+    } catch {
+      alert('Failed to delete conversation.');
+    }
+  }, [currentSessionId]);
+
   const switchSession = useCallback(async (sessionId: string) => {
     setCurrentSessionId(sessionId);
     setChatHistoryOpen(false);
@@ -687,6 +700,7 @@ export default function DashboardPage() {
               onToggleHistory={() => setChatHistoryOpen(!chatHistoryOpen)}
               onCloseHistory={() => setChatHistoryOpen(false)}
               onSwitchSession={switchSession}
+               onDeleteSession={deleteSession}
               onAnswer={handleOptionClick}
             />
           )}

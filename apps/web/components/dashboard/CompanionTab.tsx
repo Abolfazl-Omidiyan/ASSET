@@ -143,6 +143,7 @@ export default function CompanionTab({
   onToggleHistory,
   onCloseHistory,
   onSwitchSession,
+  onDeleteSession,
   onAnswer,
 }: {
   messages: ChatMessageItem[];
@@ -167,6 +168,7 @@ export default function CompanionTab({
   onToggleHistory: () => void;
   onCloseHistory: () => void;
   onSwitchSession: (sessionId: string) => void;
+  onDeleteSession: (sessionId: string) => void;
   onAnswer: (qKey: string, option: string, question: PublicQuiz["questions"][number]) => void;
 }) {
   const speechLang = speechLangFor();
@@ -1167,13 +1169,16 @@ export default function CompanionTab({
                     <div
                       key={session.session_id}
                       onClick={() => onSwitchSession(session.session_id)}
-                      className={`cursor-pointer rounded-xl border p-3 transition ${
+                      className={`group flex items-center justify-between gap-2 cursor-pointer rounded-xl border p-3 transition ${
                         currentSessionId === session.session_id
                           ? "border-brand bg-brand-soft font-semibold text-foreground"
                           : "border-border bg-surface-2 text-muted hover:text-foreground"
                       }`}
                     >
                       <p className="truncate text-xs">{session.title}</p>
+                      <button type="button" aria-label="Delete conversation" onClick={(e) => { e.stopPropagation(); onDeleteSession(session.session_id); }} className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition text-muted hover:text-red-500">
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
                     </div>
                   ))
                 ) : (
