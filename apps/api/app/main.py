@@ -31,6 +31,18 @@ async def lifespan(_app: FastAPI):
     if settings.is_sqlite:
         Base.metadata.create_all(bind=engine)
         _ensure_sqlite_columns()
+    # Recover abandoned running jobs after a restart.
+    try:
+        from app.db.session import SessionLocal
+        from app.models.content_job import ContentJob
+        with SessionLocal() as db:
+            for cj in db.query(ContentJob).filter(ContentJob.status == "running").all():
+                cj.status = "failed"
+                cj.error = "Server restarted while job was running."
+                cj.stage = "error"
+            db.commit()
+    except Exception:
+        pass
     yield
 
 
