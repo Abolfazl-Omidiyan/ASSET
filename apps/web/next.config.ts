@@ -23,6 +23,18 @@ const nextConfig: NextConfig = {
     "localhost",
     "127.0.0.1",
   ],
+  async redirects() {
+    // Send legacy Render hostname to the custom domain in production.
+    if (process.env.NODE_ENV !== "production") return [];
+    return [
+      {
+        source: "/:path*",
+        has: [{ type: "host", value: "asset-wuss.onrender.com" }],
+        destination: "https://assetaihub.ir/:path*",
+        permanent: true,
+      },
+    ];
+  },
   async rewrites() {
     // Single proxy for all API traffic. In dev this forwards to the local
     // FastAPI server; override API_BASE_URL when deploying.

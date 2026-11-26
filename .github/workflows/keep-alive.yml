@@ -12,7 +12,7 @@ jobs:
       - name: Ping health endpoint
         run: |
           for i in 1 2 3; do
-            code=$(curl -s -o /dev/null -w "%{http_code}" https://asset-wuss.onrender.com/ || echo "000")
+            code=$(curl -s -o /dev/null -w "%{http_code}" https://assetaihub.ir/ || echo "000")
             echo "attempt $i: HTTP $code"
             if [ "$code" = "200" ]; then exit 0; fi
             sleep 10
