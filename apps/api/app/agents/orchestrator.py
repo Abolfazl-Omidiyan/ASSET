@@ -444,9 +444,10 @@ def stream_tutor_reply(
         system_prompt,
         prompt,
         temperature=0.7,
-        model=settings.tutor_model,
+        model=settings.vision_model,
         disable_thinking=True,
         images=images,
+        fallbacks=settings.ai_vision_model_fallbacks,
     )
 
 
@@ -493,9 +494,10 @@ def image_tutor_reply(
             prompt,
             temperature=0.7,
             max_tokens=settings.stream_max_tokens,
-            model=settings.tutor_model,
+            model=settings.vision_model,
             disable_thinking=True,
             images=images,
+            fallbacks=settings.ai_vision_model_fallbacks,
         )
         return content, {
             "prompt_tokens": pt,

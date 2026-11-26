@@ -422,7 +422,7 @@ def stream_message(
                                 interests=snapshot["interests"],
                                 memory_context=snapshot["memory_context"],
                                 role=snapshot["role"],
-                                images=None,
+                                images=[snapshot["attachment"]["data"]],
                                 history=snapshot["history"],
                                 render_prompt=render,
                             ),

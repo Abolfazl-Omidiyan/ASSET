@@ -63,20 +63,20 @@ class _StreamPing:
 STREAM_PING = _StreamPing()
 
 
-def _model_candidates(requested: str | None) -> list[str]:
+def _model_candidates(requested: str | None, fallbacks: list[str] | None = None) -> list[str]:
     """Ids to try, most preferred first."""
     chain: list[str] = [requested or settings.ai_model_name]
-    for candidate in settings.ai_model_fallbacks:
+    for candidate in (fallbacks if fallbacks is not None else settings.ai_model_fallbacks):
         if candidate and candidate not in chain:
             chain.append(candidate)
     return chain
 
 
-def _ordered_candidates(requested: str | None) -> list[str]:
+def _ordered_candidates(requested: str | None, fallbacks: list[str] | None = None) -> list[str]:
     """Candidate chain with an already-proven model hoisted to the front."""
     with _working_model_lock:
         proven = _working_model
-    chain = _model_candidates(requested)
+    chain = _model_candidates(requested, fallbacks=fallbacks)
     if proven and proven in chain and proven != chain[0]:
         chain.remove(proven)
         chain.insert(0, proven)
@@ -185,7 +185,8 @@ def _chat_completions(client: Any, **kwargs: Any) -> Any:
     """
     global _working_model
     last: Exception | None = None
-    for candidate in _ordered_candidates(kwargs.get("model")):
+    fallbacks = kwargs.pop("fallbacks", None)
+    for candidate in _ordered_candidates(kwargs.get("model"), fallbacks=fallbacks):
         kwargs["model"] = candidate
         try:
             response = client.chat.completions.create(**kwargs)
@@ -213,6 +214,7 @@ def complete(
     model: str | None = None,
     disable_thinking: bool = False,
     images: list[str] | None = None,
+    fallbacks: list[str] | None = None,
 ) -> tuple[str, int, int]:
     """Single chat completion. Returns ``(content, prompt_tokens, completion_tokens)``."""
     client = get_client()
@@ -224,6 +226,7 @@ def complete(
             messages=_messages(system_prompt, user_prompt, images=images),
             temperature=temperature,
             max_tokens=max_tokens,
+            fallbacks=fallbacks,
             **({"extra_body": extra_body} if extra_body else {}),
         )
     except AgentError:
@@ -294,6 +297,7 @@ def stream(
     model: str | None = None,
     disable_thinking: bool = False,
     images: list[str] | None = None,
+    fallbacks: list[str] | None = None,
 ) -> Iterator[str | object]:
     """Yield incremental text deltas for a streaming completion.
 
@@ -324,6 +328,7 @@ def stream(
                 messages=_messages(system_prompt, user_prompt, images=images),
                 temperature=temperature,
                 max_tokens=max_tokens or settings.stream_max_tokens,
+                fallbacks=fallbacks,
                 stream=True,
                 timeout=request_timeout,
                 **({"extra_body": extra_body} if extra_body else {}),

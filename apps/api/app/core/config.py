@@ -114,6 +114,8 @@ class Settings(BaseSettings):
     ai_model_name: str = "gpt-4o"
     # Optional faster model for latency-sensitive tutor chat; empty => ai_model_name.
     ai_tutor_model_name: str = ""
+    ai_vision_model_name: str = ""
+    ai_vision_model_fallbacks: list[str] = []
     # Failover ids (comma-separated in .env) for the day a provider retires the
     # configured model — NVIDIA removed nemotron-3-super mid-October 2026 and
     # every tutor turn started 404ing. When the primary answers "not found",
@@ -222,6 +224,11 @@ class Settings(BaseSettings):
     def tutor_model(self) -> str:
         """Model used for the latency-sensitive tutor chat."""
         return self.ai_tutor_model_name or self.ai_model_name
+
+    @property
+    def vision_model(self) -> str:
+        """Model used for image/vision turns (must support image inputs)."""
+        return self.ai_vision_model_name or self.ai_model_name
 
     def llm_extra_body(self, *, disable_thinking: bool = False) -> dict[str, Any]:
         """Provider-specific request-body extras (see ``ai_extra_body``).
