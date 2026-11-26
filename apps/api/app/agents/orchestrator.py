@@ -480,11 +480,12 @@ def image_tutor_reply(
         render_prompt=render_prompt,
     )
     system_prompt += (
-        "\n\nThe learner attached an image. Look at it carefully and react to "
-        "what it actually shows: name what you see, then turn it into a "
-        "speaking/writing moment — ask them to describe it in English, or "
-        "correct and expand the description they wrote alongside it. Keep it "
-        "level-appropriate and encouraging."
+        "\n\nThe learner attached an image. FIRST inspect and describe exactly "
+        "what is visible (titles, headings, text, layout, objects) in English. "
+        "Only after you have stated what the image shows may you turn it into a "
+        "speaking/writing exercise. Never ask the learner to describe the image "
+        "without first describing it yourself. Keep it level-appropriate and "
+        "encouraging."
     )
     from app.agents.llm import complete as _complete
 
@@ -518,13 +519,9 @@ def image_tutor_reply(
 
 def _photo_fallback_text(name: str) -> str:
     return (
-        "I received the photo you attached.\n\n"
-        "Let's work on it in two quick steps:\n"
-        "1. **Describe** it in English — two or three sentences is perfect. "
-        "What's happening? What stands out most?\n"
-        "2. I'll check your description, polish the grammar, and teach you "
-        "two or three better words for it.\n\n"
-        "Type your description whenever you're ready."
+        "I couldn't analyze this image right now. Please ensure the configured "
+        "AI model supports image/vision inputs (AI_VISION_MODEL_NAME) and try "
+        "again. I did not guess or describe the image without viewing it."
     )
 
 
