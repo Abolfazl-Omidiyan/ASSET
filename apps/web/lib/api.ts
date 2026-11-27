@@ -288,6 +288,15 @@ export interface RequirementsAnalyzeResponse {
   status: string;
 }
 
+export interface PublicActivityResponse {
+  title: string;
+  module_type: string;
+  level: string;
+  body?: string | null;
+  summary?: string | null;
+  artifact?: Record<string, unknown> | null;
+}
+
 export interface ContentModule {
   id: number;
   title: string;
@@ -1068,10 +1077,22 @@ export const api = {
    restoreVersion(moduleId: number, versionNumber: number): Promise<ContentModule> {
       return request<ContentModule>(`${API}/content/${moduleId}/versions/${versionNumber}/restore`, { method: "POST" });
     },
+   publicActivity(token: string): Promise<PublicActivityResponse> {
+      return request<PublicActivityResponse>(`${API}/public/activities/${encodeURIComponent(token)}`, { auth: false });
+    },
    get(moduleId: number): Promise<ContentModule> {
       return request<ContentModule>(`${API}/content/${moduleId}`);
     },
-    setStatus(moduleId: number, status: string): Promise<ContentModule> {
+    publish(moduleId: number): Promise<ContentModule> {
+      return request<ContentModule>(`${API}/content/${moduleId}/publish`, { method: "POST" });
+    },
+   unpublish(moduleId: number): Promise<ContentModule> {
+      return request<ContentModule>(`${API}/content/${moduleId}/unpublish`, { method: "POST" });
+    },
+   getShare(moduleId: number): Promise<{ share_token: string; published_version_id: number | null }> {
+      return request<{ share_token: string; published_version_id: number | null }>(`${API}/content/${moduleId}/share`);
+    },
+   setStatus(moduleId: number, status: string): Promise<ContentModule> {
       return request<ContentModule>(`${API}/content/${moduleId}/status`, {
         method: "POST",
         body: { status },

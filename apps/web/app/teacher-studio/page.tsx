@@ -80,6 +80,7 @@ export default function TeacherStudioPage() {
   const [editPreview, setEditPreview] = useState<EditPreviewResponse | null>(null);
   const [editing, setEditing] = useState(false);
   const [versions, setVersions] = useState<{ version_number: number; description: string | null; created_at: string | null; version_id: number }[]>([]);
+  const [shareUrl, setShareUrl] = useState('');
   // Real pipeline liveness (figure 11): the job polls keep these moving.
   const [stageText, setStageText] = useState('Waking the pipeline…');
   const [progress, setProgress] = useState(5);
@@ -648,6 +649,10 @@ export default function TeacherStudioPage() {
                       ))}
                     </div>
                   )}
+                  <div className="flex gap-2">
+                    <Button type="button" onClick={async () => { try { await api.content.publish(result!.id); const sh = await api.content.getShare(result!.id); setShareUrl(`${window.location.origin}/public/activities/${sh.share_token}`); } catch { setError('Publish failed.'); } }} disabled={!result}>Publish & get link</Button>
+                    {shareUrl && <span className="text-xs text-muted break-all">{shareUrl}</span>}
+                  </div>
                   {editPreview && (
                     <div className="space-y-2">
                       <div className="text-xs text-muted">{editPreview.change_summary}</div>
