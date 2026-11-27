@@ -271,6 +271,7 @@ export interface ContentModule {
   created_at?: string | null;
   verification?: Record<string, unknown> | null;
   questions: ModuleQuestion[];
+  artifact?: Record<string, unknown> | null;
 }
 
 /** Agent Studio background pipeline job (poll shape). */

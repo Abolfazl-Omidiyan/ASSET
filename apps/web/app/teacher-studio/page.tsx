@@ -23,6 +23,7 @@ import { isAuthenticated, getUser } from '@/lib/auth';
 import AppShell from '@/components/layout/AppShell';
 import { Card, CardHeader } from '@/components/ui/Card';
 import { MiniAppChart } from "@/components/dashboard/MiniAppChart";
+import { ArtifactRenderer } from "@/components/studio/ArtifactRenderer";
 import { TextAreaField, SelectField } from '@/components/ui/Field';
 import Button from '@/components/ui/Button';
 import Badge from '@/components/ui/Badge';
@@ -494,6 +495,13 @@ export default function TeacherStudioPage() {
                     ))}
                   </div>
                 </div>
+               )}
+
+               {result.artifact && (
+                 <div className="mt-6 space-y-4">
+                   <h4 className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted">Structured artifact</h4>
+                   <ArtifactRenderer artifact={result.artifact} moduleType={result.module_type} />
+                 </div>
                )}
 
                {result.module_type === 'mini_app' && (

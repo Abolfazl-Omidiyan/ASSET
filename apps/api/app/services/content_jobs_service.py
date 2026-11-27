@@ -132,6 +132,12 @@ def _run_job(job_id, teacher_id, prompt, level, module_type, length, subject):
                     raise ValueError(f"Generated content was rejected by moderation: {content_verdict.reason}")
                 if module_type in ("quiz", "game", "flashcards") and not outcome.payload.questions:
                     raise ValueError("Generated content contained no questions; treating as failure.")
+                _TYPE_MAP = {"mini_app": "mini_app", "flashcard": "flashcard", "game": "game", "quiz": "quiz"}
+                expected_artifact = _TYPE_MAP.get(module_type)
+                if expected_artifact is not None:
+                    art = outcome.payload.artifact
+                    if not isinstance(art, dict) or art.get("type") != expected_artifact:
+                        raise ValueError("Generated content contained no valid artifact; treating as failure.")
                 _advance(job_id, "persist")()
                 module = content_service.create_module(db, teacher_id=teacher_id, prompt=prompt, module_type=module_type, level=level, payload=outcome.payload, confidence=outcome.confidence, status="pending", verification={"status": outcome.status, "score": outcome.verification.score, "issues": outcome.issues, "plan": outcome.plan.model_dump()}, artifact=outcome.payload.artifact)
             db.commit()
