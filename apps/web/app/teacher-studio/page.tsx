@@ -81,6 +81,7 @@ export default function TeacherStudioPage() {
   const [editing, setEditing] = useState(false);
   const [versions, setVersions] = useState<{ version_number: number; description: string | null; created_at: string | null; version_id: number }[]>([]);
   const [shareUrl, setShareUrl] = useState('');
+  const [publishingAction, setPublishingAction] = useState(false);
   // Real pipeline liveness (figure 11): the job polls keep these moving.
   const [stageText, setStageText] = useState('Waking the pipeline…');
   const [progress, setProgress] = useState(5);
@@ -649,8 +650,16 @@ export default function TeacherStudioPage() {
                       ))}
                     </div>
                   )}
-                  <div className="flex gap-2">
-                    <Button type="button" onClick={async () => { try { await api.content.publish(result!.id); const sh = await api.content.getShare(result!.id); setShareUrl(`${window.location.origin}/public/activities/${sh.share_token}`); } catch { setError('Publish failed.'); } }} disabled={!result}>Publish & get link</Button>
+                  <div className="space-y-2">
+                    <div className="text-xs text-muted">
+                      Status: {result.status}
+                      {result.published_version_id && result.current_version_id && result.published_version_id !== result.current_version_id ? ' · Unpublished changes available' : ''}
+                    </div>
+                    <div className="flex gap-2 flex-wrap">
+                      <Button type="button" onClick={async () => { try { setPublishingAction(true); await api.content.publish(result!.id); const sh = await api.content.getShare(result!.id); setShareUrl(`${window.location.origin}/public/activities/${sh.share_token}`); const updated = await api.content.get(result!.id); setResult(updated); } catch { setError('Publish failed.'); } finally { setPublishingAction(false); } }} disabled={!result || publishingAction}>Publish / Republish</Button>
+                      <Button type="button" onClick={async () => { if (!window.confirm('Unpublish? Existing links will stop working.')) return; try { setPublishingAction(true); await api.content.unpublish(result!.id); setShareUrl(''); const updated = await api.content.get(result!.id); setResult(updated); } catch { setError('Unpublish failed.'); } finally { setPublishingAction(false); } }} disabled={!result || publishingAction || result.status !== 'published'}>Unpublish</Button>
+                      {shareUrl && <button type="button" className="text-xs underline" onClick={() => navigator.clipboard?.writeText(shareUrl)}>Copy link</button>}
+                    </div>
                     {shareUrl && <span className="text-xs text-muted break-all">{shareUrl}</span>}
                   </div>
                   {editPreview && (

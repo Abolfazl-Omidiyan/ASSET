@@ -360,7 +360,7 @@ def _sanitize_artifact(artifact, module_type):
     return art
 
 @router.get("/public/activities/{token}", response_model=PublicActivityResponse)
-def public_activity(token: str, db: Session = Depends(get_db)):
+def public_activity(token: str, db: Session = Depends(get_db), response: Response = None):
     from app.models.content import ContentModule
     from app.models.content_version import ContentModuleVersion
     module = db.query(ContentModule).filter(ContentModule.share_token == token).first()
@@ -376,6 +376,8 @@ def public_activity(token: str, db: Session = Depends(get_db)):
             artifact = _sanitize_artifact(json.loads(v.artifact_json), module.module_type)
         except Exception:
             artifact = None
+    if response is not None:
+        response.headers["Cache-Control"] = "no-store"
     return PublicActivityResponse(
         title=module.title,
         module_type=module.module_type,

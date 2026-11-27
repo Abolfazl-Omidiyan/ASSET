@@ -312,6 +312,9 @@ export interface ContentModule {
   verification?: Record<string, unknown> | null;
   questions: ModuleQuestion[];
   artifact?: Record<string, unknown> | null;
+  current_version_id?: number | null;
+  published_version_id?: number | null;
+  share_token?: string | null;
 }
 
 /** Agent Studio background pipeline job (poll shape). */
