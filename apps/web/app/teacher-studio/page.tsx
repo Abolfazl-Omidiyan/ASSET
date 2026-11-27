@@ -73,6 +73,7 @@ export default function TeacherStudioPage() {
   const [idea, setIdea] = useState('');
   const [brief, setBrief] = useState<GenerationBrief | null>(null);
   const [questions, setQuestions] = useState<ClarificationQuestion[]>([]);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
   const [analyzing, setAnalyzing] = useState(false);
   const [approved, setApproved] = useState(false);
   // Real pipeline liveness (figure 11): the job polls keep these moving.
@@ -100,7 +101,23 @@ export default function TeacherStudioPage() {
       const res = await api.content.analyzeRequirements({ prompt: idea, module_type: moduleType, proficiency_level: level });
       setBrief(res.brief);
       setQuestions(res.questions);
+      setAnswers({});
       setApproved(false);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Analysis failed.');
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const handleSubmitAnswers = async () => {
+    if (!brief) return;
+    setAnalyzing(true);
+    try {
+      const res = await api.content.analyzeRequirements({ prompt: idea, previous_brief: brief, answers });
+      setBrief(res.brief);
+      setQuestions(res.questions);
+      setAnswers({});
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Analysis failed.');
     } finally {
@@ -235,10 +252,11 @@ export default function TeacherStudioPage() {
               <div className="mt-4 space-y-2">
                 {questions.map((q) => (
                   <div key={q.id} className="text-xs">
-                    <div className="font-bold">{q.question}</div>
-                    <input className="mt-1 w-full rounded-lg border border-border bg-surface-2 px-3 py-1 text-xs" placeholder="Your answer (optional)" onBlur={(e) => { /* store not wired */ }} />
+                    <div className="font-bold">{q.question} {q.optional ? '(optional)' : ''}</div>
+                    <input value={answers[q.id] ?? ''} onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))} className="mt-1 w-full rounded-lg border border-border bg-surface-2 px-3 py-1 text-xs" placeholder="Your answer" />
                   </div>
                 ))}
+                <Button type="button" onClick={handleSubmitAnswers} disabled={analyzing}>{analyzing ? 'Submitting…' : 'Submit answers'}</Button>
               </div>
             )}
             {brief && (
@@ -247,7 +265,7 @@ export default function TeacherStudioPage() {
                 <div className="text-muted">Format: {brief.module_type} · Level: {brief.proficiency_level}</div>
                 <div className="text-muted">Status: {brief.status}</div>
                 {brief.assumptions.length > 0 && <div className="text-muted">Assumptions: {brief.assumptions.join(', ')}</div>}
-                <Button type="button" onClick={handleApprove} disabled={approved}>{approved ? 'Approved' : 'Approve Learning Plan'}</Button>
+                <Button type="button" onClick={handleApprove} disabled={approved || brief.status !== 'ready'}>{approved ? 'Approved' : 'Approve Learning Plan'}</Button>
               </div>
             )}
           </Card>
