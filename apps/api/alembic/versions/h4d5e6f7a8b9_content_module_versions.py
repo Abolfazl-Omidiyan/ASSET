@@ -26,7 +26,7 @@ def upgrade() -> None:
         sa.UniqueConstraint('module_id', 'version_number', name='uq_module_version'),
     )
     with op.batch_alter_table('content_modules', schema=None) as batch_op:
-        batch_op.add_column(sa.Column('current_version_id', sa.Integer(), sa.ForeignKey('content_module_versions.id'), nullable=True))
+        batch_op.add_column(sa.Column('current_version_id', sa.Integer(), sa.ForeignKey('content_module_versions.id', use_alter=True), nullable=True))
 
 def downgrade() -> None:
     with op.batch_alter_table('content_modules', schema=None) as batch_op:
