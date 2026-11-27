@@ -285,6 +285,30 @@ def edit_apply(
     return EditApplyResponse(**result)
 
 
+@router.get("/{module_id}/versions")
+def list_versions(module_id: int, teacher: User = Depends(require_role("teacher", "admin")), db: Session = Depends(get_db)):
+    from app.services import version_service
+    module = db.get(__import__("app.models.content", fromlist=["ContentModule"]).ContentModule, module_id)
+    if module is None or (module.created_by != teacher.id and teacher.role != "admin"):
+        raise HTTPException(status_code=404, detail="Module not found")
+    versions = version_service.list_versions(db, module_id)
+    return [{"version_number": v.version_number, "description": v.description, "created_at": v.created_at.isoformat() if v.created_at else None, "version_id": v.id} for v in versions]
+
+@router.post("/{module_id}/versions/{version_number}/restore", response_model=ModuleOut)
+def restore_version(module_id: int, version_number: int, teacher: User = Depends(require_role("teacher", "admin")), db: Session = Depends(get_db)):
+    from app.services import version_service
+    module = db.get(__import__("app.models.content", fromlist=["ContentModule"]).ContentModule, module_id)
+    if module is None or (module.created_by != teacher.id and teacher.role != "admin"):
+        raise HTTPException(status_code=404, detail="Module not found")
+    try:
+        v = version_service.restore_version(db, module_id, version_number, created_by=teacher.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    module = db.get(__import__("app.models.content", fromlist=["ContentModule"]).ContentModule, module_id)
+    db.refresh(module)
+    from app.services import content_service
+    return content_service._serialize(module, include_answers=True)
+
 @router.get("", response_model=list[ModuleOut])
 def list_content(
     status_filter: str | None = None,
