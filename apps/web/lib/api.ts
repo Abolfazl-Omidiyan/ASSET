@@ -306,6 +306,22 @@ export interface ContentModule {
 }
 
 /** Agent Studio background pipeline job (poll shape). */
+export interface EditPreviewResponse {
+  module_id: number;
+  current_version_id: number | null;
+  proposed_artifact: Record<string, unknown>;
+  change_summary: string;
+  validation_ok: boolean;
+  issues: string[];
+}
+
+export interface EditApplyResponse {
+  module_id: number;
+  version_id: number;
+  version_number: number;
+  change_summary: string;
+}
+
 export interface GenerateBatchStatus {
   job_id: string;
   status: "running" | "done" | "error";
@@ -1039,6 +1055,12 @@ export const api = {
     },
     analyzeRequirements(input: { prompt: string; module_type?: string | null; proficiency_level?: string | null; previous_brief?: GenerationBrief | null; answers?: Record<string, string> | null }): Promise<RequirementsAnalyzeResponse> {
       return request<RequirementsAnalyzeResponse>(`${API}/content/requirements/analyze`, { method: "POST", body: input });
+    },
+   editPreview(moduleId: number, input: { instruction: string; current_version_id?: number | null }): Promise<EditPreviewResponse> {
+      return request<EditPreviewResponse>(`${API}/content/${moduleId}/edit/preview`, { method: "POST", body: input });
+    },
+   editApply(moduleId: number, input: { instruction: string; artifact: Record<string, unknown>; expected_version_id?: number | null; description?: string | null }): Promise<EditApplyResponse> {
+      return request<EditApplyResponse>(`${API}/content/${moduleId}/edit/apply`, { method: "POST", body: input });
     },
    get(moduleId: number): Promise<ContentModule> {
       return request<ContentModule>(`${API}/content/${moduleId}`);

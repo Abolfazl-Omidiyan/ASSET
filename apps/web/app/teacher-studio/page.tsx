@@ -18,7 +18,7 @@ import {
   Wand2,
 } from 'lucide-react';
 
-import { api, ApiError, type ContentModule, type GenerationBrief, type ClarificationQuestion } from '@/lib/api';
+import { api, ApiError, type ContentModule, type GenerationBrief, type ClarificationQuestion, type EditPreviewResponse } from '@/lib/api';
 import { isAuthenticated, getUser } from '@/lib/auth';
 import AppShell from '@/components/layout/AppShell';
 import { Card, CardHeader } from '@/components/ui/Card';
@@ -76,6 +76,9 @@ export default function TeacherStudioPage() {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [analyzing, setAnalyzing] = useState(false);
   const [approved, setApproved] = useState(false);
+  const [editInstruction, setEditInstruction] = useState('');
+  const [editPreview, setEditPreview] = useState<EditPreviewResponse | null>(null);
+  const [editing, setEditing] = useState(false);
   // Real pipeline liveness (figure 11): the job polls keep these moving.
   const [stageText, setStageText] = useState('Waking the pipeline…');
   const [progress, setProgress] = useState(5);
@@ -129,6 +132,35 @@ export default function TeacherStudioPage() {
     setApproved(true);
     if (brief) {
       void handleGenerate(undefined, { prompt: brief.original_request, moduleType: brief.module_type, level: brief.proficiency_level });
+    }
+  };
+
+  const handleEditPreview = async () => {
+    if (!result || !editInstruction.trim()) return;
+    setEditing(true);
+    try {
+      const res = await api.content.editPreview(result.id, { instruction: editInstruction, current_version_id: null });
+      setEditPreview(res);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Edit preview failed.');
+    } finally {
+      setEditing(false);
+    }
+  };
+
+  const handleEditApply = async () => {
+    if (!result || !editPreview) return;
+    setEditing(true);
+    try {
+      await api.content.editApply(result.id, { instruction: editInstruction, artifact: editPreview.proposed_artifact, expected_version_id: editPreview.current_version_id });
+      const updated = await api.content.get(result.id);
+      setResult(updated);
+      setEditPreview(null);
+      setEditInstruction('');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Edit apply failed.');
+    } finally {
+      setEditing(false);
     }
   };
 
@@ -597,7 +629,22 @@ export default function TeacherStudioPage() {
                 </div>
                )}
 
-               <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-border pt-5">
+               <div className="mt-6 space-y-3 rounded-2xl border border-border bg-surface-2 p-4">
+                  <h4 className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted">Edit with AI</h4>
+                  <textarea value={editInstruction} onChange={(e) => setEditInstruction(e.target.value)} placeholder="e.g. Add five more vocabulary cards" className="w-full rounded-xl border border-border bg-surface p-3 text-xs" rows={2} />
+                  <div className="flex gap-2">
+                    <Button type="button" onClick={handleEditPreview} disabled={editing || !editInstruction.trim()}>Preview edit</Button>
+                    {editPreview && <Button type="button" onClick={handleEditApply} disabled={editing}>Apply edit</Button>}
+                  </div>
+                  {editPreview && (
+                    <div className="space-y-2">
+                      <div className="text-xs text-muted">{editPreview.change_summary}</div>
+                      <ArtifactRenderer artifact={editPreview.proposed_artifact} moduleType={result.module_type} />
+                    </div>
+                  )}
+                </div>
+
+     <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-border pt-5">
                 <Button
                   variant={result.status === 'published' ? 'secondary' : 'success'}
                   onClick={handlePublish}
