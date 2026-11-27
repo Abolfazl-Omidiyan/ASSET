@@ -311,6 +311,7 @@ export interface GenerateBatchStatus {
   status: "running" | "done" | "error";
   progress: number;
   stage: string;
+  module_id?: number | null;
   module: ContentModule | null;
   error: string | null;
 }
@@ -1025,6 +1026,9 @@ export const api = {
     },
     generateBatchStatus(jobId: string): Promise<GenerateBatchStatus> {
       return request<GenerateBatchStatus>(`${API}/content/generate/batch/${jobId}`);
+    },
+   generateBatchStatusLight(jobId: string): Promise<GenerateBatchStatus> {
+      return request<GenerateBatchStatus>(`${API}/content/generate/batch/${jobId}/status`);
     },
     list(params: { mine?: boolean; status?: string } = {}): Promise<ContentModule[]> {
       const query = new URLSearchParams();

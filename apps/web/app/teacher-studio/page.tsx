@@ -184,12 +184,13 @@ export default function TeacherStudioPage() {
           return;
         }
         await new Promise((r) => setTimeout(r, 2000));
-        const status = await api.content.generateBatchStatus(job.job_id);
+        const status = await api.content.generateBatchStatusLight(job.job_id);
         best = Math.max(best, status.progress);
         setProgress(best);
         setStageText(stageLabel(status.stage, 'Working…'));
-        if (status.status === 'done' && status.module) {
-          setResult(status.module);
+        if (status.status === 'done' && status.module_id) {
+          const module = await api.content.get(status.module_id);
+          setResult(module);
           return;
         }
         if (status.status === 'error') {

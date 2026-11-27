@@ -68,6 +68,7 @@ class GenerateBatchStatusOut(BaseModel):
     status: str  # running | done | error
     progress: int
     stage: str
+    module_id: int | None = None
     module: ModuleOut | None = None
     error: str | None = None
 

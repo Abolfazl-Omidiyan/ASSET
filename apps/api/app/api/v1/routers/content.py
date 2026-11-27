@@ -91,7 +91,28 @@ def generate_content_batch_status(
         status=state["status"],
         progress=state["progress"],
         stage=state["stage"],
+        module_id=state["module_id"],
         module=module_out,
+        error=state["error"],
+    )
+
+
+@router.get("/generate/batch/{job_id}/status", response_model=GenerateBatchStatusOut)
+def generate_content_batch_status_light(
+    job_id: str,
+    teacher: User = Depends(require_role("teacher", "admin")),
+    db: Session = Depends(get_db),
+) -> GenerateBatchStatusOut:
+    state = content_jobs_service.job_status(job_id, teacher.id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="Unknown generation job.")
+    return GenerateBatchStatusOut(
+        job_id=state["job_id"],
+        status=state["status"],
+        progress=state["progress"],
+        stage=state["stage"],
+        module_id=state["module_id"],
+        module=None,
         error=state["error"],
     )
 
