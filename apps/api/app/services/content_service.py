@@ -140,6 +140,12 @@ def get_module(db: Session, module_id: int, *, user: User) -> ModuleOut:
     if not include_answers and module.status != "published":
         # Learners can only open published modules.
         raise HTTPException(status_code=404, detail="Module not found")
+    # Learners see the published snapshot, not the working draft.
+    if not include_answers and module.status == "published" and module.published_version_id:
+        from app.models.content_version import ContentModuleVersion
+        v = db.get(ContentModuleVersion, module.published_version_id)
+        if v is not None and v.module_id == module.id and v.artifact_json:
+            module.artifact_json = v.artifact_json
     return _serialize(module, include_answers=include_answers)
 
 
