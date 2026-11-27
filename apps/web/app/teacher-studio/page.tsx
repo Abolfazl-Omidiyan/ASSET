@@ -127,11 +127,17 @@ export default function TeacherStudioPage() {
 
   const handleApprove = () => {
     setApproved(true);
+    if (brief) {
+      void handleGenerate(undefined, { prompt: brief.original_request, moduleType: brief.module_type, level: brief.proficiency_level });
+    }
   };
 
-  const handleGenerate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!prompt.trim()) return;
+  const handleGenerate = async (e?: React.FormEvent, overrides?: { prompt?: string; moduleType?: string; level?: string }) => {
+    if (e) e.preventDefault();
+    const p = (overrides?.prompt ?? prompt).trim();
+    const mt = overrides?.moduleType ?? moduleType;
+    const lvl = overrides?.level ?? level;
+    if (!p) return;
 
     setLoading(true);
     setError('');
@@ -143,9 +149,9 @@ export default function TeacherStudioPage() {
       let job: { job_id: string; status: string; progress: number; stage: string };
       try {
         job = await api.content.generateBatchStart({
-          prompt,
-          module_type: moduleType,
-          level,
+          prompt: p,
+          module_type: mt,
+          level: lvl,
           length: (moduleType === 'listening' || moduleType === 'video') ? listenLength : null,
           subject: (moduleType === 'listening' || moduleType === 'reading' || moduleType === 'video') ? listenSubject : null,
         });
@@ -153,7 +159,7 @@ export default function TeacherStudioPage() {
         // Old builds (or a mid-deploy rotation) don't have the batch endpoint:
         // fall back to the synchronous pipeline so the teacher isn't blocked.
         if (err instanceof ApiError && err.status === 404) {
-          const created = await api.content.generate({ prompt, module_type: moduleType, level });
+          const created = await api.content.generate({ prompt: p, module_type: mt, level: lvl });
           setResult(created);
           return;
         }
@@ -273,7 +279,7 @@ export default function TeacherStudioPage() {
           <Card className="p-6">
             <CardHeader
               icon={<Wand2 className="h-5 w-5" aria-hidden="true" />}
-              title={<span className="text-base">New module brief</span>}
+              title={<span className="text-base">Manual generation (advanced)</span>}
               description="The more concrete the prompt, the closer the first draft lands."
             />
 
