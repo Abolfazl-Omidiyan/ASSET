@@ -17,7 +17,7 @@ def _make_module(db, teacher_id):
 def test_preview_no_mutation():
     with SessionLocal() as db:
         # create teacher user
-        u = User(name="t", email="t@x.io", role="teacher", password_hash="x")
+        u = User(name="t", email="t_edit@x.io", role="teacher", password_hash="x")
         db.add(u); db.commit(); db.refresh(u)
         m = _make_module(db, u.id)
         before = m.artifact_json
@@ -33,7 +33,7 @@ def test_preview_no_mutation():
 
 def test_apply_creates_version():
     with SessionLocal() as db:
-        u = User(name="t2", email="t2@x.io", role="teacher", password_hash="x")
+        u = User(name="t2", email="t2_edit@x.io", role="teacher", password_hash="x")
         db.add(u); db.commit(); db.refresh(u)
         m = _make_module(db, u.id)
         art = {"type": "flashcard", "title": "T", "cards": [{"front": "a", "back": "b"}, {"front": "c", "back": "d"}]}
