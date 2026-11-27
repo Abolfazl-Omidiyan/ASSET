@@ -73,5 +73,13 @@ class GenerateBatchStatusOut(BaseModel):
     error: str | None = None
 
 
+class PublicActivityResponse(BaseModel):
+    title: str
+    module_type: str
+    level: str
+    body: str | None = None
+    summary: str | None = None
+    artifact: dict[str, Any] | None = None
+
 class PublishRequest(BaseModel):
     status: str = Field(default="published", pattern="^(draft|pending|published)$")

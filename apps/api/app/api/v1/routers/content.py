@@ -16,6 +16,7 @@ from app.schemas.content import (
     GenerateContentRequest,
     ModuleOut,
     PublishRequest,
+    PublicActivityResponse,
 )
 from app.schemas.requirements import (
     RequirementsAnalyzeRequest,
@@ -335,6 +336,54 @@ def get_share(module_id: int, teacher: User = Depends(require_role("teacher", "a
     if module.status != "published" or not module.share_token:
         raise HTTPException(status_code=400, detail="Module is not published")
     return {"share_token": module.share_token, "published_version_id": module.published_version_id}
+
+def _sanitize_artifact(artifact, module_type):
+    if not isinstance(artifact, dict):
+        return None
+    art = dict(artifact)
+    # Remove confidential fields for quizzes/exams
+    if module_type in ("quiz", "exam") or art.get("type") in ("quiz", "exam"):
+        def strip(q):
+            if isinstance(q, dict):
+                q = dict(q)
+                q.pop("answer", None)
+                q.pop("explanation", None)
+                q.pop("scoring", None)
+                return q
+            return q
+        if "questions" in art and isinstance(art["questions"], list):
+            art["questions"] = [strip(q) for q in art["questions"]]
+        if "sections" in art and isinstance(art["sections"], list):
+            for s in art["sections"]:
+                if isinstance(s, dict) and "questions" in s and isinstance(s["questions"], list):
+                    s["questions"] = [strip(q) for q in s["questions"]]
+    return art
+
+@router.get("/public/activities/{token}", response_model=PublicActivityResponse)
+def public_activity(token: str, db: Session = Depends(get_db)):
+    from app.models.content import ContentModule
+    from app.models.content_version import ContentModuleVersion
+    module = db.query(ContentModule).filter(ContentModule.share_token == token).first()
+    if module is None or module.status != "published" or not module.published_version_id:
+        raise HTTPException(status_code=404, detail="Activity not found")
+    v = db.get(ContentModuleVersion, module.published_version_id)
+    if v is None or v.module_id != module.id:
+        raise HTTPException(status_code=404, detail="Activity not found")
+    artifact = None
+    if v.artifact_json:
+        try:
+            import json
+            artifact = _sanitize_artifact(json.loads(v.artifact_json), module.module_type)
+        except Exception:
+            artifact = None
+    return PublicActivityResponse(
+        title=module.title,
+        module_type=module.module_type,
+        level=module.level,
+        body=module.body,
+        summary=module.summary,
+        artifact=artifact,
+    )
 
 @router.get("", response_model=list[ModuleOut])
 def list_content(
