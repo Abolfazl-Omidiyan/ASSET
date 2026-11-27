@@ -228,8 +228,8 @@ export default function TeacherStudioPage() {
         setProgress(best);
         setStageText(stageLabel(status.stage, 'Working…'));
         if (status.status === 'done' && status.module_id) {
-          const module = await api.content.get(status.module_id);
-          setResult(module);
+          const mod = await api.content.get(status.module_id);
+          setResult(mod);
           return;
         }
         if (status.status === 'error') {
