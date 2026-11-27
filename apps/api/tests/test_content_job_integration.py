@@ -23,11 +23,11 @@ def test_job_completes_for_all_formats():
             # wait
             for _ in range(50):
                 st = content_jobs_service.job_status(job_id, 1)
-                if st and st["status"] in ("completed", "failed"):
+                if st and st["status"] in ("done", "error"):
                     break
                 time.sleep(0.1)
             st = content_jobs_service.job_status(job_id, 1)
-            assert st["status"] == "completed", (mt, st)
+            assert st["status"] == "done", (mt, st)
             assert st["module_id"] is not None
 
 def test_job_fails_on_missing_artifact():
@@ -38,8 +38,8 @@ def test_job_fails_on_missing_artifact():
         job_id = snap["job_id"]
         for _ in range(50):
             st = content_jobs_service.job_status(job_id, 1)
-            if st and st["status"] in ("completed", "failed"):
+            if st and st["status"] in ("done", "error"):
                 break
             time.sleep(0.1)
         st = content_jobs_service.job_status(job_id, 1)
-        assert st["status"] == "failed"
+        assert st["status"] == "error"

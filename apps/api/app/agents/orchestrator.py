@@ -519,9 +519,10 @@ def image_tutor_reply(
 
 def _photo_fallback_text(name: str) -> str:
     return (
-        "I couldn't analyze this image right now. Please ensure the configured "
-        "AI model supports image/vision inputs (AI_VISION_MODEL_NAME) and try "
-        "again. I did not guess or describe the image without viewing it."
+        "I received the photo you attached, but I couldn't analyze it right now. "
+        "Please ensure the configured AI model supports image/vision inputs "
+        "(AI_VISION_MODEL_NAME) and try again. I did not guess or describe the "
+        "image without viewing it."
     )
 
 

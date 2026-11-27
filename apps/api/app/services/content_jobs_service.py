@@ -147,7 +147,7 @@ def _run_job(job_id, teacher_id, prompt, level, module_type, length, subject):
                     cj.module_id = module.id
                     cj.progress = 100
                     cj.stage = "done"
-                    cj.status = "completed"
+                    cj.status = "done"
                     sdb.commit()
             with _LOCK:
                 job = _JOBS.get(job_id)
@@ -155,20 +155,20 @@ def _run_job(job_id, teacher_id, prompt, level, module_type, length, subject):
                     job["module_id"] = module.id
                     job["progress"] = 100
                     job["stage"] = "done"
-                    job["status"] = "completed"
+                    job["status"] = "done"
         except Exception as exc:
             db.rollback()
             with SessionLocal() as sdb:
                 cj = sdb.get(ContentJob, job_id)
                 if cj is not None:
-                    cj.status = "failed"
+                    cj.status = "error"
                     cj.error = f"{type(exc).__name__}: {exc}"[:500]
                     cj.stage = "error"
                     sdb.commit()
             with _LOCK:
                 job = _JOBS.get(job_id)
                 if job is not None:
-                    job["status"] = "failed"
+                    job["status"] = "error"
                     job["error"] = f"{type(exc).__name__}: {exc}"[:500]
                     job["stage"] = "error"
 ""
