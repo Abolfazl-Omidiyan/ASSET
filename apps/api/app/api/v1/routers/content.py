@@ -1,6 +1,7 @@
 """Teacher content generation & publishing endpoints."""
 
 from __future__ import annotations
+import json
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -372,7 +373,6 @@ def public_activity(token: str, db: Session = Depends(get_db), response: Respons
     artifact = None
     if v.artifact_json:
         try:
-            import json
             artifact = _sanitize_artifact(json.loads(v.artifact_json), module.module_type)
         except Exception:
             artifact = None
