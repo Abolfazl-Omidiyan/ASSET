@@ -208,14 +208,17 @@ def analyze_requirements(
     teacher: User = Depends(require_role("teacher", "admin")),
     db: Session = Depends(get_db),
 ) -> RequirementsAnalyzeResponse:
-    from app.agents.planner import analyze_requirements as _analyze
-    brief = _analyze(
-        payload.prompt,
-        module_type=payload.module_type,
-        proficiency_level=payload.proficiency_level,
-        previous_brief=payload.previous_brief,
-        answers=payload.answers,
-    )
+    try:
+        from app.agents.planner import analyze_requirements as _analyze
+        brief = _analyze(
+            payload.prompt,
+            module_type=payload.module_type,
+            proficiency_level=payload.proficiency_level,
+            previous_brief=payload.previous_brief,
+            answers=payload.answers,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}")
     questions = brief.clarification_questions
     status = brief.status
     return RequirementsAnalyzeResponse(
