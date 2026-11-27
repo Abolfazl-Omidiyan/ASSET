@@ -1083,6 +1083,15 @@ export const api = {
    publicActivity(token: string): Promise<PublicActivityResponse> {
       return request<PublicActivityResponse>(`${API}/content/public/activities/${encodeURIComponent(token)}`, { auth: false });
     },
+   startAssessment(token: string): Promise<{ attempt_id: number; status: string; published_version_id: number }> {
+      return request<{ attempt_id: number; status: string; published_version_id: number }>(`${API}/content/public/activities/${encodeURIComponent(token)}/attempts`, { method: "POST" });
+    },
+   submitAssessment(attemptId: number, answers: { question_id: string; answer: string }[]): Promise<{ attempt_id: number; status: string; score: number | null; result: any }> {
+      return request<{ attempt_id: number; status: string; score: number | null; result: any }>(`${API}/content/assessment-attempts/${attemptId}/submit`, { method: "POST", body: { answers } });
+    },
+   getAssessment(attemptId: number): Promise<{ attempt_id: number; status: string; score: number | null; result: any }> {
+      return request<{ attempt_id: number; status: string; score: number | null; result: any }>(`${API}/content/assessment-attempts/${attemptId}`);
+    },
    get(moduleId: number): Promise<ContentModule> {
       return request<ContentModule>(`${API}/content/${moduleId}`);
     },
