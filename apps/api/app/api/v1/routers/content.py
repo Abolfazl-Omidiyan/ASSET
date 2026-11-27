@@ -21,6 +21,12 @@ from app.schemas.requirements import (
     RequirementsAnalyzeRequest,
     RequirementsAnalyzeResponse,
 )
+from app.schemas.editing import (
+    EditPreviewRequest,
+    EditPreviewResponse,
+    EditApplyRequest,
+    EditApplyResponse,
+)
 from app.services import (
     content_jobs_service,
     content_service,
@@ -246,6 +252,37 @@ def analyze_requirements(
         unresolved=brief.open_questions,
         status=status,
     )
+
+
+@router.post("/{module_id}/edit/preview", response_model=EditPreviewResponse)
+def edit_preview(
+    module_id: int,
+    payload: EditPreviewRequest,
+    teacher: User = Depends(require_role("teacher", "admin")),
+    db: Session = Depends(get_db),
+) -> EditPreviewResponse:
+    from app.services import edit_service
+    try:
+        result = edit_service.preview_edit(db, module_id, teacher, payload.instruction, payload.current_version_id)
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return EditPreviewResponse(**result)
+
+@router.post("/{module_id}/edit/apply", response_model=EditApplyResponse)
+def edit_apply(
+    module_id: int,
+    payload: EditApplyRequest,
+    teacher: User = Depends(require_role("teacher", "admin")),
+    db: Session = Depends(get_db),
+) -> EditApplyResponse:
+    from app.services import edit_service
+    try:
+        result = edit_service.apply_edit(db, module_id, teacher, payload.instruction, payload.artifact, payload.expected_version_id, payload.description)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    return EditApplyResponse(**result)
 
 
 @router.get("", response_model=list[ModuleOut])
