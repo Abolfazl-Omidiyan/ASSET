@@ -309,6 +309,33 @@ def restore_version(module_id: int, version_number: int, teacher: User = Depends
     from app.services import content_service
     return content_service._serialize(module, include_answers=True)
 
+@router.post("/{module_id}/publish", response_model=ModuleOut)
+def publish_module(module_id: int, teacher: User = Depends(require_role("teacher", "admin")), db: Session = Depends(get_db)):
+    from app.services import publishing_service
+    try:
+        module = publishing_service.publish(db, module_id, teacher)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return content_service._serialize(module, include_answers=True)
+
+@router.post("/{module_id}/unpublish", response_model=ModuleOut)
+def unpublish_module(module_id: int, teacher: User = Depends(require_role("teacher", "admin")), db: Session = Depends(get_db)):
+    from app.services import publishing_service
+    try:
+        module = publishing_service.unpublish(db, module_id, teacher)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return content_service._serialize(module, include_answers=True)
+
+@router.get("/{module_id}/share")
+def get_share(module_id: int, teacher: User = Depends(require_role("teacher", "admin")), db: Session = Depends(get_db)):
+    module = db.get(__import__("app.models.content", fromlist=["ContentModule"]).ContentModule, module_id)
+    if module is None or (module.created_by != teacher.id and teacher.role != "admin"):
+        raise HTTPException(status_code=404, detail="Module not found")
+    if module.status != "published" or not module.share_token:
+        raise HTTPException(status_code=400, detail="Module is not published")
+    return {"share_token": module.share_token, "published_version_id": module.published_version_id}
+
 @router.get("", response_model=list[ModuleOut])
 def list_content(
     status_filter: str | None = None,

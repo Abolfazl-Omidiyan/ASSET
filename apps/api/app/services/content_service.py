@@ -144,21 +144,24 @@ def get_module(db: Session, module_id: int, *, user: User) -> ModuleOut:
 
 
 def set_status(db: Session, module_id: int, teacher: User, new_status: str) -> ModuleOut:
-    module = db.get(ContentModule, module_id)
-    if module is None:
-        raise HTTPException(status_code=404, detail="Module not found")
-    if module.created_by != teacher.id and teacher.role != "admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only modify your own modules",
-        )
-    module.status = new_status
-    db.commit()
-    db.refresh(module)
-    # Initial immutable version snapshot.
-    try:
-        from app.services import version_service
-        version_service.create_version(db, module.id, module.artifact_json, description="Initial version", created_by=teacher_id)
-    except Exception:
-        pass
+    from app.services import publishing_service
+    if new_status == "published":
+        module = publishing_service.publish(db, module_id, teacher)
+    elif new_status in ("draft", "pending"):
+        module = db.get(ContentModule, module_id)
+        if module is None or (module.created_by != teacher.id and teacher.role != "admin"):
+            raise HTTPException(status_code=404, detail="Module not found")
+        if module.status == "published":
+            module = publishing_service.unpublish(db, module_id, teacher)
+        else:
+            module.status = new_status
+            db.commit()
+            db.refresh(module)
+    else:
+        module = db.get(ContentModule, module_id)
+        if module is None or (module.created_by != teacher.id and teacher.role != "admin"):
+            raise HTTPException(status_code=404, detail="Module not found")
+        module.status = new_status
+        db.commit()
+        db.refresh(module)
     return _serialize(module, include_answers=True)

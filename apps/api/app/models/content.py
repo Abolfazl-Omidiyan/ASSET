@@ -32,6 +32,8 @@ class ContentModule(Base):
     # Structured, format-specific artifact (JSON). Nullable for legacy rows.
     artifact_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     current_version_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("content_module_versions.id", use_alter=True), nullable=True)
+    published_version_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("content_module_versions.id", use_alter=True), nullable=True)
+    share_token: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True, index=True)
     # JSON: verifier score/issues/plan captured during the agent pipeline.
     verification: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)
