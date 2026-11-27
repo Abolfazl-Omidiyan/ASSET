@@ -17,6 +17,10 @@ from app.schemas.content import (
     ModuleOut,
     PublishRequest,
 )
+from app.schemas.requirements import (
+    RequirementsAnalyzeRequest,
+    RequirementsAnalyzeResponse,
+)
 from app.services import (
     content_jobs_service,
     content_service,
@@ -195,6 +199,31 @@ def generate_content(
             "issues": outcome.issues,
             "plan": outcome.plan.model_dump(),
         },
+    )
+
+
+@router.post("/requirements/analyze", response_model=RequirementsAnalyzeResponse)
+def analyze_requirements(
+    payload: RequirementsAnalyzeRequest,
+    teacher: User = Depends(require_role("teacher", "admin")),
+    db: Session = Depends(get_db),
+) -> RequirementsAnalyzeResponse:
+    from app.agents.planner import analyze_requirements as _analyze
+    brief = _analyze(
+        payload.prompt,
+        module_type=payload.module_type,
+        proficiency_level=payload.proficiency_level,
+        previous_brief=payload.previous_brief,
+        answers=payload.answers,
+    )
+    questions = brief.clarification_questions
+    status = brief.status
+    return RequirementsAnalyzeResponse(
+        brief=brief,
+        questions=questions,
+        assumptions=brief.assumptions,
+        unresolved=brief.open_questions,
+        status=status,
     )
 
 

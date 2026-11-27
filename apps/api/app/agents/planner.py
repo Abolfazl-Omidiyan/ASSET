@@ -104,3 +104,103 @@ def expected_question_count(module_type: str) -> int:
 
 def cefr_hint(level: str) -> str:
     return CEFR_GUIDE.get(level, CEFR_GUIDE["Intermediate"])
+
+
+def _deterministic_brief(prompt: str, module_type: str | None, level: str | None) -> "GenerationBrief":
+    from app.schemas.requirements import GenerationBrief, ClarificationQuestion
+    mt = module_type or "quiz"
+    lvl = level or "Intermediate"
+    questions = []
+    if level is None:
+        questions.append(ClarificationQuestion(id="level", question="What proficiency level?", optional=False))
+    if module_type is None:
+        questions.append(ClarificationQuestion(id="format", question="What content format?", optional=False))
+    status = "ready" if not questions else "needs_clarification"
+    return GenerationBrief(
+        title=prompt.strip()[:60] or "Learning module",
+        original_request=prompt,
+        audience="learners",
+        proficiency_level=lvl,
+        learning_objectives=[],
+        module_type=mt,
+        activities=[],
+        assessment="",
+        feedback="",
+        assumptions=["Deterministic fallback used."],
+        open_questions=[q.question for q in questions],
+        clarification_questions=questions,
+        status=status,
+        analysis_method="deterministic",
+    )
+
+
+def analyze_requirements(prompt: str, module_type: str | None = None, proficiency_level: str | None = None, previous_brief=None, answers=None) -> "GenerationBrief":
+    from app.schemas.requirements import GenerationBrief, ClarificationQuestion
+    # explicit overrides
+    if previous_brief is not None:
+        # apply answers
+        brief = previous_brief.model_copy()
+        if answers:
+            for k, v in answers.items():
+                if k == "level":
+                    brief.proficiency_level = v
+                elif k == "format":
+                    brief.module_type = v
+        # recompute questions
+        qs = []
+        if not brief.proficiency_level:
+            qs.append(ClarificationQuestion(id="level", question="What proficiency level?", optional=False))
+        if not brief.module_type:
+            qs.append(ClarificationQuestion(id="format", question="What content format?", optional=False))
+        brief.clarification_questions = qs[:3]
+        brief.open_questions = [q.question for q in qs]
+        brief.status = "ready" if not qs else "needs_clarification"
+        brief.analysis_method = "llm"
+        return brief
+
+    system = (
+        "You are ASSET's Requirements Analyst. Extract a structured generation brief. "
+        "Return ONLY strict JSON with keys: title, audience, proficiency_level, learning_objectives (list), "
+        "module_type (quiz|game|lesson|reading|listening|flashcard|mini_app|video), activities (list), "
+        "assessment, feedback, assumptions (list), open_questions (list), clarification_questions (list of {id,question,optional}). "
+        "Ask at most 3 clarification questions only for essential missing info. "
+        "Do not invent requirements. Preserve original request."
+    )
+    user_prompt = f"Teacher request: {prompt}\n"
+    if module_type:
+        user_prompt += f"Explicit format: {module_type}\n"
+    if proficiency_level:
+        user_prompt += f"Explicit level: {proficiency_level}\n"
+    try:
+        from app.agents.llm import complete_json
+        result = complete_json(system, user_prompt, temperature=0.3, max_tokens=800)
+    except Exception:
+        return _deterministic_brief(prompt, module_type, proficiency_level)
+    data = result.data
+    if data.get("_parse_error"):
+        return _deterministic_brief(prompt, module_type, proficiency_level)
+    from app.schemas.requirements import ClarificationQuestion
+    qs_raw = data.get("clarification_questions") or []
+    qs = []
+    for q in qs_raw[:3]:
+        if isinstance(q, dict):
+            qs.append(ClarificationQuestion(id=str(q.get("id") or f"q{len(qs)}"), question=str(q.get("question") or ""), optional=bool(q.get("optional", False))))
+    mt = module_type or str(data.get("module_type") or "quiz")
+    lvl = proficiency_level or str(data.get("proficiency_level") or "Intermediate")
+    brief = GenerationBrief(
+        title=str(data.get("title") or prompt.strip()[:60]),
+        original_request=prompt,
+        audience=str(data.get("audience") or "learners"),
+        proficiency_level=lvl,
+        learning_objectives=[str(x) for x in (data.get("learning_objectives") or [])],
+        module_type=mt,
+        activities=[str(x) for x in (data.get("activities") or [])],
+        assessment=str(data.get("assessment") or ""),
+        feedback=str(data.get("feedback") or ""),
+        assumptions=[str(x) for x in (data.get("assumptions") or [])],
+        open_questions=[str(x) for x in (data.get("open_questions") or [])],
+        clarification_questions=qs,
+        status="ready" if not qs else "needs_clarification",
+        analysis_method="llm",
+    )
+    return brief
