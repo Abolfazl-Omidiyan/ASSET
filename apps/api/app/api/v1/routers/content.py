@@ -387,6 +387,35 @@ def public_activity(token: str, db: Session = Depends(get_db), response: Respons
         artifact=artifact,
     )
 
+@router.post("/public/activities/{token}/attempts")
+def start_assessment_attempt(token: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services import assessment_service
+    try:
+        attempt = assessment_service.start_attempt(db, token, user.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"attempt_id": attempt.id, "status": attempt.status, "published_version_id": attempt.published_version_id}
+
+@router.post("/assessment-attempts/{attempt_id}/submit")
+def submit_assessment(attempt_id: int, payload: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services import assessment_service
+    answers = payload.get("answers", []) if isinstance(payload, dict) else []
+    try:
+        attempt = assessment_service.submit_attempt(db, attempt_id, user.id, answers)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"attempt_id": attempt.id, "status": attempt.status, "score": attempt.score, "result": (json.loads(attempt.result_json) if attempt.result_json else None)}
+
+@router.get("/assessment-attempts/{attempt_id}")
+def get_assessment(attempt_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services import assessment_service
+    try:
+        attempt = assessment_service.get_attempt(db, attempt_id, user.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    result = json.loads(attempt.result_json) if attempt.result_json else None
+    return {"attempt_id": attempt.id, "status": attempt.status, "score": attempt.score, "result": result}
+
 @router.get("", response_model=list[ModuleOut])
 def list_content(
     status_filter: str | None = None,
