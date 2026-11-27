@@ -1062,6 +1062,12 @@ export const api = {
    editApply(moduleId: number, input: { instruction: string; artifact: Record<string, unknown>; expected_version_id?: number | null; description?: string | null }): Promise<EditApplyResponse> {
       return request<EditApplyResponse>(`${API}/content/${moduleId}/edit/apply`, { method: "POST", body: input });
     },
+   listVersions(moduleId: number): Promise<{ version_number: number; description: string | null; created_at: string | null; version_id: number }[]> {
+      return request(`${API}/content/${moduleId}/versions`);
+    },
+   restoreVersion(moduleId: number, versionNumber: number): Promise<ContentModule> {
+      return request<ContentModule>(`${API}/content/${moduleId}/versions/${versionNumber}/restore`, { method: "POST" });
+    },
    get(moduleId: number): Promise<ContentModule> {
       return request<ContentModule>(`${API}/content/${moduleId}`);
     },

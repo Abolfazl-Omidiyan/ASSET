@@ -79,6 +79,7 @@ export default function TeacherStudioPage() {
   const [editInstruction, setEditInstruction] = useState('');
   const [editPreview, setEditPreview] = useState<EditPreviewResponse | null>(null);
   const [editing, setEditing] = useState(false);
+  const [versions, setVersions] = useState<{ version_number: number; description: string | null; created_at: string | null; version_id: number }[]>([]);
   // Real pipeline liveness (figure 11): the job polls keep these moving.
   const [stageText, setStageText] = useState('Waking the pipeline…');
   const [progress, setProgress] = useState(5);
@@ -635,7 +636,18 @@ export default function TeacherStudioPage() {
                   <div className="flex gap-2">
                     <Button type="button" onClick={handleEditPreview} disabled={editing || !editInstruction.trim()}>Preview edit</Button>
                     {editPreview && <Button type="button" onClick={handleEditApply} disabled={editing}>Apply edit</Button>}
+                    {result && <Button type="button" onClick={async () => { const v = await api.content.listVersions(result.id); setVersions(v); }}>Versions</Button>}
                   </div>
+                  {versions.length > 0 && (
+                    <div className="text-xs text-muted">
+                      {versions.map((v) => (
+                        <div key={v.version_id} className="flex items-center justify-between">
+                          <span>v{v.version_number} {v.description}</span>
+                          <button type="button" className="underline" onClick={async () => { const m = await api.content.restoreVersion(result!.id, v.version_number); setResult(m); const vs = await api.content.listVersions(result!.id); setVersions(vs); }}>Restore</button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {editPreview && (
                     <div className="space-y-2">
                       <div className="text-xs text-muted">{editPreview.change_summary}</div>
