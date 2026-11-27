@@ -257,6 +257,37 @@ export interface ModuleQuestion {
   skill?: string | null;
 }
 
+export interface ClarificationQuestion {
+  id: string;
+  question: string;
+  optional?: boolean;
+}
+
+export interface GenerationBrief {
+  title: string;
+  original_request: string;
+  audience: string;
+  proficiency_level: string;
+  learning_objectives: string[];
+  module_type: string;
+  activities: string[];
+  assessment: string;
+  feedback: string;
+  assumptions: string[];
+  open_questions: string[];
+  clarification_questions: ClarificationQuestion[];
+  status: string;
+  analysis_method: string;
+}
+
+export interface RequirementsAnalyzeResponse {
+  brief: GenerationBrief;
+  questions: ClarificationQuestion[];
+  assumptions: string[];
+  unresolved: string[];
+  status: string;
+}
+
 export interface ContentModule {
   id: number;
   title: string;
@@ -1002,7 +1033,10 @@ export const api = {
       const qs = query.toString();
       return request<ContentModule[]>(`${API}/content${qs ? `?${qs}` : ""}`);
     },
-    get(moduleId: number): Promise<ContentModule> {
+    analyzeRequirements(input: { prompt: string; module_type?: string | null; proficiency_level?: string | null; previous_brief?: GenerationBrief | null; answers?: Record<string, string> | null }): Promise<RequirementsAnalyzeResponse> {
+      return request<RequirementsAnalyzeResponse>(`${API}/content/requirements/analyze`, { method: "POST", body: input });
+    },
+   get(moduleId: number): Promise<ContentModule> {
       return request<ContentModule>(`${API}/content/${moduleId}`);
     },
     setStatus(moduleId: number, status: string): Promise<ContentModule> {

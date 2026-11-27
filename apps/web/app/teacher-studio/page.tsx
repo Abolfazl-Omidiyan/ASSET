@@ -18,7 +18,7 @@ import {
   Wand2,
 } from 'lucide-react';
 
-import { api, ApiError, type ContentModule } from '@/lib/api';
+import { api, ApiError, type ContentModule, type GenerationBrief, type ClarificationQuestion } from '@/lib/api';
 import { isAuthenticated, getUser } from '@/lib/auth';
 import AppShell from '@/components/layout/AppShell';
 import { Card, CardHeader } from '@/components/ui/Card';
@@ -70,6 +70,11 @@ export default function TeacherStudioPage() {
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<ContentModule | null>(null);
+  const [idea, setIdea] = useState('');
+  const [brief, setBrief] = useState<GenerationBrief | null>(null);
+  const [questions, setQuestions] = useState<ClarificationQuestion[]>([]);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [approved, setApproved] = useState(false);
   // Real pipeline liveness (figure 11): the job polls keep these moving.
   const [stageText, setStageText] = useState('Waking the pipeline…');
   const [progress, setProgress] = useState(5);
@@ -87,6 +92,25 @@ export default function TeacherStudioPage() {
   }, [router]);
 
   const confidencePct = result ? Math.round(result.confidence * 100) : 0;
+
+  const handleAnalyze = async () => {
+    if (!idea.trim()) return;
+    setAnalyzing(true);
+    try {
+      const res = await api.content.analyzeRequirements({ prompt: idea, module_type: moduleType, proficiency_level: level });
+      setBrief(res.brief);
+      setQuestions(res.questions);
+      setApproved(false);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Analysis failed.');
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const handleApprove = () => {
+    setApproved(true);
+  };
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -201,6 +225,32 @@ export default function TeacherStudioPage() {
       <div className="grid min-h-0 gap-6 lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]">
         {/* Brief */}
         <div className="space-y-6">
+          <Card className="p-6">
+            <CardHeader icon={<Sparkles className="h-5 w-5" />} title={<span className="text-base">Describe your idea</span>} description="Tell ASSET what you want in plain language." />
+            <div className="mt-4 space-y-3">
+              <textarea value={idea} onChange={(e) => setIdea(e.target.value)} placeholder="Create an interactive IELTS Writing Task 1 application for B2 students..." className="w-full rounded-xl border border-border bg-surface-2 p-3 text-xs" rows={3} />
+              <Button type="button" onClick={handleAnalyze} disabled={analyzing || !idea.trim()}>{analyzing ? 'Analyzing…' : 'Analyze requirements'}</Button>
+            </div>
+            {questions.length > 0 && (
+              <div className="mt-4 space-y-2">
+                {questions.map((q) => (
+                  <div key={q.id} className="text-xs">
+                    <div className="font-bold">{q.question}</div>
+                    <input className="mt-1 w-full rounded-lg border border-border bg-surface-2 px-3 py-1 text-xs" placeholder="Your answer (optional)" onBlur={(e) => { /* store not wired */ }} />
+                  </div>
+                ))}
+              </div>
+            )}
+            {brief && (
+              <div className="mt-4 space-y-2 rounded-xl border border-border bg-surface-2 p-3 text-xs">
+                <div className="font-bold">{brief.title}</div>
+                <div className="text-muted">Format: {brief.module_type} · Level: {brief.proficiency_level}</div>
+                <div className="text-muted">Status: {brief.status}</div>
+                {brief.assumptions.length > 0 && <div className="text-muted">Assumptions: {brief.assumptions.join(', ')}</div>}
+                <Button type="button" onClick={handleApprove} disabled={approved}>{approved ? 'Approved' : 'Approve Learning Plan'}</Button>
+              </div>
+            )}
+          </Card>
           <Card className="p-6">
             <CardHeader
               icon={<Wand2 className="h-5 w-5" aria-hidden="true" />}
