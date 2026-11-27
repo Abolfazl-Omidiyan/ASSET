@@ -1078,7 +1078,7 @@ export const api = {
       return request<ContentModule>(`${API}/content/${moduleId}/versions/${versionNumber}/restore`, { method: "POST" });
     },
    publicActivity(token: string): Promise<PublicActivityResponse> {
-      return request<PublicActivityResponse>(`${API}/public/activities/${encodeURIComponent(token)}`, { auth: false });
+      return request<PublicActivityResponse>(`${API}/content/public/activities/${encodeURIComponent(token)}`, { auth: false });
     },
    get(moduleId: number): Promise<ContentModule> {
       return request<ContentModule>(`${API}/content/${moduleId}`);
