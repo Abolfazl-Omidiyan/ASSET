@@ -105,6 +105,12 @@ def create_module(
 
     db.commit()
     db.refresh(module)
+    # Initial immutable version snapshot.
+    try:
+        from app.services import version_service
+        version_service.create_version(db, module.id, module.artifact_json, description="Initial version", created_by=teacher_id)
+    except Exception:
+        pass
     return _serialize(module, include_answers=True)
 
 
@@ -149,4 +155,10 @@ def set_status(db: Session, module_id: int, teacher: User, new_status: str) -> M
     module.status = new_status
     db.commit()
     db.refresh(module)
+    # Initial immutable version snapshot.
+    try:
+        from app.services import version_service
+        version_service.create_version(db, module.id, module.artifact_json, description="Initial version", created_by=teacher_id)
+    except Exception:
+        pass
     return _serialize(module, include_answers=True)

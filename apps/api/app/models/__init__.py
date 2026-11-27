@@ -7,6 +7,7 @@ from app.models.chat_attachment import ChatAttachment
 from app.models.content_job import ContentJob
 from app.models.classroom import Assignment, Classroom, Enrollment
 from app.models.content import ContentModule, ModuleQuestion
+from app.models.content_version import ContentModuleVersion
 from app.models.iteration import (
     EvalCase,
     EvalRun,
