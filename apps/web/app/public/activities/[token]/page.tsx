@@ -13,8 +13,9 @@ export default function PublicActivityPage() {
 
   useEffect(() => {
     if (!token) return;
-    setLoading(true);
-    api.content.publicActivity(token).then(setData).catch(() => setError('Activity not found or unavailable.')).finally(() => setLoading(false));
+    let active = true;
+    api.content.publicActivity(token).then((d) => { if (active) setData(d); }).catch(() => { if (active) setError('Activity not found or unavailable.'); }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
   }, [token]);
 
   if (loading) return <div className="p-6 text-xs text-muted">Loading…</div>;
