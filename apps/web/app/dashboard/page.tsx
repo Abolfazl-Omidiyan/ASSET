@@ -181,6 +181,20 @@ export default function DashboardPage() {
     }
   }, []);
 
+  const startNewSession = () => {
+    const newId = 'session_' + Math.floor(Math.random() * 10000000);
+    setCurrentSessionId(newId);
+    setMessages([
+      {
+        id: makeMessageId(),
+        sender: 'ai',
+        text: `Hello **${user.name}**! 👋 I'm your Personal Learning Guide. Ask a question or tap a quick action below to practice.`,
+      },
+    ]);
+    setPastSessions((prev) => [{ session_id: newId, title: 'New Conversation' }, ...prev]);
+    setChatHistoryOpen(false);
+  };
+
   const deleteSession = useCallback(async (sessionId: string) => {
     if (!window.confirm('Delete this conversation? This cannot be undone.')) return;
     try {
@@ -192,7 +206,7 @@ export default function DashboardPage() {
     } catch {
       alert('Failed to delete conversation.');
     }
-  }, [currentSessionId]);
+  }, [currentSessionId, startNewSession]);
 
   const switchSession = useCallback(async (sessionId: string) => {
     setCurrentSessionId(sessionId);
@@ -262,20 +276,6 @@ export default function DashboardPage() {
       .catch(() => {});
     void Promise.allSettled([loadSessions(), loadContent(), loadProgress(), loadAssignments()]);
   }, [router, loadSessions, loadContent, loadProgress, loadAssignments]);
-
-  const startNewSession = () => {
-    const newId = 'session_' + Math.floor(Math.random() * 10000000);
-    setCurrentSessionId(newId);
-    setMessages([
-      {
-        id: makeMessageId(),
-        sender: 'ai',
-        text: `Hello **${user.name}**! 👋 I'm your Personal Learning Guide. Ask a question or tap a quick action below to practice.`,
-      },
-    ]);
-    setPastSessions((prev) => [{ session_id: newId, title: 'New Conversation' }, ...prev]);
-    setChatHistoryOpen(false);
-  };
 
   const handleOptionClick = async (
     qKey: string,
