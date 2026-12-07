@@ -43,3 +43,22 @@ def test_job_fails_on_missing_artifact():
             time.sleep(0.1)
         st = content_jobs_service.job_status(job_id, 1)
         assert st["status"] == "error"
+
+
+def test_job_empty_draft_has_teacher_friendly_error():
+    bad = _fake_outcome("quiz")
+    bad.payload.questions = []
+    with patch("app.agents.orchestrator.build_module", return_value=bad):
+        snap = content_jobs_service.start_job(teacher_id=1, prompt="p", level="Intermediate", module_type="quiz")
+        job_id = snap["job_id"]
+        for _ in range(50):
+            st = content_jobs_service.job_status(job_id, 1)
+            if st and st["status"] in ("done", "error"):
+                break
+            time.sleep(0.1)
+        st = content_jobs_service.job_status(job_id, 1)
+        assert st["status"] == "error"
+        # No raw "ValueError:" / internal wording leaked to the teacher.
+        assert st["error"]
+        assert "ValueError" not in st["error"]
+        assert "treating as failure" not in st["error"].lower()

@@ -130,14 +130,18 @@ def _run_job(job_id, teacher_id, prompt, level, module_type, length, subject):
                 content_verdict = moderation.check_agent_payload(outcome.payload)
                 if content_verdict.flagged:
                     raise ValueError(f"Generated content was rejected by moderation: {content_verdict.reason}")
-                if module_type in ("quiz", "game", "flashcards") and not outcome.payload.questions:
-                    raise ValueError("Generated content contained no questions; treating as failure.")
+                if module_type in ("quiz", "game", "flashcard") and not outcome.payload.questions:
+                    raise ValueError(
+                        "The AI returned an empty draft. Please try again, or rephrase the prompt."
+                    )
                 _TYPE_MAP = {"mini_app": "mini_app", "flashcard": "flashcard", "game": "game", "quiz": "quiz"}
                 expected_artifact = _TYPE_MAP.get(module_type)
                 if expected_artifact is not None:
                     art = outcome.payload.artifact
                     if not isinstance(art, dict) or art.get("type") != expected_artifact:
-                        raise ValueError("Generated content contained no valid artifact; treating as failure.")
+                        raise ValueError(
+                            "The AI returned an incomplete draft. Please try again."
+                        )
                 _advance(job_id, "persist")()
                 module = content_service.create_module(db, teacher_id=teacher_id, prompt=prompt, module_type=module_type, level=level, payload=outcome.payload, confidence=outcome.confidence, status="pending", verification={"status": outcome.status, "score": outcome.verification.score, "issues": outcome.issues, "plan": outcome.plan.model_dump()}, artifact=outcome.payload.artifact)
             db.commit()
@@ -158,17 +162,22 @@ def _run_job(job_id, teacher_id, prompt, level, module_type, length, subject):
                     job["status"] = "done"
         except Exception as exc:
             db.rollback()
+            message = (
+                str(exc)
+                if isinstance(exc, ValueError)
+                else f"{type(exc).__name__}: {exc}"
+            )[:500]
             with SessionLocal() as sdb:
                 cj = sdb.get(ContentJob, job_id)
                 if cj is not None:
                     cj.status = "error"
-                    cj.error = f"{type(exc).__name__}: {exc}"[:500]
+                    cj.error = message
                     cj.stage = "error"
                     sdb.commit()
             with _LOCK:
                 job = _JOBS.get(job_id)
                 if job is not None:
                     job["status"] = "error"
-                    job["error"] = f"{type(exc).__name__}: {exc}"[:500]
+                    job["error"] = message
                     job["stage"] = "error"
 ""

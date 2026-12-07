@@ -251,9 +251,18 @@ def complete_json(
     model: str | None = None,
     disable_thinking: bool = False,
 ) -> LLMResult:
-    """Chat completion parsed into a dict, retried on transient failures."""
+    """Chat completion parsed into a dict, retried on transient failures.
+
+    Unparseable output is retried too: on reasoning-capable models a first
+    attempt can spend the whole completion budget on hidden reasoning tokens
+    (``finish_reason=length``, no JSON at all), which is exactly how a quiz
+    request ended up with zero questions. Retries force ``disable_thinking`` so
+    the model answers directly instead of repeating the same truncation.
+    """
     attempts = (settings.agent_max_retries if retries is None else retries) + 1
     last_exc: Exception | None = None
+    last_result: LLMResult | None = None
+    thinking_off = disable_thinking
 
     for attempt in range(1, attempts + 1):
         try:
@@ -263,12 +272,10 @@ def complete_json(
                 temperature=temperature,
                 max_tokens=max_tokens,
                 model=model,
-                disable_thinking=disable_thinking,
+                disable_thinking=thinking_off,
             )
             data = extract_json(content)
-            if data.get("_parse_error"):
-                logger.warning("agent returned unparseable JSON (attempt %s/%s)", attempt, attempts)
-            return LLMResult(
+            last_result = LLMResult(
                 data=data,
                 text=content,
                 prompt_tokens=pt,
@@ -276,6 +283,14 @@ def complete_json(
                 attempts=attempt,
                 raw_ok=not data.get("_parse_error", False),
             )
+            if not last_result.raw_ok:
+                logger.warning(
+                    "agent returned unparseable JSON (attempt %s/%s)", attempt, attempts
+                )
+                # Reclaim the completion budget from hidden reasoning on retry.
+                thinking_off = True
+            else:
+                return last_result
         except AgentError as exc:
             last_exc = exc
             logger.warning("agent step failed (attempt %s/%s): %s", attempt, attempts, exc)
@@ -285,6 +300,10 @@ def complete_json(
         if attempt < attempts:
             time.sleep(settings.agent_retry_backoff_s * attempt)
 
+    # Callers handle `_parse_error` themselves (deterministic fallbacks); keep
+    # returning the last answer instead of raising after retries.
+    if last_result is not None:
+        return last_result
     raise last_exc or AgentError("LLM call failed after retries.")
 
 

@@ -26,7 +26,16 @@ def upgrade() -> None:
         sa.UniqueConstraint('module_id', 'version_number', name='uq_module_version'),
     )
     with op.batch_alter_table('content_modules', schema=None) as batch_op:
-        batch_op.add_column(sa.Column('current_version_id', sa.Integer(), sa.ForeignKey('content_module_versions.id', use_alter=True), nullable=True))
+        batch_op.add_column(sa.Column('current_version_id', sa.Integer(), nullable=True))
+        # Named + use_alter so SQLite's batch recreate can carry the constraint
+        # (an unnamed inline FK makes Alembic raise "Constraint must have a name").
+        batch_op.create_foreign_key(
+            'fk_content_modules_current_version_id',
+            'content_module_versions',
+            ['current_version_id'],
+            ['id'],
+            use_alter=True,
+        )
 
 def downgrade() -> None:
     with op.batch_alter_table('content_modules', schema=None) as batch_op:

@@ -8,6 +8,33 @@
 
 import { clearSession, getTokens, getUser, setSession, type AuthUser, type TokenPair } from "./auth";
 
+export interface AssessmentQuestionResult {
+  question_id: string;
+  given: string | null;
+  correct: boolean;
+}
+
+/** Backend-calculated result for a submitted assessment attempt. */
+export interface AssessmentResult {
+  score: number;
+  correct: number;
+  total: number;
+  results: AssessmentQuestionResult[];
+}
+
+export interface AssessmentAttemptResponse {
+  attempt_id: number;
+  status: string;
+  score: number | null;
+  result: AssessmentResult | null;
+}
+
+export interface AssessmentStartResponse {
+  attempt_id: number;
+  status: string;
+  published_version_id: number;
+}
+
 export class ApiError extends Error {
   status: number;
   code?: string;
@@ -1083,14 +1110,14 @@ export const api = {
    publicActivity(token: string): Promise<PublicActivityResponse> {
       return request<PublicActivityResponse>(`${API}/content/public/activities/${encodeURIComponent(token)}`, { auth: false });
     },
-   startAssessment(token: string): Promise<{ attempt_id: number; status: string; published_version_id: number }> {
-      return request<{ attempt_id: number; status: string; published_version_id: number }>(`${API}/content/public/activities/${encodeURIComponent(token)}/attempts`, { method: "POST" });
+   startAssessment(token: string): Promise<AssessmentStartResponse> {
+      return request<AssessmentStartResponse>(`${API}/content/public/activities/${encodeURIComponent(token)}/attempts`, { method: "POST" });
     },
-   submitAssessment(attemptId: number, answers: { question_id: string; answer: string }[]): Promise<{ attempt_id: number; status: string; score: number | null; result: any }> {
-      return request<{ attempt_id: number; status: string; score: number | null; result: any }>(`${API}/content/assessment-attempts/${attemptId}/submit`, { method: "POST", body: { answers } });
+   submitAssessment(attemptId: number, answers: { question_id: string; answer: string }[]): Promise<AssessmentAttemptResponse> {
+      return request<AssessmentAttemptResponse>(`${API}/content/assessment-attempts/${attemptId}/submit`, { method: "POST", body: { answers } });
     },
-   getAssessment(attemptId: number): Promise<{ attempt_id: number; status: string; score: number | null; result: any }> {
-      return request<{ attempt_id: number; status: string; score: number | null; result: any }>(`${API}/content/assessment-attempts/${attemptId}`);
+   getAssessment(attemptId: number): Promise<AssessmentAttemptResponse> {
+      return request<AssessmentAttemptResponse>(`${API}/content/assessment-attempts/${attemptId}`);
     },
    get(moduleId: number): Promise<ContentModule> {
       return request<ContentModule>(`${API}/content/${moduleId}`);

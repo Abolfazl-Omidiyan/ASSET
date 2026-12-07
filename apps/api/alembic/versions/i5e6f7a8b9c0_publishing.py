@@ -15,7 +15,14 @@ depends_on = None
 
 def upgrade() -> None:
     with op.batch_alter_table('content_modules', schema=None) as batch_op:
-        batch_op.add_column(sa.Column('published_version_id', sa.Integer(), sa.ForeignKey('content_module_versions.id', use_alter=True), nullable=True))
+        batch_op.add_column(sa.Column('published_version_id', sa.Integer(), nullable=True))
+        batch_op.create_foreign_key(
+            'fk_content_modules_published_version_id',
+            'content_module_versions',
+            ['published_version_id'],
+            ['id'],
+            use_alter=True,
+        )
         batch_op.add_column(sa.Column('share_token', sa.String(64), nullable=True))
     # backfill published_version_id for already published modules
     op.execute("UPDATE content_modules SET published_version_id = current_version_id WHERE status = 'published' AND current_version_id IS NOT NULL")

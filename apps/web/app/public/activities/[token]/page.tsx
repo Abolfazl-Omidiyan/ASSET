@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
-import { api, type PublicActivityResponse } from '@/lib/api';
+import { api, type AssessmentResult, type PublicActivityResponse } from '@/lib/api';
 import { isAuthenticated } from '@/lib/auth';
 import { ArtifactRenderer } from '@/components/studio/ArtifactRenderer';
 
@@ -13,7 +13,7 @@ export default function PublicActivityPage() {
   const [error, setError] = useState('');
   const [attemptId, setAttemptId] = useState<number | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [result, setResult] = useState<any>(null);
+  const [result, setResult] = useState<AssessmentResult | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -42,7 +42,7 @@ export default function PublicActivityPage() {
     try {
       const ans = Object.entries(answers).map(([question_id, answer]) => ({ question_id, answer }));
       const res = await api.content.submitAssessment(attemptId, ans);
-      setResult(res.result ?? res);
+      setResult(res.result);
     } catch {
       setError('Submission failed.');
     } finally {

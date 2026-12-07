@@ -342,7 +342,6 @@ export default function TeacherStudioPage() {
                   <option value="reading">Reading Passage</option>
                   <option value="listening">Listening Audio (curated)</option>
                   <option value="video">Video (TED Talk comprehension)</option>
-                  <option value="video">Video (TED Talk comprehension)</option>
                   <option value="flashcard">Flashcards (spaced repetition)</option>
                   <option value="mini_app">Interactive Mini-App (graph + task + feedback)</option>
                 </SelectField>

@@ -241,6 +241,14 @@ class Settings(BaseSettings):
         ``ai_disable_thinking``, so an environment without that var silently
         re-enabled reasoning on every streamed tutor turn — minutes of hidden
         tokens the UI cannot show (figure 10's "keeps thinking").
+
+        ``ai_disable_thinking`` is the operator-wide switch: when set, *every*
+        call (including the planner/generator/verifier pipeline) runs without
+        hidden reasoning. On reasoning models the pipeline's small JSON budget
+        (e.g. 2000 completion tokens) was otherwise consumed entirely by
+        reasoning (``finish_reason=length``, empty content), so generation
+        failed with "no questions" — the reported Agent Studio bug. The
+        per-call flag can still force it off on its own.
         """
         body: dict[str, Any] = {}
         if self.ai_extra_body.strip():
@@ -250,7 +258,7 @@ class Settings(BaseSettings):
                     body.update(parsed)
             except json.JSONDecodeError:
                 pass
-        if disable_thinking:
+        if disable_thinking or self.ai_disable_thinking:
             kwargs = dict(body.get("chat_template_kwargs") or {})
             kwargs.setdefault("thinking", False)
             body["chat_template_kwargs"] = kwargs
