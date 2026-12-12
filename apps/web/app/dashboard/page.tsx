@@ -527,6 +527,8 @@ export default function DashboardPage() {
   };
 
   const handlePanelOption = async (questionId: number, selectedOption: string) => {
+    const publishedVersionId = practiceModule?.published_version_id;
+    if (!publishedVersionId) return;
     setPanelState((prev) => ({
       ...prev,
       [questionId]: {
@@ -538,7 +540,7 @@ export default function DashboardPage() {
       },
     }));
     try {
-      const result = await api.quiz.answerModule(questionId, selectedOption);
+      const result = await api.quiz.answerModule(questionId, selectedOption, publishedVersionId);
       setPanelState((prev) => ({
         ...prev,
         [questionId]: {

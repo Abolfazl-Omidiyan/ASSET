@@ -28,8 +28,9 @@ export default function PublicActivityPage() {
 
   const start = async () => {
     if (!isAuthenticated()) { window.location.href = `/login?next=/public/activities/${token}`; return; }
+    if (!data) return;
     try {
-      const res = await api.content.startAssessment(token);
+      const res = await api.content.startAssessment(token, data.published_version_id);
       setAttemptId(res.attempt_id);
     } catch {
       setError('Could not start assessment.');
@@ -58,7 +59,14 @@ export default function PublicActivityPage() {
       <h1 className="text-lg font-bold">{data.title}</h1>
       <div className="text-xs text-muted">{data.level} · {data.module_type}</div>
       {data.body && <div className="text-xs whitespace-pre-wrap">{data.body}</div>}
-      {data.artifact && <ArtifactRenderer artifact={data.artifact} moduleType={data.module_type} />}
+      {data.artifact && (
+        <ArtifactRenderer
+          artifact={data.artifact}
+          moduleType={data.module_type}
+          mode="learner"
+          evaluateGameRound={(roundIndex, answer) => api.content.evaluateGameRound(token, roundIndex, answer, data.published_version_id)}
+        />
+      )}
 
       {isAssessment && !attemptId && !result && (
         <button onClick={start} className="rounded-xl border border-border bg-surface-2 px-4 py-2 text-xs font-semibold">Start assessment</button>

@@ -322,6 +322,18 @@ export interface PublicActivityResponse {
   body?: string | null;
   summary?: string | null;
   artifact?: Record<string, unknown> | null;
+  published_version_id: number;
+}
+
+/** Legacy text, choice ID(s), or structured ordering/matching response. */
+export type GameSubmissionAnswer = string | string[] | Record<string, string>;
+
+/** Server-authoritative result for one public game round. No answer key. */
+export interface GameRoundEvaluation {
+  round_index: number;
+  is_correct: boolean;
+  points_awarded: number;
+  total_rounds: number;
 }
 
 export interface ContentModule {
@@ -981,10 +993,10 @@ export const api = {
         body: { selected },
       });
     },
-    answerModule(questionId: number, selected: string): Promise<GradeResult> {
+    answerModule(questionId: number, selected: string, publishedVersionId: number): Promise<GradeResult> {
       return request<GradeResult>(`${API}/quiz/modules/${questionId}/answer`, {
         method: "POST",
-        body: { selected },
+        body: { selected, published_version_id: publishedVersionId },
       });
     },
   },
@@ -1061,7 +1073,7 @@ export const api = {
 
   // --- content (teacher) ---
   content: {
-    generate(input: { prompt: string; module_type: string; level: string }): Promise<ContentModule> {
+    generate(input: { prompt: string; module_type: string; level: string; game_type?: string | null }): Promise<ContentModule> {
       return request<ContentModule>(`${API}/content/generate`, { method: "POST", body: input });
     },
     // Background pipeline job (Agent Studio): start, then poll for stage
@@ -1073,6 +1085,7 @@ export const api = {
       level: string;
       length?: string | null;
       subject?: string | null;
+      game_type?: string | null;
     }): Promise<{ job_id: string; status: string; progress: number; stage: string }> {
       return request<{ job_id: string; status: string; progress: number; stage: string }>(
         `${API}/content/generate/batch`,
@@ -1110,8 +1123,17 @@ export const api = {
    publicActivity(token: string): Promise<PublicActivityResponse> {
       return request<PublicActivityResponse>(`${API}/content/public/activities/${encodeURIComponent(token)}`, { auth: false });
     },
-   startAssessment(token: string): Promise<AssessmentStartResponse> {
-      return request<AssessmentStartResponse>(`${API}/content/public/activities/${encodeURIComponent(token)}/attempts`, { method: "POST" });
+   evaluateGameRound(token: string, roundIndex: number, answer: GameSubmissionAnswer, publishedVersionId: number): Promise<GameRoundEvaluation> {
+      return request<GameRoundEvaluation>(
+        `${API}/content/public/activities/${encodeURIComponent(token)}/game/rounds/${roundIndex}/submit`,
+        { method: "POST", body: { answer, published_version_id: publishedVersionId }, auth: false },
+      );
+    },
+   startAssessment(token: string, publishedVersionId: number): Promise<AssessmentStartResponse> {
+      return request<AssessmentStartResponse>(`${API}/content/public/activities/${encodeURIComponent(token)}/attempts`, {
+        method: "POST",
+        body: { published_version_id: publishedVersionId },
+      });
     },
    submitAssessment(attemptId: number, answers: { question_id: string; answer: string }[]): Promise<AssessmentAttemptResponse> {
       return request<AssessmentAttemptResponse>(`${API}/content/assessment-attempts/${attemptId}/submit`, { method: "POST", body: { answers } });
