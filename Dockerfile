@@ -17,7 +17,7 @@ RUN npm run build \
  && cp -r .next/static .next/standalone/.next/
 
 # ---------- Stage 2: runtime — Python API + grafted Node for the web ----------
-FROM python:3.11-slim-bookworm AS runtime
+FROM python:3.12-slim-bookworm AS runtime
 
 # Graft the full Node.js toolchain from the builder into this Debian image.
 COPY --from=web-builder /usr/local /usr/local
