@@ -117,6 +117,73 @@ git push github master        # Render auto-rebuilds and re-releases
 
 ---
 
+## Staging-first promotion
+
+The production Render service must not be the first place a release runs.
+
+1. Create a second Render web service for staging from the same Docker
+   deployment, with a separate PostgreSQL database and a separate
+   `SECRET_KEY`.
+2. Use `ENVIRONMENT=staging`, `COOKIE_SECURE=true`, an exact staging
+   `CORS_ORIGINS` value, and non-production AI credentials where possible.
+3. Disable automatic production deployment on the production service, or
+   protect the production branch so a staging-verified commit is promoted
+   deliberately.
+4. Deploy the candidate commit to staging. Verify migrations, `/health`,
+   `/health/ready`, login, teacher generation/publishing, learner games,
+   assessments and admin flows.
+5. Promote the same commit/image to production only after staging passes.
+6. Keep the previous production image and a database backup until the new
+   release has been observed.
+
+Do not change live hosting settings without the owner's authorization.
+
+## Backup, restore and rollback
+
+The production database is external PostgreSQL (Neon, Supabase or equivalent).
+The application container has no durable database disk.
+
+### Backup
+
+- Prefer the provider's point-in-time recovery or scheduled snapshot feature.
+- Before a release, also take a logical backup:
+
+```sh
+pg_dump "$DATABASE_URL" --format=custom --file=asset-before-release.dump
+```
+
+- Store the dump encrypted outside the application container.
+- Record the release commit, Alembic revision (`alembic current`) and image tag
+  with the backup.
+
+### Verification
+
+- Restore the dump into a scratch database.
+- Run `alembic upgrade head` against the scratch database.
+- Run a small read-only smoke query and confirm expected table counts.
+- Never treat an unverified dump as a usable backup.
+
+### Restore
+
+1. Stop or drain writes to the application.
+2. Restore the verified dump or provider snapshot into a replacement database.
+3. Point `DATABASE_URL` at the restored database.
+4. Deploy the matching application image.
+5. Verify `/health/ready` and the critical learner/teacher flows.
+
+### Migration and image rollback
+
+- Keep the previous image tag available.
+- If a migration is backward-compatible, redeploy the previous image first.
+- If it is not, run the documented Alembic downgrade only after a verified
+  backup, then redeploy the previous image.
+- Rehearse the downgrade on staging; not every data migration is reversible.
+- Writes made after the backup are lost unless the provider supports
+  point-in-time recovery.
+
+No backup, restore, downgrade or production-data operation is performed by
+this repository automatically.
+
 ## Notes & troubleshooting
 
 | Symptom | Cause / fix |
@@ -126,7 +193,7 @@ git push github master        # Render auto-rebuilds and re-releases
 | AI replies fail with auth errors | `AI_API_KEY` / `AI_BASE_URL` mismatch with the provider. |
 | Data vanished after redeploy | `DATABASE_URL` not set (SQLite in-container). Set it and re-run; the Postgres must house the data from that point forward. |
 | Logs show migrations failing or `Can't load plugin: sqlalchemy.dialects:postgresql` | `DATABASE_URL` uses plain `postgresql://` — the required scheme is `postgresql+psycopg://`. The boot script exits with this hint and does not start the API on a broken schema (tables otherwise 500 on every endpoint). |
-| Schema missing on a fresh server DB | Migrations run on every container boot (`alembic upgrade head`, 6 revisions → 15 tables). They appear in Logs as "Running Alembic migrations". |
+| Schema missing on a fresh server DB | Migrations run on every container boot (`alembic upgrade head`). They appear in Logs as "Running Alembic migrations". |
 | Build OOM in Logs (`heap out of memory`) | Rare on 512 MB — retry once; if persistent, set `NODE_OPTIONS=--max-old-space-size=2560` on the build command in the Dockerfile, or switch to a GitHub Actions image build + Render "Deploy from image registry". |
 | Two services wanted (web + API separate) | Keep one container: the free plan budgets **750 total hours per workspace**, and two 24/7 services would need 1440. |
 | AI replies fail with `Function … Not found` / 404 | NVIDIA retired the model id in `AI_MODEL_NAME`. Get the current id from `https://integrate.api.nvidia.com/v1/models` with your key and update `AI_MODEL_NAME` in Render's Environment (as of Oct 2026: `nvidia/nemotron-3.5-super-vl-120b-a12b`). |
