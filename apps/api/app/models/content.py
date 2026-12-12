@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -18,6 +18,9 @@ class ContentModule(Base):
     """A generated lesson / quiz / game module owned by a teacher."""
 
     __tablename__ = "content_modules"
+    __table_args__ = (
+        Index("uq_content_modules_share_token", "share_token", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -33,7 +36,7 @@ class ContentModule(Base):
     artifact_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     current_version_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("content_module_versions.id", use_alter=True), nullable=True)
     published_version_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("content_module_versions.id", use_alter=True), nullable=True)
-    share_token: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True, index=True)
+    share_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # JSON: verifier score/issues/plan captured during the agent pipeline.
     verification: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)

@@ -20,7 +20,7 @@ from app.models.observability import AgentRun
 from app.models.practice import PracticeQuestion
 from app.models.user import User
 from app.schemas.agent import AgentPayload, Question
-from app.services import adaptive, observability
+from app.services import adaptive, observability, publishing_service, version_service
 
 API = "/api/v1"
 pytestmark = pytest.mark.anyio
@@ -36,18 +36,35 @@ def _user_by_email(email: str) -> User:
         db.close()
 
 
-def _seed_module(*, owner_email: str, skill: str = "Past Perfect") -> tuple[int, int]:
-    """Create a published module with one question; return (module_id, question_id)."""
+def _seed_module(
+    *, owner_email: str, skill: str = "Past Perfect"
+) -> tuple[int, int, int]:
+    """Create a published module; return (module_id, question_id, version_id)."""
     db = SessionLocal()
     try:
         owner = db.query(User).filter(User.email == owner_email).one()
+        artifact = {
+            "type": "quiz",
+            "title": "Seeded Quiz",
+            "questions": [
+                {
+                    "id": "1",
+                    "question": "I ___ my homework before dinner.",
+                    "options": ["had finished", "finished", "finish"],
+                    "answer": "had finished",
+                    "explanation": "Past perfect precedes a past action.",
+                    "skill": skill,
+                }
+            ],
+        }
         module = ContentModule(
             title="Seeded Quiz",
             module_type="quiz",
             level="Intermediate",
             body="Body",
             confidence=0.92,
-            status="published",
+            status="pending",
+            artifact_json=json.dumps(artifact),
             verification=json.dumps({"status": "verified", "score": 0.92, "issues": []}),
             created_by=owner.id,
         )
@@ -64,7 +81,11 @@ def _seed_module(*, owner_email: str, skill: str = "Past Perfect") -> tuple[int,
         )
         db.add(question)
         db.commit()
-        return module.id, question.id
+        version_service.create_version(
+            db, module.id, module.artifact_json, created_by=owner.id
+        )
+        published = publishing_service.publish(db, module.id, owner)
+        return module.id, question.id, published.published_version_id
     finally:
         db.close()
 
@@ -72,7 +93,7 @@ def _seed_module(*, owner_email: str, skill: str = "Past Perfect") -> tuple[int,
 # --- grading & answer-key secrecy -------------------------------------------
 
 async def test_learner_never_receives_answer_key(client, teacher_token, learner_token):
-    module_id, _ = _seed_module(owner_email="teacher@test.io")
+    module_id, _, _ = _seed_module(owner_email="teacher@test.io")
     h_learner = {"Authorization": f"Bearer {learner_token}"}
     h_teacher = {"Authorization": f"Bearer {teacher_token}"}
 
@@ -90,27 +111,30 @@ async def test_learner_never_receives_answer_key(client, teacher_token, learner_
 
 
 async def test_module_answer_is_graded_server_side(client, teacher_token, learner_token):
-    _, question_id = _seed_module(owner_email="teacher@test.io")
+    _, question_id, version_id = _seed_module(owner_email="teacher@test.io")
     h = {"Authorization": f"Bearer {learner_token}"}
 
     before = (await client.get(f"{API}/progress/me", headers=h)).json()
 
     wrong = await client.post(
         f"{API}/quiz/modules/{question_id}/answer",
-        json={"selected": "finished"},
+        json={"selected": "finished", "published_version_id": version_id},
         headers=h,
     )
     assert wrong.status_code == 200, wrong.text
     body = wrong.json()
     assert body["is_correct"] is False
-    assert body["correct_answer"] == "had finished"
-    assert body["explanation"] == "Past perfect precedes a past action."
+    # Module practice is learner-facing: no stored key or explanation.
+    assert body["correct_answer"] == ""
+    assert body["explanation"] is None
+    assert "had finished" not in wrong.text
+    assert "Past perfect precedes a past action." not in wrong.text
     assert body["xp_awarded"] == 0
     assert body["mastery"]["skill"] == "Past Perfect"
 
     right = await client.post(
         f"{API}/quiz/modules/{question_id}/answer",
-        json={"selected": "had finished"},
+        json={"selected": "had finished", "published_version_id": version_id},
         headers=h,
     )
     body = right.json()

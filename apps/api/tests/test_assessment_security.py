@@ -16,6 +16,15 @@ def _make_quiz(db, teacher_id):
     mo = content_service.create_module(db, teacher_id=teacher_id, prompt="p", module_type="quiz", level="Intermediate", payload=payload, artifact=payload.artifact)
     return db.get(ContentModule, mo.id)
 
+
+async def _start(client, share, token):
+    activity = await client.get(f"/api/v1/content/public/activities/{share}")
+    return await client.post(
+        f"/api/v1/content/public/activities/{share}/attempts",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"published_version_id": activity.json()["published_version_id"]},
+    )
+
 @pytest.mark.anyio
 async def test_tampering_ignored(client):
     ttoken = await _signup(client, "t2@x.io", "teacher")
@@ -26,7 +35,7 @@ async def test_tampering_ignored(client):
         publishing_service.publish(db, m.id, u)
         share = db.get(ContentModule, m.id).share_token
     ltoken = await _signup(client, "l2@x.io", "learner")
-    r = await client.post(f"/api/v1/content/public/activities/{share}/attempts", headers={"Authorization": f"Bearer {ltoken}"})
+    r = await _start(client, share, ltoken)
     aid = r.json()["attempt_id"]
     # forged score/correctness
     r2 = await client.post(f"/api/v1/content/assessment-attempts/{aid}/submit", headers={"Authorization": f"Bearer {ltoken}"}, json={"answers": [{"question_id": "1", "answer": "b", "score": 99, "is_correct": True}]})
@@ -44,7 +53,7 @@ async def test_ownership(client):
         share = db.get(ContentModule, m.id).share_token
     l1 = await _signup(client, "l3a@x.io", "learner")
     l2 = await _signup(client, "l3b@x.io", "learner")
-    r = await client.post(f"/api/v1/content/public/activities/{share}/attempts", headers={"Authorization": f"Bearer {l1}"})
+    r = await _start(client, share, l1)
     aid = r.json()["attempt_id"]
     # l2 cannot get
     r2 = await client.get(f"/api/v1/content/assessment-attempts/{aid}", headers={"Authorization": f"Bearer {l2}"})
@@ -64,7 +73,7 @@ async def test_version_consistency(client):
         share = db.get(ContentModule, m.id).share_token
         v1 = db.get(ContentModule, m.id).published_version_id
     ltoken = await _signup(client, "l4@x.io", "learner")
-    r = await client.post(f"/api/v1/content/public/activities/{share}/attempts", headers={"Authorization": f"Bearer {ltoken}"})
+    r = await _start(client, share, ltoken)
     aid = r.json()["attempt_id"]
     assert r.json()["published_version_id"] == v1
     # republish with a new version

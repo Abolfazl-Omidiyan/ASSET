@@ -35,6 +35,12 @@ class GradeRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=100)
 
 
+class ModuleGradeRequest(GradeRequest):
+    """Module practice is graded against the published version the learner saw."""
+
+    published_version_id: int
+
+
 class GradeResult(BaseModel):
     """Outcome of server-side grading for a single question."""
 

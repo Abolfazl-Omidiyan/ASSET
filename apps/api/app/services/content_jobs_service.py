@@ -44,7 +44,7 @@ def _snapshot(job: dict[str, Any]) -> dict[str, Any]:
             "steps": list(job["steps"]),
         }
 
-def start_job(*, teacher_id: int, prompt: str, level: str, module_type: str, length: str | None = None, subject: str | None = None) -> dict[str, Any]:
+def start_job(*, teacher_id: int, prompt: str, level: str, module_type: str, length: str | None = None, subject: str | None = None, game_type: str | None = None) -> dict[str, Any]:
     job_id = f"cgj_{uuid.uuid4().hex[:20]}"
     with SessionLocal() as db:
         db.add(ContentJob(id=job_id, teacher_id=teacher_id, prompt=prompt, level=level,
@@ -57,7 +57,7 @@ def start_job(*, teacher_id: int, prompt: str, level: str, module_type: str, len
             "progress": _STAGE_PROGRESS["started"], "stage": "started",
             "module_id": None, "error": None, "steps": [], "seq": next(_JOB_SEQ),
         }
-    thread = threading.Thread(target=_run_job, args=(job_id, teacher_id, prompt, level, module_type, length, subject), name=f"content-job-{job_id}", daemon=True)
+    thread = threading.Thread(target=_run_job, args=(job_id, teacher_id, prompt, level, module_type, length, subject, game_type), name=f"content-job-{job_id}", daemon=True)
     thread.start()
     return _snapshot(_JOBS[job_id])
 
@@ -96,7 +96,7 @@ def _advance(job_id: str, stage: str) -> Callable[[], None]:
                 db.commit()
     return touch
 
-def _run_job(job_id, teacher_id, prompt, level, module_type, length, subject):
+def _run_job(job_id, teacher_id, prompt, level, module_type, length, subject, game_type=None):
     from app.schemas.agent import GenerateRequest
     with SessionLocal() as db:
         try:
@@ -125,12 +125,27 @@ def _run_job(job_id, teacher_id, prompt, level, module_type, length, subject):
                     _advance(job_id, stage)(step_info)
                     step_cb(step_info)
                 _advance(job_id, "plan")()
-                outcome = orchestrator.build_module(prompt=prompt, level=level, module_type=module_type, on_step=on_step)
+                outcome = orchestrator.build_module(
+                    prompt=prompt,
+                    level=level,
+                    module_type=module_type,
+                    game_type=game_type,
+                    on_step=on_step,
+                )
                 _advance(job_id, "moderation")()
                 content_verdict = moderation.check_agent_payload(outcome.payload)
                 if content_verdict.flagged:
                     raise ValueError(f"Generated content was rejected by moderation: {content_verdict.reason}")
-                if module_type in ("quiz", "game", "flashcard") and not outcome.payload.questions:
+                requires_module_questions = module_type in ("quiz", "flashcard")
+                if module_type == "game":
+                    from app.services.game_artifact_service import is_typed_game
+
+                    # Typed games carry their own round payload and do not need
+                    # the legacy ModuleQuestion side channel.
+                    requires_module_questions = not is_typed_game(
+                        outcome.payload.artifact
+                    )
+                if requires_module_questions and not outcome.payload.questions:
                     raise ValueError(
                         "The AI returned an empty draft. Please try again, or rephrase the prompt."
                     )

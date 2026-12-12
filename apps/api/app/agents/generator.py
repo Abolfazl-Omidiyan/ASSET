@@ -10,6 +10,7 @@ import json
 
 from app.agents.llm import LLMResult, complete_json
 from app.agents.planner import ModulePlan, cefr_hint
+from app.games.game_specs import generation_guidance
 from app.schemas.agent import AgentPayload
 from app.services.grading import normalize_agent_payload
 
@@ -58,17 +59,24 @@ def generate(
     prompt: str,
     level: str,
     module_type: str,
+    game_type: str | None = None,
     extra_guidance: str | None = None,
 ) -> tuple[AgentPayload, LLMResult]:
     """Generate a module payload from a plan."""
     plan_json = json.dumps(plan.model_dump(), ensure_ascii=False)
+    task = _INSTRUCTION.get(module_type, "a learning activity")
+    if module_type == "game" and game_type:
+        opening = f"Produce {task} using the selected mini-game contract below.\n"
+    else:
+        opening = f"Produce {task} with exactly {plan.question_count} questions.\n"
     user_prompt = (
-        f"Produce {_INSTRUCTION.get(module_type, 'a learning activity')} "
-        f"with exactly {plan.question_count} questions.\n"
-        f"Target benchmark: {cefr_hint(level)}\n"
-        f"Approved plan: {plan_json}\n"
-        f"Original teacher request: {prompt}\n"
+        opening
+        + f"Target benchmark: {cefr_hint(level)}\n"
+        + f"Approved plan: {plan_json}\n"
+        + f"Original teacher request: {prompt}\n"
     )
+    if module_type == "game" and game_type:
+        user_prompt += generation_guidance(game_type)
     if extra_guidance:
         user_prompt += f"\nA previous attempt was rejected. Fix these issues: {extra_guidance}\n"
 

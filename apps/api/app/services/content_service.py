@@ -3,61 +3,160 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any
 
-from fastapi import HTTPException, status
-from sqlalchemy import select
+from fastapi import HTTPException
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.content import ContentModule, ModuleQuestion
 from app.models.user import User
 from app.schemas.agent import AgentPayload
 from app.schemas.content import ModuleOut, QuestionOut
+from app.schemas.publication import PublishedModuleSnapshot
+from app.services import publication_snapshot
+from app.services.artifact_projection import learner_safe_artifact
 
 
-def _serialize(module: ContentModule, *, include_answers: bool) -> ModuleOut:
-    questions = [
-        QuestionOut(
-            id=q.id,
-            position=q.position,
-            question=q.question,
-            options=json.loads(q.options) if q.options else [],
-            answer=q.answer if include_answers else None,
-            explanation=q.explanation if include_answers else None,
-            skill=q.skill,
+def _load_artifact(raw: str | None) -> dict[str, Any] | None:
+    if not raw:
+        return None
+    try:
+        artifact = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return artifact if isinstance(artifact, dict) else None
+
+
+@dataclass(frozen=True)
+class PublishedContent:
+    """One published version: snapshot, artifact and identity together."""
+
+    version_id: int
+    snapshot: PublishedModuleSnapshot
+    artifact: dict[str, Any] | None
+
+
+def _published_content(
+    db: Session, module: ContentModule
+) -> PublishedContent | None:
+    """Resolve a complete publication, never a working draft."""
+    if module.status != "published" or not module.published_version_id:
+        return None
+    from app.models.content_version import ContentModuleVersion
+
+    version = db.get(ContentModuleVersion, module.published_version_id)
+    if version is None or version.module_id != module.id:
+        return None
+    snapshot = publication_snapshot.load_snapshot(version)
+    if snapshot is None:
+        return None
+    try:
+        artifact = publication_snapshot.load_version_artifact(version)
+        publication_snapshot.validate_artifact_for_module(
+            snapshot.module_type, artifact
         )
-        for q in sorted(module.questions, key=lambda q: q.position)
-    ]
-    verification: dict[str, Any] | None = None
-    if include_answers and module.verification:
-        try:
-            verification = json.loads(module.verification)
-        except (TypeError, ValueError):
-            verification = None
+    except ValueError:
+        return None
+    return PublishedContent(
+        version_id=version.id, snapshot=snapshot, artifact=artifact
+    )
 
+
+def _published_content_by_token(db: Session, token: str) -> PublishedContent | None:
+    module = db.query(ContentModule).filter(ContentModule.share_token == token).first()
+    if module is None:
+        return None
+    return _published_content(db, module)
+
+
+def _serialize(
+    module: ContentModule,
+    *,
+    include_answers: bool,
+    published: PublishedContent | None = None,
+) -> ModuleOut:
+    if include_answers:
+        questions = [
+            QuestionOut(
+                id=q.id,
+                position=q.position,
+                question=q.question,
+                options=json.loads(q.options) if q.options else [],
+                answer=q.answer,
+                explanation=q.explanation,
+                skill=q.skill,
+            )
+            for q in sorted(module.questions, key=lambda q: q.position)
+        ]
+        verification: dict[str, Any] | None = None
+        if module.verification:
+            try:
+                verification = json.loads(module.verification)
+            except (TypeError, ValueError):
+                verification = None
+        return ModuleOut(
+            id=module.id,
+            title=module.title,
+            module_type=module.module_type,
+            level=module.level,
+            topic=module.topic,
+            body=module.body,
+            summary=module.summary,
+            confidence=module.confidence,
+            status=module.status,
+            created_by=module.created_by,
+            created_at=module.created_at,
+            verification=verification,
+            questions=questions,
+            artifact=_load_artifact(module.artifact_json),
+            published_version_id=module.published_version_id,
+        )
+
+    if published is None:
+        raise HTTPException(status_code=404, detail="Module not found")
+    snapshot = published.snapshot
+    artifact = published.artifact
     return ModuleOut(
         id=module.id,
-        title=module.title,
-        module_type=module.module_type,
-        level=module.level,
-        topic=module.topic,
-        body=module.body,
-        summary=module.summary,
-        confidence=module.confidence,
+        title=snapshot.title,
+        module_type=snapshot.module_type,
+        level=snapshot.level,
+        topic=snapshot.topic,
+        body=snapshot.body,
+        summary=snapshot.summary,
+        confidence=snapshot.confidence,
         status=module.status,
-        created_by=module.created_by,
-        created_at=module.created_at,
-        verification=verification,
-        questions=questions,
-        artifact=json.loads(module.artifact_json) if module.artifact_json else None,
+        created_by=snapshot.created_by,
+        created_at=snapshot.created_at,
+        verification=None,
+        questions=[
+            QuestionOut(
+                id=question.id,
+                position=question.position,
+                question=question.question,
+                options=question.options,
+                answer=None,
+                explanation=None,
+                skill=question.skill,
+            )
+            for question in snapshot.questions
+        ],
+        artifact=(
+            learner_safe_artifact(artifact, snapshot.module_type)
+            if artifact is not None
+            else None
+        ),
+        published_version_id=published.version_id,
     )
 
 
 def _can_see_answers(user: User, module: ContentModule) -> bool:
-    """Teachers/admins (and the owning teacher) see the answer key."""
-    if user.role in ("teacher", "admin"):
+    """Only admins and the teacher who owns the module see the answer key."""
+    if user.role == "admin":
         return True
-    return False
+    return user.role == "teacher" and module.created_by == user.id
 
 
 def create_module(
@@ -120,11 +219,33 @@ def list_modules(
     stmt = select(ContentModule).options(selectinload(ContentModule.questions))
     if only_mine:
         stmt = stmt.where(ContentModule.created_by == user.id)
+    elif user.role == "teacher":
+        # A teacher sees their own drafts plus other teachers' published work.
+        stmt = stmt.where(
+            or_(
+                ContentModule.created_by == user.id,
+                ContentModule.status == "published",
+            )
+        )
+    elif user.role != "admin":
+        # Learners only ever see published content.
+        stmt = stmt.where(ContentModule.status == "published")
     if status:
         stmt = stmt.where(ContentModule.status == status)
     stmt = stmt.order_by(ContentModule.created_at.desc())
-    include_answers = user.role in ("teacher", "admin")
-    return [_serialize(m, include_answers=include_answers) for m in db.scalars(stmt).all()]
+
+    out: list[ModuleOut] = []
+    for module in db.scalars(stmt).all():
+        include_answers = _can_see_answers(user, module)
+        if include_answers:
+            out.append(_serialize(module, include_answers=True))
+            continue
+        published = _published_content(db, module)
+        if published is None:
+            # A broken publication is unavailable, never the working draft.
+            continue
+        out.append(_serialize(module, include_answers=False, published=published))
+    return out
 
 
 def get_module(db: Session, module_id: int, *, user: User) -> ModuleOut:
@@ -138,36 +259,39 @@ def get_module(db: Session, module_id: int, *, user: User) -> ModuleOut:
 
     include_answers = _can_see_answers(user, module)
     if not include_answers and module.status != "published":
-        # Learners can only open published modules.
+        # Neither learners nor other teachers can open a private draft.
         raise HTTPException(status_code=404, detail="Module not found")
-    # Learners see the published snapshot, not the working draft.
-    if not include_answers and module.status == "published" and module.published_version_id:
-        from app.models.content_version import ContentModuleVersion
-        v = db.get(ContentModuleVersion, module.published_version_id)
-        if v is not None and v.module_id == module.id and v.artifact_json:
-            module.artifact_json = v.artifact_json
-    return _serialize(module, include_answers=include_answers)
+
+    # Non-owners see the frozen published snapshot, never the working draft.
+    if include_answers:
+        return _serialize(module, include_answers=True)
+    published = _published_content(db, module)
+    if published is None:
+        raise HTTPException(status_code=404, detail="Module not found")
+    return _serialize(module, include_answers=False, published=published)
 
 
 def set_status(db: Session, module_id: int, teacher: User, new_status: str) -> ModuleOut:
+    module = db.get(ContentModule, module_id)
+    if module is None or (module.created_by != teacher.id and teacher.role != "admin"):
+        raise HTTPException(status_code=404, detail="Module not found")
+
     from app.services import publishing_service
-    if new_status == "published":
-        module = publishing_service.publish(db, module_id, teacher)
-    elif new_status in ("draft", "pending"):
-        module = db.get(ContentModule, module_id)
-        if module is None or (module.created_by != teacher.id and teacher.role != "admin"):
-            raise HTTPException(status_code=404, detail="Module not found")
-        if module.status == "published":
-            module = publishing_service.unpublish(db, module_id, teacher)
+
+    try:
+        if new_status == "published":
+            module = publishing_service.publish(db, module_id, teacher)
+        elif new_status in ("draft", "pending"):
+            if module.status == "published":
+                module = publishing_service.unpublish(db, module_id, teacher)
+            else:
+                module.status = new_status
+                db.commit()
+                db.refresh(module)
         else:
             module.status = new_status
             db.commit()
             db.refresh(module)
-    else:
-        module = db.get(ContentModule, module_id)
-        if module is None or (module.created_by != teacher.id and teacher.role != "admin"):
-            raise HTTPException(status_code=404, detail="Module not found")
-        module.status = new_status
-        db.commit()
-        db.refresh(module)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     return _serialize(module, include_answers=True)

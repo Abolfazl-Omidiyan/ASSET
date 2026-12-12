@@ -10,8 +10,9 @@ import json
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
     DotEnvSettingsSource,
@@ -27,7 +28,9 @@ BASE_DIR = Path(__file__).resolve().parents[2]
 # pydantic-settings (<2.3) JSON-decodes ``list`` fields from the environment
 # *before* field validators run, so we bypass decoding for these and let the
 # validator below split the string.
-_CSV_LIST_FIELDS = frozenset({"cors_origins", "admin_emails", "ai_model_fallbacks"})
+_CSV_LIST_FIELDS = frozenset(
+    {"cors_origins", "admin_emails", "ai_model_fallbacks", "game_media_allowed_hosts"}
+)
 
 
 class _CsvListMixin:
@@ -81,6 +84,17 @@ class Settings(BaseSettings):
     # --- Login rate limiting (failed attempts per window) ---
     login_rate_limit: int = 10
     login_rate_window_s: int = 300
+
+    # --- Public game evaluation (per token/round/client) ---
+    # A correctness response is necessarily a small answer oracle; keep the
+    # per-round budget tight enough to make brute forcing impractical while
+    # leaving room for a retry after a dropped connection.
+    game_round_attempt_limit: int = 10
+    game_round_attempt_window_s: int = 300
+
+    # External hosts allowed to serve mini-game media. Empty means external
+    # game media is rejected; application-managed /public paths still work.
+    game_media_allowed_hosts: list[str] = []
 
     # --- Security ---
     secret_key: str = "dev-insecure-change-me"
@@ -202,7 +216,13 @@ class Settings(BaseSettings):
             file_secret_settings,
         )
 
-    @field_validator("cors_origins", "admin_emails", "ai_model_fallbacks", mode="before")
+    @field_validator(
+        "cors_origins",
+        "admin_emails",
+        "ai_model_fallbacks",
+        "game_media_allowed_hosts",
+        mode="before",
+    )
     @classmethod
     def _split_list(cls, value: object) -> object:
         """Accept either a JSON list or a comma-separated string."""
@@ -215,6 +235,45 @@ class Settings(BaseSettings):
                     return []
             return [item.strip() for item in stripped.split(",") if item.strip()]
         return value
+
+    @model_validator(mode="after")
+    def _validate_production_configuration(self) -> Settings:
+        if self.environment.strip().lower() != "production":
+            return self
+
+        problems: list[str] = []
+        if not self.database_url.startswith("postgresql"):
+            problems.append("DATABASE_URL must use PostgreSQL in production")
+        if (
+            len(self.secret_key.strip()) < 32
+            or self.secret_key == "dev-insecure-change-me"
+        ):
+            problems.append("SECRET_KEY must be a strong explicit value")
+        if not self.cookie_secure:
+            problems.append("COOKIE_SECURE must be true in production")
+        if not self.cors_origins:
+            problems.append("CORS_ORIGINS must list the production origin")
+        else:
+            for origin in self.cors_origins:
+                parsed = urlsplit(origin)
+                host = (parsed.hostname or "").lower()
+                if (
+                    parsed.scheme != "https"
+                    or not host
+                    or host in {"localhost", "127.0.0.1", "::1"}
+                ):
+                    problems.append(
+                        "CORS_ORIGINS must contain only explicit HTTPS production origins"
+                    )
+                    break
+        if self.debug:
+            problems.append("DEBUG must be false in production")
+
+        if problems:
+            raise ValueError(
+                "Invalid production configuration: " + "; ".join(problems)
+            )
+        return self
 
     @property
     def is_sqlite(self) -> bool:

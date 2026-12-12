@@ -101,22 +101,44 @@ async def test_admin_usage_rollup(client, admin_token):
 
 
 async def test_admin_can_moderate_module_status(client, admin_token, teacher_token):
-    # Teacher generates nothing here (agent off), so create a module directly.
+    # Teacher generates nothing here (agent off), so create a valid pending
+    # module with an initial version for the admin to publish.
     from app.db.session import SessionLocal
-    from app.models.content import ContentModule
+    from app.models.user import User
+    from app.schemas.agent import AgentPayload
+    from app.services import content_service
 
     db = SessionLocal()
     try:
-        module = ContentModule(
-            title="Admin moderation target",
+        teacher = db.query(User).filter(User.email == "teacher@test.io").one()
+        artifact = {
+            "type": "quiz",
+            "title": "Admin moderation target",
+            "questions": [
+                {
+                    "id": "1",
+                    "question": "q",
+                    "options": ["a", "b"],
+                    "answer": "a",
+                }
+            ],
+        }
+        module = content_service.create_module(
+            db,
+            teacher_id=teacher.id,
+            prompt="admin moderation",
             module_type="quiz",
             level="Beginner",
-            created_by=1,
+            payload=AgentPayload(
+                title="Admin moderation target",
+                text_response="body",
+                questions=[],
+                artifact=artifact,
+            ),
+            confidence=0.8,
             status="pending",
+            artifact=artifact,
         )
-        db.add(module)
-        db.commit()
-        db.refresh(module)
         module_id = module.id
     finally:
         db.close()

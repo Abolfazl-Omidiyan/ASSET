@@ -13,14 +13,15 @@ import json
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.agents.judge import judge_word_order
 from app.models.content import ContentModule, ModuleQuestion
+from app.models.content_version import ContentModuleVersion
 from app.models.practice import PracticeQuestion
 from app.models.user import User
 from app.schemas.agent import AgentPayload
 from app.schemas.progress import MasteryOut
 from app.schemas.quiz import GradeResult, PublicQuestion, PublicQuiz
-from app.agents.judge import judge_word_order
-from app.services import adaptive, progress_service
+from app.services import adaptive, progress_service, publication_snapshot
 from app.services.grading import (
     answers_match,
     is_word_order_attempt,
@@ -209,11 +210,18 @@ def grade_practice(
 
 
 def grade_module(
-    db: Session, learner: User, *, question_id: int, selected: str
+    db: Session,
+    learner: User,
+    *,
+    question_id: int,
+    selected: str,
+    published_version_id: int,
 ) -> GradeResult:
     question = db.get(ModuleQuestion, question_id)
     if question is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Question not found"
+        )
 
     module = db.get(ContentModule, question.module_id)
     if module is None or module.status != "published":
@@ -222,8 +230,41 @@ def grade_module(
             detail="Question is not available for practice",
         )
 
-    is_correct, accepted_alternative = _grade(selected, question.answer)
-    skill = question.skill or module.topic or module.module_type.title()
+    # Grade the version the learner displayed, never a newer draft. The
+    # published pointer is the only version a client may name.
+    if module.published_version_id != published_version_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Published version has changed",
+        )
+    version = db.get(ContentModuleVersion, published_version_id)
+    if version is None or version.module_id != module.id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Published version is unavailable",
+        )
+    snapshot = publication_snapshot.load_snapshot(version)
+    if snapshot is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Published version is unavailable",
+        )
+    published_question = next(
+        (row for row in snapshot.questions if row.id == question.id), None
+    )
+    if published_question is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Question not found"
+        )
+
+    is_correct, accepted_alternative = _grade(
+        selected, published_question.answer
+    )
+    skill = (
+        published_question.skill
+        or snapshot.topic
+        or snapshot.module_type.title()
+    )
     result = _finalize(
         db,
         learner,
@@ -233,12 +274,16 @@ def grade_module(
         module_id=module.id,
         module_question_id=question.id,
     )
+    # Module practice is learner-facing: correctness and progress are safe, but
+    # the stored answer key and explanation must never leave the server. (Chat
+    # practice keeps its post-answer feedback because the question belongs to
+    # that learner's own session.)
     return result.model_copy(
         update={
             "question_id": question.id,
             "source": "module",
-            "correct_answer": question.answer,
+            "correct_answer": "",
             "accepted_alternative": accepted_alternative,
-            "explanation": question.explanation,
+            "explanation": None,
         }
     )
