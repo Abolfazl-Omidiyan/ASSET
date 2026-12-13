@@ -1,12 +1,15 @@
 """Integration tests for ContentJob lifecycle with mocked generation."""
 from __future__ import annotations
+
 import time
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
+
 from app.agents.orchestrator import PipelineOutcome
-from app.schemas.agent import AgentPayload
 from app.agents.planner import ModulePlan
 from app.agents.verifier import VerificationResult
+from app.schemas.agent import AgentPayload
 from app.services import content_jobs_service
+
 
 def _fake_outcome(module_type):
     art_type = {"mini_app": "mini_app", "flashcard": "flashcard", "game": "game", "quiz": "quiz", "exam": "exam"}[module_type]
@@ -29,6 +32,32 @@ def test_job_completes_for_all_formats():
             st = content_jobs_service.job_status(job_id, 1)
             assert st["status"] == "done", (mt, st)
             assert st["module_id"] is not None
+
+def test_job_passes_selected_game_type_to_pipeline(monkeypatch):
+    seen: dict[str, str | None] = {}
+
+    def fake_build_module(**kwargs):
+        seen["game_type"] = kwargs.get("game_type")
+        return _fake_outcome("game")
+
+    monkeypatch.setattr("app.agents.orchestrator.build_module", fake_build_module)
+    snap = content_jobs_service.start_job(
+        teacher_id=1,
+        prompt="matching game",
+        level="Intermediate",
+        module_type="game",
+        game_type="vocab.word_matching",
+    )
+    job_id = snap["job_id"]
+    for _ in range(50):
+        st = content_jobs_service.job_status(job_id, 1)
+        if st and st["status"] in ("done", "error"):
+            break
+        time.sleep(0.1)
+    st = content_jobs_service.job_status(job_id, 1)
+    assert st["status"] == "done", st
+    assert seen["game_type"] == "vocab.word_matching"
+
 
 def test_job_fails_on_missing_artifact():
     bad = _fake_outcome("quiz")

@@ -232,6 +232,46 @@
   }
 }
 
+/* Skeleton shimmer used by the Agent Studio generation overlay. A narrow white
+   band sweeps across each bone with transform only, so it loops seamlessly and
+   stays cheap. The reduced-motion override below removes the sweep entirely. */
+@utility skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--color-surface-2);
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(
+      90deg,
+      transparent,
+      color-mix(in oklab, white 26%, transparent),
+      transparent
+    );
+    animation: skeleton-shimmer 2.2s ease-in-out infinite;
+  }
+}
+
+@keyframes skeleton-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* Native modal dialog backdrop: dim the page just enough for the glass
+   surface to read, without hiding the application context. */
+.generation-overlay {
+  height: 100%;
+  height: 100dvh;
+}
+
+.generation-overlay::backdrop {
+  background: rgb(15 23 42 / 0.22);
+}
+
 /* ---------------------------------------------------------------------------
    Rendered markdown
    ---------------------------------------------------------------------------
@@ -353,6 +393,11 @@
 
 /* Honor the OS "reduce motion" preference. */
 @media (prefers-reduced-motion: reduce) {
+  .skeleton-shimmer,
+  .skeleton-shimmer::after {
+    animation: none;
+  }
+
   *,
   *::before,
   *::after {

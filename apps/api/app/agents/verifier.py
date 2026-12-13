@@ -135,7 +135,13 @@ def _llm_review(payload: AgentPayload) -> list[VerificationIssue]:
     ]
 
 
-def verify(*, payload: AgentPayload, level: str, module_type: str) -> VerificationResult:
+def verify(
+    *,
+    payload: AgentPayload,
+    level: str,
+    module_type: str,
+    game_type: str | None = None,
+) -> VerificationResult:
     issues: list[VerificationIssue] = []
     repaired = False
     is_flashcard = module_type == "flashcard"
@@ -145,7 +151,9 @@ def verify(*, payload: AgentPayload, level: str, module_type: str) -> Verificati
         issues.append(VerificationIssue(severity="warning", message="Empty body text"))
 
     expected = expected_question_count(module_type)
-    if len(payload.questions) != expected:
+    # A selected V2 game carries its question surface in artifact rounds, not
+    # the legacy ModuleQuestion side channel.
+    if not (module_type == "game" and game_type) and len(payload.questions) != expected:
         issues.append(
             VerificationIssue(
                 severity="warning",
@@ -170,6 +178,25 @@ def verify(*, payload: AgentPayload, level: str, module_type: str) -> Verificati
         art = payload.artifact
         if not isinstance(art, dict) or art.get("type") != expected_artifact_type:
             issues.append(VerificationIssue(severity="error", message=f"Missing or invalid artifact of type {expected_artifact_type}"))
+        elif module_type == "game":
+            from app.games.game_specs import validate_game_content_for_type
+            from app.services.game_artifact_service import validate_game_artifact
+
+            try:
+                parsed = validate_game_artifact(art)
+                if game_type:
+                    if parsed.typed is None:
+                        raise ValueError(
+                            "Selected game type requires a V2 typed artifact"
+                        )
+                    validate_game_content_for_type(parsed.typed, game_type)
+            except ValueError as exc:
+                issues.append(
+                    VerificationIssue(
+                        severity="error",
+                        message=f"Invalid game artifact: {exc}",
+                    )
+                )
 
     # Mini-app-specific: the body must contain the required sections.
     if is_mini_app:
@@ -188,7 +215,7 @@ def verify(*, payload: AgentPayload, level: str, module_type: str) -> Verificati
 
     # Score: start at 1.0, penalize errors hard and warnings lightly.
     score = max(0.0, 1.0 - (0.35 * errors) - (0.06 * warnings))
-    if not payload.questions:
+    if not payload.questions and not (module_type == "game" and game_type):
         score = min(score, 0.4)
     score = round(min(0.99, score), 2)
 

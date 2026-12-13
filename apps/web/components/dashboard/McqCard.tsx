@@ -79,7 +79,11 @@ export default function McqCard({
       {evaluated && !pending && (
         <div className="mt-2 rounded-lg border border-border bg-surface p-2.5 text-[11px]">
           <p className={`mb-0.5 font-bold ${state?.correct ? "text-success" : "text-danger"}`}>
-            {state?.correct ? correctLabel : `❌ Incorrect. Correct answer: ${resolved || "—"}`}
+            {state?.correct
+              ? correctLabel
+              : resolved
+                ? `❌ Incorrect. Correct answer: ${resolved}`
+                : "❌ Incorrect."}
           </p>
           {state?.acceptedAlternative && (
             <p className="mt-1 text-success">

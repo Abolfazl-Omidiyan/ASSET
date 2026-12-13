@@ -46,6 +46,8 @@ jobs:
         run: pip install -r requirements/dev.txt
       - name: Migrations run on a fresh Postgres
         run: alembic upgrade head
+      - name: Migration metadata is consistent
+        run: alembic check
       - name: Tests (against Postgres)
         run: pytest
 
@@ -70,6 +72,8 @@ jobs:
         run: npm run lint
       - name: Typecheck
         run: npm run typecheck
+      - name: Tests
+        run: npm test
       - name: Build
         run: npm run build
 
@@ -79,6 +83,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+      - name: Build root production image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: false
+          tags: asset-release:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
       - name: Build API image
         uses: docker/build-push-action@v6
         with:

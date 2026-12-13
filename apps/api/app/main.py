@@ -7,6 +7,7 @@ Run from ``apps/api`` with:
 
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -23,6 +24,7 @@ from app.db.base import Base
 from app.db.session import engine
 
 configure_logging()
+logger = logging.getLogger("asset.health")
 
 
 @asynccontextmanager
@@ -116,10 +118,11 @@ def create_app() -> FastAPI:
         try:
             with engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
-        except Exception as exc:  # pragma: no cover - exercised via integration
+        except Exception:  # pragma: no cover - exercised via integration
+            logger.exception("Database readiness check failed")
             return JSONResponse(
                 status_code=503,
-                content={"status": "unavailable", "database": "down", "detail": str(exc)},
+                content={"status": "unavailable", "database": "down"},
             )
         return JSONResponse(
             status_code=200, content={"status": "ok", "database": "up"}

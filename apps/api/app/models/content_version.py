@@ -14,6 +14,8 @@ class ContentModuleVersion(Base):
     module_id: Mapped[int] = mapped_column(Integer, ForeignKey("content_modules.id", ondelete="CASCADE"), nullable=False, index=True)
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     artifact_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Immutable learner-visible metadata/question snapshot (Phase 1D).
+    snapshot_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_by: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)

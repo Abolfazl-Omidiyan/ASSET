@@ -20,10 +20,16 @@ import {
 
 import { api, ApiError, type ContentModule, type GenerationBrief, type ClarificationQuestion, type EditPreviewResponse } from '@/lib/api';
 import { isAuthenticated, getUser } from '@/lib/auth';
+import { PLAYABLE_GAMES } from '@/lib/playableGames';
+import {
+  buildTeacherStudioGenerationRequest,
+  shouldShowGameTypeSelector,
+} from '@/lib/teacherStudioRequest';
 import AppShell from '@/components/layout/AppShell';
 import { Card, CardHeader } from '@/components/ui/Card';
 import { MiniAppChart } from "@/components/dashboard/MiniAppChart";
 import { ArtifactRenderer } from "@/components/studio/ArtifactRenderer";
+import { GenerationOverlay } from "@/components/studio/GenerationOverlay";
 import { TextAreaField, SelectField } from '@/components/ui/Field';
 import Button from '@/components/ui/Button';
 import Badge from '@/components/ui/Badge';
@@ -63,10 +69,12 @@ const PIPELINE = [
 export default function TeacherStudioPage() {
   const [prompt, setPrompt] = useState('');
   const [moduleType, setModuleType] = useState('quiz');
+  const [gameType, setGameType] = useState<string>(PLAYABLE_GAMES[0].id);
   const [level, setLevel] = useState('Intermediate');
   const [listenLength, setListenLength] = useState('any');
   const [listenSubject, setListenSubject] = useState('any');
   const [loading, setLoading] = useState(false);
+  const [generatingType, setGeneratingType] = useState('quiz');
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<ContentModule | null>(null);
@@ -174,6 +182,9 @@ export default function TeacherStudioPage() {
     const lvl = overrides?.level ?? level;
     if (!p) return;
 
+    // Pin the skeleton variant to the format actually sent to the pipeline,
+    // which can differ from the form state when the approved brief is used.
+    setGeneratingType(mt);
     setLoading(true);
     setError('');
     setResult(null);
@@ -182,19 +193,21 @@ export default function TeacherStudioPage() {
 
     try {
       let job: { job_id: string; status: string; progress: number; stage: string };
+      const generationRequest = buildTeacherStudioGenerationRequest({
+        prompt: p,
+        moduleType: mt,
+        level: lvl,
+        gameType,
+        listenLength,
+        listenSubject,
+      });
       try {
-        job = await api.content.generateBatchStart({
-          prompt: p,
-          module_type: mt,
-          level: lvl,
-          length: (moduleType === 'listening' || moduleType === 'video') ? listenLength : null,
-          subject: (moduleType === 'listening' || moduleType === 'reading' || moduleType === 'video') ? listenSubject : null,
-        });
+        job = await api.content.generateBatchStart(generationRequest);
       } catch (err) {
         // Old builds (or a mid-deploy rotation) don't have the batch endpoint:
         // fall back to the synchronous pipeline so the teacher isn't blocked.
         if (err instanceof ApiError && err.status === 404) {
-          const created = await api.content.generate({ prompt: p, module_type: mt, level: lvl });
+          const created = await api.content.generate(generationRequest);
           setResult(created);
           return;
         }
@@ -269,6 +282,13 @@ export default function TeacherStudioPage() {
 
   return (
     <AppShell active="studio">
+      {loading && (
+        <GenerationOverlay
+          moduleType={generatingType}
+          stageText={stageText}
+          progress={progress}
+        />
+      )}
       <PageHeader
         className="mb-6"
         title="Agent Studio"
@@ -345,6 +365,18 @@ export default function TeacherStudioPage() {
                   <option value="flashcard">Flashcards (spaced repetition)</option>
                   <option value="mini_app">Interactive Mini-App (graph + task + feedback)</option>
                 </SelectField>
+                {shouldShowGameTypeSelector(moduleType) && (
+                  <SelectField
+                    id="studio-game-type"
+                    label="Mini-game"
+                    value={gameType}
+                    onChange={(e) => setGameType(e.target.value)}
+                  >
+                    {PLAYABLE_GAMES.map((game) => (
+                      <option key={game.id} value={game.id}>{game.name}</option>
+                    ))}
+                  </SelectField>
+                )}
                 <SelectField
                   id="studio-level"
                   label="Target level"
@@ -476,23 +508,6 @@ export default function TeacherStudioPage() {
             </Card>
           )}
 
-          {loading && (
-            <Card className="space-y-5 p-6">
-              <div className="flex items-center gap-3">
-                <IconTile tone="brand">
-                  <Sparkles className="h-5 w-5 animate-pulse" aria-hidden="true" />
-                </IconTile>
-                <div>
-                  <p className="text-sm font-bold text-foreground">The agent is working</p>
-                  <p className="mt-0.5 text-[11px] text-muted">
-                    {stageText || 'Drafting the body, then writing and checking the questions…'}
-                  </p>
-                </div>
-              </div>
-              <ProgressBar value={progress} tone="brand" label="Pipeline" hint="Planner → Generator → Verifier" />
-            </Card>
-          )}
-
           {result && (
             <Card className="p-6">
               <div className="flex flex-wrap items-start justify-between gap-4">
@@ -609,7 +624,7 @@ export default function TeacherStudioPage() {
                {result.artifact && (
                  <div className="mt-6 space-y-4">
                    <h4 className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted">Structured artifact</h4>
-                   <ArtifactRenderer artifact={result.artifact} moduleType={result.module_type} />
+                   <ArtifactRenderer artifact={result.artifact} moduleType={result.module_type} mode="owner_preview" />
                  </div>
                )}
 
@@ -664,7 +679,7 @@ export default function TeacherStudioPage() {
                   {editPreview && (
                     <div className="space-y-2">
                       <div className="text-xs text-muted">{editPreview.change_summary}</div>
-                      <ArtifactRenderer artifact={editPreview.proposed_artifact} moduleType={result.module_type} />
+                      <ArtifactRenderer artifact={editPreview.proposed_artifact} moduleType={result.module_type} mode="owner_preview" />
                     </div>
                   )}
                 </div>

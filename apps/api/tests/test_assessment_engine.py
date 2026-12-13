@@ -30,8 +30,13 @@ async def test_assessment_lifecycle(client):
         share = db.get(ContentModule, module_id).share_token
     # learner
     ltoken = await _signup(client, "l1@x.io", "learner")
-    # start attempt
-    r = await client.post(f"/api/v1/content/public/activities/{share}/attempts", headers={"Authorization": f"Bearer {ltoken}"})
+    # start attempt against the version the learner was shown
+    activity = await client.get(f"/api/v1/content/public/activities/{share}")
+    r = await client.post(
+        f"/api/v1/content/public/activities/{share}/attempts",
+        headers={"Authorization": f"Bearer {ltoken}"},
+        json={"published_version_id": activity.json()["published_version_id"]},
+    )
     assert r.status_code == 200
     attempt_id = r.json()["attempt_id"]
     # submit correct

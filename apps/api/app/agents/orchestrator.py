@@ -545,6 +545,7 @@ def build_module(
     prompt: str,
     level: str,
     module_type: str,
+    game_type: str | None = None,
     on_step: StepCallback | None = None,
 ) -> PipelineOutcome:
     """Run Planner → Generator → Verifier, regenerating once if rejected."""
@@ -581,6 +582,7 @@ def build_module(
             prompt=prompt,
             level=level,
             module_type=module_type,
+            game_type=game_type,
             extra_guidance=extra_guidance,
         )
         steps += 1
@@ -594,7 +596,12 @@ def build_module(
         )
 
         started = time.perf_counter()
-        verification = verifier.verify(payload=payload, level=level, module_type=module_type)
+        verification = verifier.verify(
+            payload=payload,
+            level=level,
+            module_type=module_type,
+            game_type=game_type,
+        )
         steps += 1
         emit(
             "verify",

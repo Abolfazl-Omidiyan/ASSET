@@ -9,6 +9,7 @@ import pytest
 from app.db.session import SessionLocal
 from app.models.content import ContentModule, ModuleQuestion
 from app.models.user import User
+from app.services import publishing_service, version_service
 
 API = "/api/v1"
 pytestmark = pytest.mark.anyio
@@ -26,13 +27,28 @@ def _seed_published_module(*, owner_email: str, n_questions: int = 2) -> int:
     db = SessionLocal()
     try:
         owner = db.query(User).filter(User.email == owner_email).one()
+        artifact = {
+            "type": "quiz",
+            "title": "Travel Quiz",
+            "questions": [
+                {
+                    "id": str(i + 1),
+                    "question": f"Question {i + 1}?",
+                    "options": [f"right{i}", f"wrong{i}"],
+                    "answer": f"right{i}",
+                    "explanation": "because",
+                }
+                for i in range(n_questions)
+            ],
+        }
         module = ContentModule(
             title="Travel Quiz",
             module_type="quiz",
             level="Beginner",
             body="Body",
             confidence=0.9,
-            status="published",
+            status="pending",
+            artifact_json=json.dumps(artifact),
             created_by=owner.id,
         )
         db.add(module)
@@ -50,6 +66,10 @@ def _seed_published_module(*, owner_email: str, n_questions: int = 2) -> int:
                 )
             )
         db.commit()
+        version_service.create_version(
+            db, module.id, module.artifact_json, created_by=owner.id
+        )
+        publishing_service.publish(db, module.id, owner)
         return module.id
     finally:
         db.close()
@@ -121,7 +141,12 @@ async def test_full_classroom_loop(client, teacher_token, learner_token):
     module = (await client.get(f"{API}/content/{module_id}", headers=h_teacher)).json()
     for q in module["questions"]:
         res = await client.post(
-            f"{API}/quiz/modules/{q['id']}/answer", json={"selected": q["answer"]}, headers=h_learner
+            f"{API}/quiz/modules/{q['id']}/answer",
+            json={
+                "selected": q["answer"],
+                "published_version_id": module["published_version_id"],
+            },
+            headers=h_learner,
         )
         assert res.json()["is_correct"] is True
 
@@ -232,7 +257,12 @@ async def test_analytics_flags_at_risk_learners(client, teacher_token):
     for q in module["questions"]:
         wrong = next(o for o in q["options"] if o != q["answer"])
         await client.post(
-            f"{API}/quiz/modules/{q['id']}/answer", json={"selected": wrong}, headers=h_learner
+            f"{API}/quiz/modules/{q['id']}/answer",
+            json={
+                "selected": wrong,
+                "published_version_id": module["published_version_id"],
+            },
+            headers=h_learner,
         )
 
     data = (await client.get(f"{API}/classes/{classroom['id']}/analytics", headers=h_teacher)).json()

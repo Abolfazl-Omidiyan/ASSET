@@ -28,6 +28,29 @@ async def test_readiness_probe_reports_db_up(client):
     assert res.json() == {"status": "ok", "database": "up"}
 
 
+async def test_readiness_failure_is_generic_and_logged(
+    client, monkeypatch, caplog
+):
+    class BrokenConnection:
+        def __enter__(self):
+            raise RuntimeError("postgresql://user:supersecret@db.internal/asset")
+
+        def __exit__(self, *args):
+            return False
+
+    class BrokenEngine:
+        def connect(self):
+            return BrokenConnection()
+
+    monkeypatch.setattr("app.main.engine", BrokenEngine())
+    with caplog.at_level("ERROR", logger="asset.health"):
+        res = await client.get("/health/ready")
+    assert res.status_code == 503
+    assert res.json() == {"status": "unavailable", "database": "down"}
+    assert "supersecret" not in res.text
+    assert "supersecret" in caplog.text
+
+
 async def test_health_exposes_no_secrets(client):
     body = (await client.get("/health")).json()
     assert body["status"] == "ok"

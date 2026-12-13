@@ -3,15 +3,24 @@
 from __future__ import annotations
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.agents import moderation, orchestrator
 from app.agents.providers import is_configured
+from app.games.game_specs import get_playable_game_spec
+from app.core import cache
 from app.core.deps import get_current_user, get_db, require_role
 from app.core.config import settings
 from app.models.user import User
 from app.schemas.content import (
+    AssessmentAttemptOut,
+    AssessmentResultOut,
+    AssessmentStartOut,
+    AssessmentStartRequest,
+    AssessmentSubmitRequest,
+    GameRoundResult,
+    GameRoundSubmission,
     GenerateBatchStartOut,
     GenerateBatchStatusOut,
     GenerateContentRequest,
@@ -32,11 +41,26 @@ from app.schemas.editing import (
 from app.services import (
     content_jobs_service,
     content_service,
+    game_service,
     listening_service,
     observability,
 )
+from app.services.artifact_projection import learner_safe_artifact
 
 router = APIRouter(prefix="/content", tags=["content"])
+
+
+def _validate_game_selection(payload: GenerateContentRequest) -> None:
+    if payload.game_type and payload.module_type != "game":
+        raise HTTPException(
+            status_code=400, detail="game_type is only valid for game modules"
+        )
+    if payload.module_type == "game" and payload.game_type:
+        if get_playable_game_spec(payload.game_type) is None:
+            raise HTTPException(
+                status_code=400,
+                detail="This game type is not supported for generation yet",
+            )
 
 
 @router.post(
@@ -55,6 +79,7 @@ def generate_content_batch(
     and the browser spun forever (figure 11). The job answers immediately; the
     client polls `/generate/batch/{job_id}` for stage progress and the module.
     """
+    _validate_game_selection(payload)
     if not is_configured():
         raise HTTPException(
             status_code=503,
@@ -72,6 +97,7 @@ def generate_content_batch(
         module_type=payload.module_type,
         length=payload.length,
         subject=payload.subject,
+        game_type=payload.game_type,
     )
     return GenerateBatchStartOut(
         job_id=job["job_id"], status=job["status"], progress=job["progress"], stage=job["stage"]
@@ -132,6 +158,7 @@ def generate_content(
     db: Session = Depends(get_db),
 ) -> ModuleOut:
     """Run the Planner → Generator → Verifier pipeline and persist the module."""
+    _validate_game_selection(payload)
     if payload.module_type == "listening":
         # Curated audio card: the listening agent assembles it from the
         # verified public-domain catalog — deterministic, auditable, and free
@@ -201,6 +228,7 @@ def generate_content(
         prompt=payload.prompt,
         level=payload.level,
         module_type=payload.module_type,
+        game_type=payload.game_type,
         on_step=observability.step_recorder(db, user_id=teacher.id, flow="content"),
     )
 
@@ -330,100 +358,182 @@ def unpublish_module(module_id: int, teacher: User = Depends(require_role("teach
     return content_service._serialize(module, include_answers=True)
 
 @router.get("/{module_id}/share")
-def get_share(module_id: int, teacher: User = Depends(require_role("teacher", "admin")), db: Session = Depends(get_db)):
+def get_share(module_id: int, response: Response, teacher: User = Depends(require_role("teacher", "admin")), db: Session = Depends(get_db)):
     module = db.get(__import__("app.models.content", fromlist=["ContentModule"]).ContentModule, module_id)
     if module is None or (module.created_by != teacher.id and teacher.role != "admin"):
         raise HTTPException(status_code=404, detail="Module not found")
     if module.status != "published" or not module.share_token:
         raise HTTPException(status_code=400, detail="Module is not published")
+    response.headers["Cache-Control"] = "no-store"
     return {"share_token": module.share_token, "published_version_id": module.published_version_id}
 
 def _sanitize_artifact(artifact, module_type):
-    if not isinstance(artifact, dict):
-        return None
-    art = dict(artifact)
-    # Remove confidential fields for quizzes/exams
-    if module_type in ("quiz", "exam") or art.get("type") in ("quiz", "exam"):
-        def strip(q):
-            if isinstance(q, dict):
-                q = dict(q)
-                q.pop("answer", None)
-                q.pop("explanation", None)
-                q.pop("scoring", None)
-                return q
-            return q
-        if "questions" in art and isinstance(art["questions"], list):
-            art["questions"] = [strip(q) for q in art["questions"]]
-        if "sections" in art and isinstance(art["sections"], list):
-            for s in art["sections"]:
-                if isinstance(s, dict) and "questions" in s and isinstance(s["questions"], list):
-                    s["questions"] = [strip(q) for q in s["questions"]]
-    return art
+    """Public wrapper for the shared learner-safe artifact projection."""
+    return learner_safe_artifact(artifact, module_type)
 
 @router.get("/public/activities/{token}", response_model=PublicActivityResponse)
-def public_activity(token: str, db: Session = Depends(get_db), response: Response = None):
-    from app.models.content import ContentModule
-    from app.models.content_version import ContentModuleVersion
-    module = db.query(ContentModule).filter(ContentModule.share_token == token).first()
-    if module is None or module.status != "published" or not module.published_version_id:
+def public_activity(token: str, response: Response, db: Session = Depends(get_db)):
+    published = content_service._published_content_by_token(db, token)
+    if published is None:
         raise HTTPException(status_code=404, detail="Activity not found")
-    v = db.get(ContentModuleVersion, module.published_version_id)
-    if v is None or v.module_id != module.id:
-        raise HTTPException(status_code=404, detail="Activity not found")
-    artifact = None
-    if v.artifact_json:
-        try:
-            artifact = _sanitize_artifact(json.loads(v.artifact_json), module.module_type)
-        except Exception:
-            artifact = None
-    if response is not None:
-        response.headers["Cache-Control"] = "no-store"
+    snapshot = published.snapshot
+    response.headers["Cache-Control"] = "no-store"
     return PublicActivityResponse(
-        title=module.title,
-        module_type=module.module_type,
-        level=module.level,
-        body=module.body,
-        summary=module.summary,
-        artifact=artifact,
+        title=snapshot.title,
+        module_type=snapshot.module_type,
+        level=snapshot.level,
+        body=snapshot.body,
+        summary=snapshot.summary,
+        artifact=(
+            _sanitize_artifact(published.artifact, snapshot.module_type)
+            if published.artifact is not None
+            else None
+        ),
+        published_version_id=published.version_id,
     )
 
-@router.post("/public/activities/{token}/attempts")
-def start_assessment_attempt(token: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    from app.services import assessment_service
+@router.post(
+    "/public/activities/{token}/game/rounds/{round_index}/submit",
+    response_model=GameRoundResult,
+)
+def submit_game_round(
+    token: str,
+    round_index: int,
+    payload: GameRoundSubmission,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> GameRoundResult:
+    """Evaluate one game answer against the published, server-held key.
+
+    The share token is the capability (matching the public activity GET), so
+    anonymous classroom use keeps working. The response never contains the
+    expected answer: it only reports whether this attempt earned the round.
+    """
     try:
-        attempt = assessment_service.start_attempt(db, token, user.id)
+        loaded = game_service.load_published_game_round(
+            db, token, round_index, payload.published_version_id
+        )
+    except game_service.GameVersionChanged:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Game version is no longer available",
+        )
+    except game_service.GameUnavailable:
+        # Unknown token, unpublished module and invalid round are deliberately
+        # indistinguishable so the endpoint cannot be used to probe drafts.
+        raise HTTPException(status_code=404, detail="Activity or round not found")
+
+    client = request.client.host if request.client else "unknown"
+    limit_key = f"game_round:{token}:{round_index}:{client}"
+    if cache.is_limited(limit_key, settings.game_round_attempt_limit):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many attempts for this round.",
+        )
+    cache.increment(limit_key, settings.game_round_attempt_window_s)
+
+    evaluation = game_service.evaluate_answer(loaded, payload.answer)
+    response.headers["Cache-Control"] = "no-store"
+    return GameRoundResult(
+        round_index=round_index,
+        is_correct=evaluation.is_correct,
+        points_awarded=evaluation.points_awarded,
+        total_rounds=loaded.total_rounds,
+    )
+
+
+def _assessment_attempt_out(attempt) -> AssessmentAttemptOut:
+    result = None
+    if attempt.result_json:
+        try:
+            result = AssessmentResultOut.model_validate(json.loads(attempt.result_json))
+        except ValueError:
+            result = None
+    return AssessmentAttemptOut(
+        attempt_id=attempt.id,
+        status=attempt.status,
+        score=attempt.score,
+        result=result,
+    )
+
+
+@router.post("/public/activities/{token}/attempts", response_model=AssessmentStartOut)
+def start_assessment_attempt(
+    token: str,
+    payload: AssessmentStartRequest,
+    response: Response,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AssessmentStartOut:
+    from app.services import assessment_service
+
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        attempt = assessment_service.start_attempt(
+            db, token, user.id, payload.published_version_id
+        )
+    except assessment_service.StalePublishedVersion as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return {"attempt_id": attempt.id, "status": attempt.status, "published_version_id": attempt.published_version_id}
+    return AssessmentStartOut(
+        attempt_id=attempt.id,
+        status=attempt.status,
+        published_version_id=attempt.published_version_id,
+    )
 
-@router.post("/assessment-attempts/{attempt_id}/submit")
-def submit_assessment(attempt_id: int, payload: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+
+@router.post(
+    "/assessment-attempts/{attempt_id}/submit", response_model=AssessmentAttemptOut
+)
+def submit_assessment(
+    attempt_id: int,
+    payload: AssessmentSubmitRequest,
+    response: Response,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AssessmentAttemptOut:
     from app.services import assessment_service
-    answers = payload.get("answers", []) if isinstance(payload, dict) else []
+
+    response.headers["Cache-Control"] = "no-store"
+    answers = [answer.model_dump() for answer in payload.answers]
     try:
         attempt = assessment_service.submit_attempt(db, attempt_id, user.id, answers)
+    except assessment_service.AttemptNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return {"attempt_id": attempt.id, "status": attempt.status, "score": attempt.score, "result": (json.loads(attempt.result_json) if attempt.result_json else None)}
+    return _assessment_attempt_out(attempt)
 
-@router.get("/assessment-attempts/{attempt_id}")
-def get_assessment(attempt_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+
+@router.get("/assessment-attempts/{attempt_id}", response_model=AssessmentAttemptOut)
+def get_assessment(
+    attempt_id: int,
+    response: Response,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AssessmentAttemptOut:
     from app.services import assessment_service
+
+    response.headers["Cache-Control"] = "no-store"
     try:
         attempt = assessment_service.get_attempt(db, attempt_id, user.id)
-    except ValueError as exc:
+    except assessment_service.AttemptNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc))
-    result = json.loads(attempt.result_json) if attempt.result_json else None
-    return {"attempt_id": attempt.id, "status": attempt.status, "score": attempt.score, "result": result}
+    return _assessment_attempt_out(attempt)
 
 @router.get("", response_model=list[ModuleOut])
 def list_content(
+    response: Response,
     status_filter: str | None = None,
     mine: bool = False,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[ModuleOut]:
-    # Learners only ever see published modules; teachers see everything.
+    response.headers["Cache-Control"] = "no-store"
+    # Learners only ever see published modules; teachers see their own folders
+    # (all statuses) plus other teachers' published modules.
     effective_status = status_filter
     only_mine = mine and current_user.role in ("teacher", "admin")
     if current_user.role == "learner":
@@ -436,9 +546,11 @@ def list_content(
 @router.get("/{module_id}", response_model=ModuleOut)
 def get_content(
     module_id: int,
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ModuleOut:
+    response.headers["Cache-Control"] = "no-store"
     return content_service.get_module(db, module_id, user=current_user)
 
 
