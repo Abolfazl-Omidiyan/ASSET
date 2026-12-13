@@ -14,6 +14,7 @@ from app.api.v1.routers import (
     listening,
     progress,
     quiz,
+    studio,
     users,
 )
 
@@ -23,6 +24,7 @@ api_router.include_router(users.router)
 api_router.include_router(chat.router)
 api_router.include_router(agents.router)
 api_router.include_router(content.router)
+api_router.include_router(studio.router)
 api_router.include_router(quiz.router)
 api_router.include_router(classroom.router)
 api_router.include_router(progress.router)

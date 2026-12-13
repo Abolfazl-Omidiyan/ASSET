@@ -20,6 +20,8 @@ from app.models.iteration import (
 from app.models.observability import AgentRun
 from app.models.practice import PracticeQuestion
 from app.models.progress import AgentMemory, Attempt, LearnerAgentMemory, SkillMastery
+from app.models.studio_job import StudioJob, StudioJobEvent
+from app.models.studio_project import StudioProject
 from app.models.user import User
 
 __all__ = [
@@ -44,4 +46,7 @@ __all__ = [
     "EvalRun",
     "FeedbackEvent",
     "ImprovementProposal",
+    "StudioProject",
+    "StudioJob",
+    "StudioJobEvent",
 ]

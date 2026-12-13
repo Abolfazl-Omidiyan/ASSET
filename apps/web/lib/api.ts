@@ -233,6 +233,7 @@ export interface GradeResult {
 }
 
 export interface ChatMessage {
+  id?: number | null;
   sender: string;
   text: string;
   created_at?: string | null;
@@ -354,6 +355,79 @@ export interface ContentModule {
   current_version_id?: number | null;
   published_version_id?: number | null;
   share_token?: string | null;
+}
+
+/** Persistent AI Studio project linked to one content module and chat session. */
+export interface StudioProject {
+  id: number;
+  owner_id: number;
+  content_module_id: number | null;
+  chat_session_id: string;
+  title: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StudioMessage {
+  id: number;
+  sender: string;
+  text: string;
+  created_at?: string | null;
+}
+
+export interface StudioVersion {
+  id: number;
+  version_number: number;
+  description: string | null;
+  created_at: string;
+  is_current: boolean;
+  is_published: boolean;
+  origin: string;
+  job_id?: string | null;
+  job_status?: string | null;
+}
+
+export interface StudioVersionDetail extends StudioVersion {
+  module_id: number;
+  module_type: string;
+  artifact: Record<string, unknown> | null;
+}
+
+export interface StudioVersionRestore {
+  module_id: number;
+  previous_version_id: number;
+  new_version_id: number;
+  new_version_number: number;
+  artifact: Record<string, unknown> | null;
+}
+
+export interface StudioJob {
+  id: string;
+  project_id: number;
+  owner_id: number;
+  user_message_id: number;
+  job_type: string;
+  status: string;
+  idempotency_key: string;
+  base_module_id: number | null;
+  base_version_id: number | null;
+  result_module_id: number | null;
+  result_version_id: number | null;
+  error_code: string | null;
+  error_message: string | null;
+  attempt_count: number;
+  created_at: string;
+  updated_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface StudioProjectInput {
+  title: string;
+  content_module_id?: number | null;
+  chat_session_id?: string | null;
+  status?: string;
 }
 
 /** Agent Studio background pipeline job (poll shape). */
@@ -731,12 +805,22 @@ export interface ConversationMessage {
 }
 
 export interface StreamHandlers {
-  onStatus?: (text: string) => void;
-  onDelta?: (text: string) => void;
+  onStatus?: (text: string, data?: Record<string, unknown>) => void;
+  onDelta?: (text: string, data?: Record<string, unknown>) => void;
   onQuiz?: (quiz: PublicQuiz) => void;
   onPlan?: (plan: LessonPlanInfo) => void;
+  onClarification?: (data: Record<string, unknown>) => void;
+  onArtifact?: (data: Record<string, unknown>) => void;
+  onVersion?: (data: Record<string, unknown>) => void;
+  onPreviewReady?: (data: Record<string, unknown>) => void;
+  onEvent?: (event: string, data: Record<string, unknown>) => void;
+  onEventId?: (eventId: string) => void;
   onDone?: (text: string) => void;
-  onError?: (message: string, code?: string) => void;
+  onError?: (
+    message: string,
+    code?: string,
+    data?: Record<string, unknown>,
+  ) => void;
 }
 
 /** One stage of a teacher lesson plan (chat plan card). */
@@ -788,6 +872,7 @@ async function streamRequest(
   path: string,
   body: unknown,
   handlers: StreamHandlers,
+  options: { lastEventId?: string } = {},
 ): Promise<void> {
   const tokens = getTokens();
   const controller = new AbortController();
@@ -817,6 +902,7 @@ async function streamRequest(
       headers: {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
+        ...(options.lastEventId ? { "Last-Event-ID": options.lastEventId } : {}),
         ...(tokens?.access_token ? { Authorization: `Bearer ${tokens.access_token}` } : {}),
       },
       body: JSON.stringify(body),
@@ -859,9 +945,11 @@ async function streamRequest(
       buffer = frames.pop() ?? "";
       for (const frame of frames) {
         let eventName = "message";
+        let eventId = "";
         let dataLine = "";
         for (const line of frame.split("\n")) {
           if (line.startsWith("event:")) eventName = line.slice(6).trim();
+          else if (line.startsWith("id:")) eventId = line.slice(3).trim();
           else if (line.startsWith("data:")) dataLine += line.slice(5).trim();
         }
         if (!dataLine) continue;
@@ -871,10 +959,14 @@ async function streamRequest(
         } catch {
           continue;
         }
-        if (eventName === "status") handlers.onStatus?.(String(data.text ?? ""));
-        else if (eventName === "delta") handlers.onDelta?.(String(data.text ?? ""));
+        if (eventName === "status") handlers.onStatus?.(String(data.text ?? ""), data);
+        else if (eventName === "delta") handlers.onDelta?.(String(data.text ?? ""), data);
         else if (eventName === "quiz") handlers.onQuiz?.(data as unknown as PublicQuiz);
         else if (eventName === "plan") handlers.onPlan?.(data as unknown as LessonPlanInfo);
+        else if (eventName === "clarification") handlers.onClarification?.(data);
+        else if (eventName === "artifact") handlers.onArtifact?.(data);
+        else if (eventName === "version") handlers.onVersion?.(data);
+        else if (eventName === "preview_ready") handlers.onPreviewReady?.(data);
         else if (eventName === "done") {
           sawTerminator = true;
           handlers.onDone?.(String(data.text ?? ""));
@@ -883,8 +975,11 @@ async function streamRequest(
           handlers.onError?.(
             String(data.detail ?? "Agent error"),
             data.code as string | undefined,
+            data,
           );
         }
+        handlers.onEvent?.(eventName, data);
+        if (eventId) handlers.onEventId?.(eventId);
       }
     }
 
@@ -1067,6 +1162,86 @@ export const api = {
       return request<{ level: string; message: string }>(
         `${API}/users/proficiency-test/score`,
         { method: "POST", body: { answers } },
+      );
+    },
+  },
+
+  // --- persistent AI Studio projects ---
+  studio: {
+    projects(): Promise<StudioProject[]> {
+      return request<StudioProject[]>(`${API}/studio/projects`);
+    },
+    project(projectId: number): Promise<StudioProject> {
+      return request<StudioProject>(`${API}/studio/projects/${projectId}`);
+    },
+    createProject(input: StudioProjectInput): Promise<StudioProject> {
+      return request<StudioProject>(`${API}/studio/projects`, {
+        method: "POST",
+        body: input,
+      });
+    },
+    updateProject(projectId: number, input: Partial<StudioProjectInput>): Promise<StudioProject> {
+      return request<StudioProject>(`${API}/studio/projects/${projectId}`, {
+        method: "PATCH",
+        body: input,
+      });
+    },
+    deleteProject(projectId: number): Promise<void> {
+      return request<void>(`${API}/studio/projects/${projectId}`, {
+        method: "DELETE",
+      });
+    },
+    messages(projectId: number): Promise<ChatMessage[]> {
+      return request<ChatMessage[]>(`${API}/studio/projects/${projectId}/messages`);
+    },
+    sendMessage(projectId: number, text: string): Promise<StudioMessage> {
+      return request<StudioMessage>(`${API}/studio/projects/${projectId}/messages`, {
+        method: "POST",
+        body: { text },
+      });
+    },
+    versions(projectId: number): Promise<StudioVersion[]> {
+      return request<StudioVersion[]>(`${API}/studio/projects/${projectId}/versions`);
+    },
+    version(projectId: number, versionId: number): Promise<StudioVersionDetail> {
+      return request<StudioVersionDetail>(
+        `${API}/studio/projects/${projectId}/versions/${versionId}`,
+      );
+    },
+    restoreVersion(projectId: number, versionId: number): Promise<StudioVersionRestore> {
+      return request<StudioVersionRestore>(
+        `${API}/studio/projects/${projectId}/versions/${versionId}/restore`,
+        { method: "POST" },
+      );
+    },
+    activeJob(projectId: number): Promise<StudioJob | null> {
+      return request<StudioJob | null>(`${API}/studio/projects/${projectId}/jobs/active`);
+    },
+    job(jobId: string): Promise<StudioJob> {
+      return request<StudioJob>(`${API}/studio/jobs/${encodeURIComponent(jobId)}`);
+    },
+    streamMessage(
+      projectId: number,
+      text: string,
+      handlers: StreamHandlers,
+      idempotencyKey?: string,
+    ): Promise<void> {
+      return streamRequest(
+        `${API}/studio/projects/${projectId}/stream`,
+        { text, idempotency_key: idempotencyKey ?? null },
+        handlers,
+      );
+    },
+    streamJob(
+      jobId: string,
+      handlers: StreamHandlers,
+      lastEventId?: string,
+    ): Promise<void> {
+      return streamRequest(
+        `${API}/studio/jobs/${encodeURIComponent(jobId)}/stream`,
+        {},
+        handlers,
+        { lastEventId },
       );
     },
   },

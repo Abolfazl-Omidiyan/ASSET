@@ -81,6 +81,11 @@ class Settings(BaseSettings):
     # --- Redis (optional: cache, rate-limit). Empty => in-process fallback. ---
     redis_url: str = ""
 
+    # --- Durable AI Studio jobs ---
+    studio_job_lease_seconds: int = 900
+    studio_job_heartbeat_seconds: int = 30
+    studio_job_stream_timeout_seconds: int = 900
+
     # --- Login rate limiting (failed attempts per window) ---
     login_rate_limit: int = 10
     login_rate_window_s: int = 300
