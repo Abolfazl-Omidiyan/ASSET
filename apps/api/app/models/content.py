@@ -34,8 +34,24 @@ class ContentModule(Base):
     status: Mapped[str] = mapped_column(String(30), default="draft", nullable=False)  # draft|pending|published
     # Structured, format-specific artifact (JSON). Nullable for legacy rows.
     artifact_json: Mapped[str | None] = mapped_column(Text, nullable=True)
-    current_version_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("content_module_versions.id", use_alter=True), nullable=True)
-    published_version_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("content_module_versions.id", use_alter=True), nullable=True)
+    current_version_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "content_module_versions.id",
+            name="fk_content_modules_current_version_id",
+            use_alter=True,
+        ),
+        nullable=True,
+    )
+    published_version_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "content_module_versions.id",
+            name="fk_content_modules_published_version_id",
+            use_alter=True,
+        ),
+        nullable=True,
+    )
     share_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # JSON: verifier score/issues/plan captured during the agent pipeline.
     verification: Mapped[str | None] = mapped_column(Text, nullable=True)
