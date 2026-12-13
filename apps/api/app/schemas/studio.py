@@ -1,0 +1,124 @@
+"""Schemas for the persistent AI Studio project foundation."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+StudioProjectStatus = Literal["draft", "active", "archived"]
+
+
+class StudioProjectCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    content_module_id: int | None = None
+    # Optional existing chat session. When omitted, the server creates one.
+    chat_session_id: str | None = Field(default=None, min_length=1, max_length=100)
+    status: StudioProjectStatus = "draft"
+
+
+class StudioProjectUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    status: StudioProjectStatus | None = None
+    content_module_id: int | None = None
+
+
+class StudioProjectOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    owner_id: int
+    content_module_id: int | None
+    chat_session_id: str
+    title: str
+    status: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class StudioMessageCreate(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+
+
+class StudioStreamRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+    idempotency_key: str | None = Field(default=None, min_length=8, max_length=100)
+
+
+class StudioJobOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    project_id: int
+    owner_id: int
+    user_message_id: int
+    job_type: str
+    status: str
+    idempotency_key: str
+    base_module_id: int | None
+    base_version_id: int | None
+    result_module_id: int | None
+    result_version_id: int | None
+    error_code: str | None
+    error_message: str | None
+    attempt_count: int
+    created_at: datetime
+    updated_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+
+
+class StudioJobEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    seq: int
+    event_type: str
+    payload: dict
+    created_at: datetime
+
+
+class StudioVersionOut(BaseModel):
+    id: int
+    version_number: int
+    description: str | None
+    created_at: datetime
+    is_current: bool
+    is_published: bool
+    origin: str
+    job_id: str | None = None
+    job_status: str | None = None
+
+
+class StudioVersionDetailOut(StudioVersionOut):
+    module_id: int
+    module_type: str
+    artifact: dict | None = None
+
+
+class StudioVersionRestoreOut(BaseModel):
+    module_id: int
+    previous_version_id: int
+    new_version_id: int
+    new_version_number: int
+    artifact: dict | None = None
+
+
+StudioStreamEventName = Literal[
+    "status",
+    "delta",
+    "plan",
+    "clarification",
+    "artifact",
+    "version",
+    "preview_ready",
+    "error",
+    "done",
+]
+
+
+class StudioMessageOut(BaseModel):
+    id: int
+    sender: str
+    text: str
+    created_at: datetime | None = None

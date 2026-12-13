@@ -1,0 +1,276 @@
+"""Persistent AI Studio project and durable job APIs."""
+
+from __future__ import annotations
+
+import json
+import logging
+
+from fastapi import APIRouter, Depends, Header, Query, status
+from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session
+
+from app.core.deps import get_current_user, get_db
+from app.models.user import User
+from app.schemas.chat import ChatMessageOut
+from app.schemas.studio import (
+    StudioJobEventOut,
+    StudioJobOut,
+    StudioMessageCreate,
+    StudioMessageOut,
+    StudioProjectCreate,
+    StudioProjectOut,
+    StudioProjectUpdate,
+    StudioStreamRequest,
+    StudioVersionDetailOut,
+    StudioVersionOut,
+    StudioVersionRestoreOut,
+)
+from app.services import (
+    observability,
+    studio_job_service,
+    studio_project_service,
+    studio_version_service,
+)
+
+router = APIRouter(prefix="/studio", tags=["studio"])
+logger = logging.getLogger("asset.studio")
+
+
+def _sse(event: str, data: dict, event_id: str | None = None) -> str:
+    prefix = f"id: {event_id}\n" if event_id else ""
+    return (
+        f"{prefix}event: {event}\n"
+        f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+    )
+
+
+def _after_sequence(last_event_id: str | None, job_id: str) -> int:
+    if not last_event_id:
+        return 0
+    value = last_event_id
+    if ":" in value:
+        prefix, _, seq = value.rpartition(":")
+        if prefix != job_id:
+            return 0
+        value = seq
+    try:
+        return max(0, int(value))
+    except ValueError:
+        return 0
+
+
+def _job_stream_response(
+    job_id: str, project_id: int, after: int = 0
+) -> StreamingResponse:
+    def event_stream():
+        for seq, event_type, payload in studio_job_service.iter_job_events(
+            job_id, after
+        ):
+            event_id = f"{job_id}:{seq}"
+            yield _sse(
+                event_type,
+                {
+                    "project_id": project_id,
+                    "job_id": job_id,
+                    "event_id": event_id,
+                    **payload,
+                },
+                event_id=event_id,
+            )
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post(
+    "/projects",
+    response_model=StudioProjectOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_project(
+    payload: StudioProjectCreate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StudioProjectOut:
+    return studio_project_service.create_project(db, user, payload)
+
+
+@router.get("/projects", response_model=list[StudioProjectOut])
+def list_projects(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[StudioProjectOut]:
+    return studio_project_service.list_projects(db, user)
+
+
+@router.get("/projects/{project_id}", response_model=StudioProjectOut)
+def get_project(
+    project_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StudioProjectOut:
+    return studio_project_service.get_project(db, project_id, user)
+
+
+@router.patch("/projects/{project_id}", response_model=StudioProjectOut)
+def update_project(
+    project_id: int,
+    payload: StudioProjectUpdate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StudioProjectOut:
+    return studio_project_service.update_project(db, project_id, user, payload)
+
+
+@router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_project(
+    project_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    studio_project_service.delete_project(db, project_id, user)
+
+
+@router.get("/projects/{project_id}/messages", response_model=list[ChatMessageOut])
+def list_project_messages(
+    project_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[ChatMessageOut]:
+    return studio_project_service.list_messages(db, project_id, user)
+
+
+@router.post(
+    "/projects/{project_id}/messages",
+    response_model=StudioMessageOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def add_project_message(
+    project_id: int,
+    payload: StudioMessageCreate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StudioMessageOut:
+    return studio_project_service.add_message(db, project_id, user, payload)
+
+
+@router.get(
+    "/projects/{project_id}/versions", response_model=list[StudioVersionOut]
+)
+def list_project_versions(
+    project_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[StudioVersionOut]:
+    return studio_version_service.list_versions(db, project_id, user)
+
+
+@router.get(
+    "/projects/{project_id}/versions/{version_id}",
+    response_model=StudioVersionDetailOut,
+)
+def get_project_version(
+    project_id: int,
+    version_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StudioVersionDetailOut:
+    return studio_version_service.get_version(db, project_id, version_id, user)
+
+
+@router.post(
+    "/projects/{project_id}/versions/{version_id}/restore",
+    response_model=StudioVersionRestoreOut,
+)
+def restore_project_version(
+    project_id: int,
+    version_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StudioVersionRestoreOut:
+    return studio_version_service.restore_version(db, project_id, version_id, user)
+
+
+@router.post("/projects/{project_id}/stream")
+def stream_project_message(
+    project_id: int,
+    payload: StudioStreamRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+) -> StreamingResponse:
+    """Submit one durable Studio job and tail its replayable SSE events.
+
+    Events: ``status``, ``delta``, ``plan``, ``clarification``, ``artifact``,
+    ``version``, ``preview_ready``, ``error`` and ``done``. The browser may
+    disconnect; the database-backed job continues.
+    """
+    project = studio_project_service.get_project(db, project_id, user)
+    observability.check_ceiling(db, user.id)
+    job, _created = studio_job_service.create_or_get_job(
+        db, project, user, payload.text, payload.idempotency_key
+    )
+    return _job_stream_response(
+        job.id, project_id, after=_after_sequence(last_event_id, job.id)
+    )
+
+
+@router.get(
+    "/projects/{project_id}/jobs/active", response_model=StudioJobOut | None
+)
+def get_active_project_job(
+    project_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StudioJobOut | None:
+    return studio_job_service.active_job(db, project_id, user)
+
+
+@router.get("/jobs/{job_id}", response_model=StudioJobOut)
+def get_job(
+    job_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StudioJobOut:
+    return studio_job_service.get_job(db, job_id, user)
+
+
+@router.get("/jobs/{job_id}/events", response_model=list[StudioJobEventOut])
+def get_job_events(
+    job_id: str,
+    after: int = Query(default=0, ge=0),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[StudioJobEventOut]:
+    events = studio_job_service.get_events(db, job_id, user, after=after)
+    return [
+        StudioJobEventOut(
+            seq=event.seq,
+            event_type=event.event_type,
+            payload=json.loads(event.payload_json),
+            created_at=event.created_at,
+        )
+        for event in events
+    ]
+
+
+@router.post("/jobs/{job_id}/stream")
+def reconnect_job_stream(
+    job_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+) -> StreamingResponse:
+    job = studio_job_service.get_job(db, job_id, user)
+    return _job_stream_response(
+        job.id,
+        job.project_id,
+        after=_after_sequence(last_event_id, job.id),
+    )

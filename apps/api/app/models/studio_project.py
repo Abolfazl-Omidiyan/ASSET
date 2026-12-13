@@ -1,0 +1,43 @@
+"""Persistent AI Studio project linked to one content module and chat session."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class StudioProject(Base):
+    __tablename__ = "studio_projects"
+    __table_args__ = (
+        UniqueConstraint(
+            "content_module_id", name="uq_studio_projects_content_module_id"
+        ),
+        UniqueConstraint(
+            "chat_session_id", name="uq_studio_projects_chat_session_id"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    owner_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=False, index=True
+    )
+    # Nullable until the project has generated or linked its first artifact.
+    # RESTRICT (the default) prevents deleting content still owned by a project.
+    content_module_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("content_modules.id"), nullable=True
+    )
+    chat_session_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="draft", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_utcnow, onupdate=_utcnow, nullable=False
+    )

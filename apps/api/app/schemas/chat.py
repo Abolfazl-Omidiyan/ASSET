@@ -51,6 +51,7 @@ class ChatAttachmentOut(BaseModel):
     data: str
 
 class ChatMessageOut(BaseModel):
+    id: int | None = None
     sender: str
     text: str
     created_at: str | None = None

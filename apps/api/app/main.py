@@ -45,6 +45,12 @@ async def lifespan(_app: FastAPI):
             db.commit()
     except Exception:
         pass
+    try:
+        from app.services import studio_job_service
+
+        studio_job_service.recover_jobs()
+    except Exception:
+        pass
     yield
 
 

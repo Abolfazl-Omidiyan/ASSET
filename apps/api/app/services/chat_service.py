@@ -90,6 +90,7 @@ def get_history(db: Session, learner_id: int, session_id: str) -> list[ChatMessa
                 plan = None  # a malformed stored plan still shows its text bubble
         out.append(
             ChatMessageOut(
+                id=r.id,
                 sender=("ai" if r.sender == "agent" else r.sender),
                 text=r.text,
                 created_at=r.created_at.isoformat() if r.created_at else None,
@@ -115,6 +116,7 @@ def add_message(
     quiz_kind: str | None = None,
     plan_json: str | None = None,
     attachments: list[dict] | None = None,
+    commit: bool = True,
 ) -> ChatHistory:
     sender = "agent" if sender in ("ai", "agent") else "user"
     message = ChatHistory(
@@ -129,8 +131,11 @@ def add_message(
         plan_json=plan_json,
     )
     db.add(message)
-    db.commit()
-    db.refresh(message)
+    if commit:
+        db.commit()
+        db.refresh(message)
+    else:
+        db.flush()
     if attachments:
         for a in attachments:
             db.add(ChatAttachment(
@@ -140,7 +145,10 @@ def add_message(
                 mime=a.get("mime", "image/png"),
                 data=a.get("data", ""),
             ))
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     return message
 
 

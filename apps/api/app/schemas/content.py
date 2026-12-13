@@ -44,6 +44,8 @@ class ModuleOut(BaseModel):
     # Set for learner views (the version they are reading) and for owners when
     # the module has a published version.
     published_version_id: int | None = None
+    # Owner/admin working version. Never exposed on learner-safe views.
+    current_version_id: int | None = None
 
 
 class GenerateContentRequest(BaseModel):

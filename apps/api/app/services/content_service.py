@@ -112,6 +112,7 @@ def _serialize(
             questions=questions,
             artifact=_load_artifact(module.artifact_json),
             published_version_id=module.published_version_id,
+            current_version_id=module.current_version_id,
         )
 
     if published is None:
