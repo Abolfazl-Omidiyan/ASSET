@@ -349,20 +349,30 @@ async def test_dangling_or_foreign_published_pointer_never_exposes_draft(
         )
         db.commit()
 
-    for pointer in (other_version, 999_999):
-        with SessionLocal() as db:
-            module = db.get(ContentModule, module_id)
-            module.published_version_id = pointer
-            db.commit()
+    # A foreign-but-existing version is a valid relational state; the service
+    # must still reject it because it does not belong to this module.
+    with SessionLocal() as db:
+        module = db.get(ContentModule, module_id)
+        module.published_version_id = other_version
+        db.commit()
 
-        public = await client.get(f"{API}/content/public/activities/{token}")
-        assert public.status_code == 404
-        assert "draft-secret" not in public.text
+    public = await client.get(f"{API}/content/public/activities/{token}")
+    assert public.status_code == 404
+    assert "draft-secret" not in public.text
 
-        h_learner = {"Authorization": f"Bearer {learner_token}"}
-        learner = await client.get(f"{API}/content/{module_id}", headers=h_learner)
-        assert learner.status_code == 404
-        assert "draft-secret" not in learner.text
+    h_learner = {"Authorization": f"Bearer {learner_token}"}
+    learner = await client.get(f"{API}/content/{module_id}", headers=h_learner)
+    assert learner.status_code == 404
+    assert "draft-secret" not in learner.text
+
+    # A dangling pointer cannot be persisted on PostgreSQL because the FK
+    # correctly rejects it. Exercise the same projection boundary with an
+    # uncommitted in-memory value instead.
+    with SessionLocal() as db:
+        module = db.get(ContentModule, module_id)
+        module.published_version_id = 999_999
+        assert content_service._published_content(db, module) is None
+        db.rollback()
 
     with SessionLocal() as db:
         module = db.get(ContentModule, module_id)
