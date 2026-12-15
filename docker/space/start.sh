@@ -27,24 +27,33 @@ fi
 
 cd /app/apps/api
 
-# Server databases are schema-managed by Alembic; apply migrations on boot.
-# (The local SQLite default self-creates via create_all and skips Alembic.)
-case "${DATABASE_URL:-}" in
-  ""|sqlite*)
-    echo "SQLite database selected; Alembic migrations skipped."
-    ;;
-  *)
-    echo "Running Alembic migrations against DATABASE_URL ..."
-    if alembic upgrade head; then
-      echo "Migrations applied."
-    else
-      echo "ERROR: Alembic migrations failed." >&2
-      echo "       Check DATABASE_URL - Postgres must use the" >&2
-      echo "       postgresql+psycopg:// scheme (driver ships in the image)." >&2
-      exit 1
-    fi
-    ;;
-esac
+ENVIRONMENT_LC=$(printf '%s' "${ENVIRONMENT:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+if [ "$ENVIRONMENT_LC" = "staging" ]; then
+  echo "Verifying staging identity and running migrations on that connection ..."
+  if ! python -m app.deployment.startup; then
+    echo "ERROR: Staging startup migration failed." >&2
+    exit 1
+  fi
+else
+  # Server databases are schema-managed by Alembic; apply migrations on boot.
+  # (The local SQLite default self-creates via create_all and skips Alembic.)
+  case "${DATABASE_URL:-}" in
+    ""|sqlite*)
+      echo "SQLite database selected; Alembic migrations skipped."
+      ;;
+    *)
+      echo "Running Alembic migrations against DATABASE_URL ..."
+      if alembic upgrade head; then
+        echo "Migrations applied."
+      else
+        echo "ERROR: Alembic migrations failed." >&2
+        echo "       Check DATABASE_URL - Postgres must use the" >&2
+        echo "       postgresql+psycopg:// scheme (driver ships in the image)." >&2
+        exit 1
+      fi
+      ;;
+  esac
+fi
 
 echo "ASSET API starting on 127.0.0.1:8000 ..."
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
