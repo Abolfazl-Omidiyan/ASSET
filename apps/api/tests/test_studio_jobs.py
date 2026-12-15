@@ -398,6 +398,52 @@ def test_postgres_concurrent_claims_have_one_winner():
     assert sum(result is not None for result in results) == 1
 
 
+async def test_event_stream_ensures_worker_started(
+    client, teacher_token, monkeypatch
+):
+    project = await _create_project(client, teacher_token, "Self-heal project")
+    with SessionLocal() as db:
+        row = db.get(StudioProject, project["id"])
+        owner = db.get(User, row.owner_id)
+        message = chat_service.add_message(
+            db, owner.id, row.chat_session_id, "user", "self-heal"
+        )
+        job = StudioJob(
+            id="sj_stream_selfheal",
+            project_id=row.id,
+            owner_id=owner.id,
+            user_message_id=message.id,
+            job_type="initial_generation",
+            status="succeeded",
+            idempotency_key="selfheal-key",
+            active_key=None,
+            attempt_count=1,
+        )
+        db.add(job)
+        db.flush()
+        studio_job_service.append_event(
+            db,
+            job.id,
+            "status",
+            {"stage": "accepted"},
+            commit=True,
+        )
+
+    starts: list[str] = []
+    monkeypatch.setattr(
+        studio_job_service,
+        "start_job_thread",
+        lambda job_id: starts.append(job_id),
+    )
+    events = list(
+        studio_job_service.iter_job_events(
+            "sj_stream_selfheal", timeout_seconds=1
+        )
+    )
+    assert starts == ["sj_stream_selfheal"]
+    assert events[0][1] == "status"
+
+
 async def test_stale_revision_does_not_overwrite_current_version(
     client, teacher_token
 ):

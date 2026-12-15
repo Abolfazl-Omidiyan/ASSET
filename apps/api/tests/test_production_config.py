@@ -1,4 +1,4 @@
-"""Production configuration must fail closed."""
+"""Staging and production configuration must fail closed."""
 
 from __future__ import annotations
 
@@ -7,8 +7,7 @@ from pydantic import ValidationError
 
 from app.core.config import Settings
 
-PROD = {
-    "environment": "production",
+SECURE = {
     "database_url": "postgresql+psycopg://asset:test@db.example.com/asset",
     "secret_key": "x" * 64,
     "cookie_secure": True,
@@ -17,42 +16,62 @@ PROD = {
 }
 
 
-def _settings(**overrides):
-    return Settings(_env_file=None, **{**PROD, **overrides})
+def _settings(environment: str, **overrides):
+    return Settings(
+        _env_file=None,
+        environment=environment,
+        **{**SECURE, **overrides},
+    )
 
 
-def test_hardened_production_configuration_is_accepted():
-    settings = _settings()
-    assert settings.environment == "production"
+@pytest.mark.parametrize("environment", ["staging", "production"])
+def test_hardened_server_configuration_is_accepted(environment):
+    settings = _settings(environment)
+    assert settings.environment == environment
     assert settings.cookie_secure is True
 
 
+@pytest.mark.parametrize("environment", ["staging", "production"])
 @pytest.mark.parametrize(
     "overrides",
     [
         {"database_url": "sqlite:///./asset.db"},
+        {"database_url": "postgresql://asset:test@db.example.com/asset"},
+        {"database_url": "postgresql+asyncpg://asset:test@db.example.com/asset"},
+        {"secret_key": ""},
         {"secret_key": "dev-insecure-change-me"},
         {"secret_key": "short"},
         {"cookie_secure": False},
         {"cors_origins": []},
+        {"cors_origins": ["*"]},
+        {"cors_origins": ["https://*.example.com"]},
         {"cors_origins": ["http://localhost:3000"]},
+        {"cors_origins": ["https://127.0.0.2:3000"]},
+        {"cors_origins": ["https://[::1]:3000"]},
+        {"cors_origins": ["https://0.0.0.0:3000"]},
         {"cors_origins": ["http://assetaihub.ir"]},
         {"debug": True},
     ],
 )
-def test_insecure_production_configuration_is_rejected(overrides):
+def test_insecure_server_configuration_is_rejected(environment, overrides):
     with pytest.raises(ValidationError):
-        _settings(**overrides)
+        _settings(environment, **overrides)
 
 
-def test_validation_error_does_not_echo_secret_values():
+def test_staging_error_is_actionable_and_does_not_echo_secrets():
     marker = "AUDIT_SECRET_MARKER_" + ("x" * 40)
     with pytest.raises(ValidationError) as exc:
-        _settings(database_url="sqlite:///./asset.db", secret_key=marker)
-    assert marker not in str(exc.value)
+        _settings(
+            "staging",
+            database_url="sqlite:///./asset.db",
+            secret_key=marker,
+        )
+    rendered = str(exc.value)
+    assert "Invalid staging configuration" in rendered
+    assert marker not in rendered
 
 
-def test_non_production_keeps_sqlite_dev_support():
+def test_development_keeps_sqlite_dev_support():
     settings = Settings(
         _env_file=None,
         environment="development",

@@ -6,6 +6,7 @@ Values come from (in priority order): process environment, then ``apps/api/.env`
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from functools import lru_cache
 from pathlib import Path
@@ -243,40 +244,56 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_production_configuration(self) -> Settings:
-        if self.environment.strip().lower() != "production":
+        environment = self.environment.strip().lower()
+        if environment not in {"staging", "production"}:
             return self
 
         problems: list[str] = []
-        if not self.database_url.startswith("postgresql"):
-            problems.append("DATABASE_URL must use PostgreSQL in production")
+        if not self.database_url.startswith("postgresql+psycopg://"):
+            problems.append(
+                f"DATABASE_URL must use postgresql+psycopg in {environment}"
+            )
         if (
             len(self.secret_key.strip()) < 32
             or self.secret_key == "dev-insecure-change-me"
         ):
             problems.append("SECRET_KEY must be a strong explicit value")
         if not self.cookie_secure:
-            problems.append("COOKIE_SECURE must be true in production")
+            problems.append(f"COOKIE_SECURE must be true in {environment}")
         if not self.cors_origins:
-            problems.append("CORS_ORIGINS must list the production origin")
+            problems.append(f"CORS_ORIGINS must list the {environment} origin")
         else:
             for origin in self.cors_origins:
                 parsed = urlsplit(origin)
                 host = (parsed.hostname or "").lower()
-                if (
-                    parsed.scheme != "https"
+                unsafe_host = (
+                    host == "localhost"
+                    or host.endswith(".localhost")
                     or not host
-                    or host in {"localhost", "127.0.0.1", "::1"}
+                )
+                if host and not unsafe_host:
+                    try:
+                        address = ipaddress.ip_address(host)
+                        unsafe_host = (
+                            address.is_loopback or address.is_unspecified
+                        )
+                    except ValueError:
+                        pass
+                if (
+                    "*" in origin
+                    or parsed.scheme != "https"
+                    or unsafe_host
                 ):
                     problems.append(
-                        "CORS_ORIGINS must contain only explicit HTTPS production origins"
+                        f"CORS_ORIGINS must contain only explicit HTTPS {environment} origins"
                     )
                     break
         if self.debug:
-            problems.append("DEBUG must be false in production")
+            problems.append(f"DEBUG must be false in {environment}")
 
         if problems:
             raise ValueError(
-                "Invalid production configuration: " + "; ".join(problems)
+                f"Invalid {environment} configuration: " + "; ".join(problems)
             )
         return self
 
