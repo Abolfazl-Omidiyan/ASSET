@@ -210,6 +210,32 @@ def test_ipv6_addresses_are_normalized(monkeypatch):
     )
 
 
+def test_cidr_suffixed_address_is_normalized(monkeypatch):
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 0))
+        ],
+    )
+    verify_database_identity(
+        actual_database="asset_staging",
+        actual_host="10.0.0.5/32",
+        expected_database="asset_staging",
+        expected_host="db.example.com",
+    )
+
+
+def test_invalid_server_address_is_rejected():
+    with pytest.raises(MigrationGuardError, match="interpret"):
+        verify_database_identity(
+            actual_database="asset_staging",
+            actual_host="not-an-ip",
+            expected_database="asset_staging",
+            expected_host="db.example.com",
+        )
+
+
 def test_dns_failure_blocks(monkeypatch):
     def fail(*args, **kwargs):
         raise OSError("dns down")

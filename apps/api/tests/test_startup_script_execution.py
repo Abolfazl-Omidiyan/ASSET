@@ -52,8 +52,12 @@ exit 0
     )
 
     script = (REPO / "docker" / "space" / "start.sh").read_text(encoding="utf-8")
+    assert "cd /app/apps/api" in script
+    assert "cd /app/apps/web" in script
+    script = script.replace("cd /app/apps/api", f"cd {root}/apps/api")
+    script = script.replace("cd /app/apps/web", f"cd {root}/apps/web")
     script_path = root / "start.sh"
-    script_path.write_text(script.replace("/app", str(root)), encoding="utf-8")
+    script_path.write_text(script, encoding="utf-8")
 
     env = {
         **os.environ,

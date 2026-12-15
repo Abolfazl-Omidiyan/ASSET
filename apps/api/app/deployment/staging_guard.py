@@ -70,7 +70,7 @@ def _query_identity(connection: Connection) -> tuple[str, str | None]:
     connection.execute(text("SET statement_timeout = 10000"))
     row = connection.execute(
         text(
-            "SELECT current_database(), inet_server_addr()::text, "
+            "SELECT current_database(), host(inet_server_addr()), "
             "inet_server_port()"
         )
     ).one()
@@ -78,7 +78,9 @@ def _query_identity(connection: Connection) -> tuple[str, str | None]:
 
 
 def _normalized_address(value: str) -> str:
-    return str(ipaddress.ip_address(value))
+    # ``host(inet_server_addr())`` has no mask, but tolerate a CIDR suffix in
+    # case a caller supplies PostgreSQL's raw inet text representation.
+    return str(ipaddress.ip_address(value.split("/", 1)[0]))
 
 
 def _resolved_addresses(host: str) -> set[str]:

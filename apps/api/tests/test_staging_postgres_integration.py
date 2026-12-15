@@ -24,7 +24,7 @@ def test_real_postgres_identity_and_rejections():
     try:
         with engine.connect() as connection:
             database, host = connection.execute(
-                text("SELECT current_database(), inet_server_addr()::text")
+                text("SELECT current_database(), host(inet_server_addr())")
             ).one()
             assert host
             verify_staging_database_connection(
