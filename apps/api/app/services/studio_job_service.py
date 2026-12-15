@@ -714,6 +714,9 @@ def recover_jobs(limit: int = 50) -> None:
 
 def iter_job_events(job_id: str, after: int = 0, timeout_seconds: int | None = None):
     """Yield (seq, event_type, payload) until terminal state or timeout."""
+    # Self-heal a job whose in-process worker died or was never started.
+    # Database claiming still prevents duplicate execution across workers.
+    start_job_thread(job_id)
     timeout = (
         settings.studio_job_stream_timeout_seconds
         if timeout_seconds is None

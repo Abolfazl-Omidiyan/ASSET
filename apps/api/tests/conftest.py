@@ -22,10 +22,12 @@ _TEST_DB = Path(tempfile.gettempdir()) / "asset_test.db"
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{_TEST_DB.as_posix()}")
 os.environ["SECRET_KEY"] = "test-secret-key"
 os.environ["AI_API_KEY"] = ""  # keep agent calls disabled in tests
+# Fail tests quickly instead of waiting the production SSE tail timeout.
+os.environ.setdefault("STUDIO_JOB_STREAM_TIMEOUT_SECONDS", "30")
 
-from app.db.base import Base  # noqa: E402
-from app.db.session import engine  # noqa: E402
-from app.main import app  # noqa: E402
+from app.db.base import Base
+from app.db.session import engine
+from app.main import app
 
 BASE_URL = "http://test"
 
