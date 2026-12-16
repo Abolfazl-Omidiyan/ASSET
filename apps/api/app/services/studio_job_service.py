@@ -124,7 +124,26 @@ def create_or_get_job(
     text: str,
     idempotency_key: str | None,
 ) -> tuple[StudioJob, bool]:
-    """Create one durable job, or return the idempotent existing job."""
+    """Create one durable job, or return the idempotent existing job.
+
+    The project row is locked FOR UPDATE before any check/insert so job
+    creation serializes against project deletion (which takes the same
+    lock) and account erasure: either creation commits first and the
+    deleter then observes the active job, or deletion commits first and
+    creation observes no project (404) instead of inserting a job whose
+    foreign key fails mid-flight.
+    """
+    locked_project = db.scalar(
+        select(StudioProject)
+        .where(StudioProject.id == project.id)
+        .with_for_update()
+    )
+    if locked_project is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Project not found"
+        )
+    project = locked_project
+
     key = idempotency_key or uuid.uuid4().hex
     existing = db.scalar(
         select(StudioJob).where(

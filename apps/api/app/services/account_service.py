@@ -9,19 +9,33 @@ removes personal data and anonymizes operational records that must survive
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from fastapi import HTTPException, status
+from sqlalchemy import delete, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.models.assessment_attempt import AssessmentAttempt
 from app.models.audit import AuditLog
 from app.models.chat import ChatHistory
+from app.models.chat_attachment import ChatAttachment
 from app.models.classroom import Assignment, Classroom, Enrollment
 from app.models.content import ContentModule, ModuleQuestion
+from app.models.content_job import ContentJob
+from app.models.content_version import ContentModuleVersion
+from app.models.iteration import (
+    FeedbackEvent,
+    ImprovementProposal,
+    PolicyVersion,
+    PromptVersion,
+)
 from app.models.observability import AgentRun
 from app.models.practice import PracticeQuestion
 from app.models.progress import AgentMemory, Attempt, LearnerAgentMemory, SkillMastery
+from app.models.studio_job import StudioJob, StudioJobEvent
+from app.models.studio_project import StudioProject
 from app.models.user import User
 from app.services import audit
 
@@ -76,7 +90,7 @@ def export_user(db: Session, user: User) -> dict[str, Any]:
 
     return {
         "export_schema_version": EXPORT_SCHEMA_VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "profile": {
             "id": user.id,
             "name": user.name,
@@ -233,99 +247,226 @@ def erase_user(db: Session, user: User) -> dict[str, int]:
 
     Returns per-table deletion counts for the caller's confirmation message.
     Ordering respects FK relationships so this is safe on Postgres too.
+
+    Deletion semantics for Studio and other RESTRICT dependents: every
+    user-owned record is deleted explicitly before the rows it references
+    (job events -> jobs -> projects -> modules/chat -> user), so no
+    orphans remain and no foreign-key violation can leak a 500. Platform
+    configuration rows that merely credit the user (prompt/policy versions,
+    improvement decisions, content versions on surviving modules) are
+    anonymized to NULL user references, mirroring agent runs / audit logs.
+    Erasure is rejected with 409 while a Studio job is queued/running or a
+    content-generation job is running, because a live worker could
+    recreate user-owned rows mid-erasure. The whole erasure runs in one
+    transaction: any integrity failure rolls back and surfaces as 409.
     """
     uid = user.id
     counts: dict[str, int] = {}
 
-    # Keep an audit trail that the account was erased (no PII: id only).
-    audit.record(
-        db,
-        actor_id=None,
-        action="user.erased",
-        target_type="user",
-        target_id=uid,
-        detail={"self_service": True},
-        commit=False,
+    active_studio_job = db.scalar(
+        select(StudioJob.id)
+        .where(StudioJob.owner_id == uid, StudioJob.active_key.isnot(None))
+        .limit(1)
     )
+    if active_studio_job is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot erase account while a Studio job is active",
+        )
+    active_content_job = db.scalar(
+        select(ContentJob.id)
+        .where(ContentJob.teacher_id == uid, ContentJob.status == "running")
+        .limit(1)
+    )
+    if active_content_job is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot erase account while a content job is running",
+        )
 
-    # --- Content/classes authored by the user (tear down shared structures) ---
-    module_ids = list(
-        db.scalars(select(ContentModule.id).where(ContentModule.created_by == uid)).all()
-    )
-    question_ids = []
-    if module_ids:
-        question_ids = list(
-            db.scalars(
-                select(ModuleQuestion.id).where(ModuleQuestion.module_id.in_(module_ids))
-            ).all()
+    try:
+        # Keep an audit trail that the account was erased (no PII: id only).
+        audit.record(
+            db,
+            actor_id=None,
+            action="user.erased",
+            target_type="user",
+            target_id=uid,
+            detail={"self_service": True},
+            commit=False,
         )
-        # Preserve other learners' answer history but drop references to removed content.
-        if question_ids:
-            db.execute(
-                update(Attempt)
-                .where(Attempt.module_question_id.in_(question_ids))
-                .values(module_question_id=None)
+
+        module_ids = list(
+            db.scalars(select(ContentModule.id).where(ContentModule.created_by == uid)).all()
+        )
+
+        # --- AI Studio dependents (before modules/chat/users they reference) ---
+        project_ids = list(
+            db.scalars(select(StudioProject.id).where(StudioProject.owner_id == uid)).all()
+        )
+        job_conditions = [StudioJob.owner_id == uid]
+        if project_ids:
+            job_conditions.append(StudioJob.project_id.in_(project_ids))
+        job_ids = list(db.scalars(select(StudioJob.id).where(or_(*job_conditions))).all())
+        if job_ids:
+            counts["studio_job_events"] = int(
+                db.execute(
+                    delete(StudioJobEvent).where(StudioJobEvent.job_id.in_(job_ids))
+                ).rowcount
+                or 0
             )
-        db.execute(
-            update(Attempt).where(Attempt.module_id.in_(module_ids)).values(module_id=None)
-        )
-        db.execute(delete(Assignment).where(Assignment.module_id.in_(module_ids)))
-        db.execute(delete(ModuleQuestion).where(ModuleQuestion.module_id.in_(module_ids)))
-        counts["modules"] = int(
-            db.execute(delete(ContentModule).where(ContentModule.id.in_(module_ids))).rowcount
+            counts["studio_jobs"] = int(
+                db.execute(delete(StudioJob).where(StudioJob.id.in_(job_ids))).rowcount or 0
+            )
+        else:
+            counts["studio_job_events"] = 0
+            counts["studio_jobs"] = 0
+        counts["studio_projects"] = int(
+            db.execute(
+                delete(StudioProject).where(StudioProject.owner_id == uid)
+            ).rowcount
             or 0
         )
 
-    class_ids = list(
-        db.scalars(select(Classroom.id).where(Classroom.teacher_id == uid)).all()
-    )
-    if class_ids:
-        db.execute(delete(Enrollment).where(Enrollment.class_id.in_(class_ids)))
-        db.execute(delete(Assignment).where(Assignment.class_id.in_(class_ids)))
-        counts["classes"] = int(
-            db.execute(delete(Classroom).where(Classroom.id.in_(class_ids))).rowcount or 0
+        # --- Assessment attempts (their module/version FKs are NOT NULL) ---
+        # The user's own attempts anywhere, plus any learner's attempts on
+        # the user's modules (those modules and versions are torn down below).
+        assessment_conditions = [AssessmentAttempt.learner_id == uid]
+        if module_ids:
+            assessment_conditions.append(AssessmentAttempt.module_id.in_(module_ids))
+        counts["assessment_attempts"] = int(
+            db.execute(
+                delete(AssessmentAttempt).where(or_(*assessment_conditions))
+            ).rowcount
+            or 0
         )
 
-    # --- Learner-owned personal data ---
-    counts["practice_questions"] = int(
-        db.execute(delete(PracticeQuestion).where(PracticeQuestion.learner_id == uid)).rowcount
-        or 0
-    )
-    counts["agent_memory"] = int(
-        db.execute(
-            delete(LearnerAgentMemory).where(LearnerAgentMemory.learner_id == uid)
-        ).rowcount
-        or 0
-    )
-    counts["agent_memories"] = int(
-        db.execute(delete(AgentMemory).where(AgentMemory.learner_id == uid)).rowcount or 0
-    )
-    counts["skill_mastery"] = int(
-        db.execute(delete(SkillMastery).where(SkillMastery.learner_id == uid)).rowcount or 0
-    )
-    counts["attempts"] = int(
-        db.execute(delete(Attempt).where(Attempt.learner_id == uid)).rowcount or 0
-    )
-    counts["chat_messages"] = int(
-        db.execute(delete(ChatHistory).where(ChatHistory.learner_id == uid)).rowcount or 0
-    )
-    counts["enrollments"] = int(
-        db.execute(delete(Enrollment).where(Enrollment.learner_id == uid)).rowcount or 0
-    )
-    counts["assignments"] = int(
-        db.execute(delete(Assignment).where(Assignment.assigned_by == uid)).rowcount or 0
-    )
+        # --- Remaining user-owned operational/personal rows ---
+        counts["content_jobs"] = int(
+            db.execute(delete(ContentJob).where(ContentJob.teacher_id == uid)).rowcount or 0
+        )
+        counts["chat_attachments"] = int(
+            db.execute(
+                delete(ChatAttachment).where(ChatAttachment.learner_id == uid)
+            ).rowcount
+            or 0
+        )
+        counts["feedback_events"] = int(
+            db.execute(
+                delete(FeedbackEvent).where(FeedbackEvent.learner_id == uid)
+            ).rowcount
+            or 0
+        )
 
-    # --- Anonymize records that must survive (no PII retained) ---
-    counts["agent_runs_anonymized"] = int(
-        db.execute(update(AgentRun).where(AgentRun.user_id == uid).values(user_id=None)).rowcount
-        or 0
-    )
-    counts["audit_logs_anonymized"] = int(
-        db.execute(update(AuditLog).where(AuditLog.actor_id == uid).values(actor_id=None)).rowcount
-        or 0
-    )
+        # --- Content/classes authored by the user (tear down shared structures) ---
+        question_ids = []
+        if module_ids:
+            question_ids = list(
+                db.scalars(
+                    select(ModuleQuestion.id).where(ModuleQuestion.module_id.in_(module_ids))
+                ).all()
+            )
+            # Preserve other learners' answer history but drop references to removed content.
+            if question_ids:
+                db.execute(
+                    update(Attempt)
+                    .where(Attempt.module_question_id.in_(question_ids))
+                    .values(module_question_id=None)
+                )
+            db.execute(
+                update(Attempt).where(Attempt.module_id.in_(module_ids)).values(module_id=None)
+            )
+            db.execute(delete(Assignment).where(Assignment.module_id.in_(module_ids)))
+            db.execute(delete(ModuleQuestion).where(ModuleQuestion.module_id.in_(module_ids)))
+            counts["modules"] = int(
+                db.execute(delete(ContentModule).where(ContentModule.id.in_(module_ids))).rowcount
+                or 0
+            )
 
-    counts["user"] = int(db.execute(delete(User).where(User.id == uid)).rowcount or 0)
-    db.commit()
+        class_ids = list(
+            db.scalars(select(Classroom.id).where(Classroom.teacher_id == uid)).all()
+        )
+        if class_ids:
+            db.execute(delete(Enrollment).where(Enrollment.class_id.in_(class_ids)))
+            db.execute(delete(Assignment).where(Assignment.class_id.in_(class_ids)))
+            counts["classes"] = int(
+                db.execute(delete(Classroom).where(Classroom.id.in_(class_ids))).rowcount or 0
+            )
+
+        # --- Learner-owned personal data ---
+        counts["practice_questions"] = int(
+            db.execute(delete(PracticeQuestion).where(PracticeQuestion.learner_id == uid)).rowcount
+            or 0
+        )
+        counts["agent_memory"] = int(
+            db.execute(
+                delete(LearnerAgentMemory).where(LearnerAgentMemory.learner_id == uid)
+            ).rowcount
+            or 0
+        )
+        counts["agent_memories"] = int(
+            db.execute(delete(AgentMemory).where(AgentMemory.learner_id == uid)).rowcount or 0
+        )
+        counts["skill_mastery"] = int(
+            db.execute(delete(SkillMastery).where(SkillMastery.learner_id == uid)).rowcount or 0
+        )
+        counts["attempts"] = int(
+            db.execute(delete(Attempt).where(Attempt.learner_id == uid)).rowcount or 0
+        )
+        counts["chat_messages"] = int(
+            db.execute(delete(ChatHistory).where(ChatHistory.learner_id == uid)).rowcount or 0
+        )
+        counts["enrollments"] = int(
+            db.execute(delete(Enrollment).where(Enrollment.learner_id == uid)).rowcount or 0
+        )
+        counts["assignments"] = int(
+            db.execute(delete(Assignment).where(Assignment.assigned_by == uid)).rowcount or 0
+        )
+
+        # --- Anonymize records that must survive (no PII retained) ---
+        counts["agent_runs_anonymized"] = int(
+            db.execute(update(AgentRun).where(AgentRun.user_id == uid).values(user_id=None)).rowcount
+            or 0
+        )
+        counts["audit_logs_anonymized"] = int(
+            db.execute(update(AuditLog).where(AuditLog.actor_id == uid).values(actor_id=None)).rowcount
+            or 0
+        )
+        counts["content_versions_anonymized"] = int(
+            db.execute(
+                update(ContentModuleVersion)
+                .where(ContentModuleVersion.created_by == uid)
+                .values(created_by=None)
+            ).rowcount
+            or 0
+        )
+        counts["prompt_versions_anonymized"] = int(
+            db.execute(
+                update(PromptVersion).where(PromptVersion.created_by == uid).values(created_by=None)
+            ).rowcount
+            or 0
+        )
+        counts["policy_versions_anonymized"] = int(
+            db.execute(
+                update(PolicyVersion).where(PolicyVersion.created_by == uid).values(created_by=None)
+            ).rowcount
+            or 0
+        )
+        counts["improvement_proposals_anonymized"] = int(
+            db.execute(
+                update(ImprovementProposal)
+                .where(ImprovementProposal.decided_by == uid)
+                .values(decided_by=None)
+            ).rowcount
+            or 0
+        )
+
+        counts["user"] = int(db.execute(delete(User).where(User.id == uid)).rowcount or 0)
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Account cannot be erased while related records are in use",
+        ) from exc
     return counts
