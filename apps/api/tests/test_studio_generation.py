@@ -383,3 +383,91 @@ async def test_user_message_persistence_failure_does_not_generate(
         )
     with SessionLocal() as db:
         assert db.get(StudioProject, project["id"]).content_module_id is None
+
+
+async def test_initial_game_generation_persists_typed_artifact(
+    client, teacher_token, monkeypatch
+):
+    from app.games.catalogue import CATALOGUE_BY_ID
+    from app.schemas.game import GameArtifactV2
+
+    entry = CATALOGUE_BY_ID["vocab.word_matching"]
+    game_artifact = GameArtifactV2.model_validate(
+        {
+            "type": "game",
+            "schema_version": 2,
+            "game_type": "vocab.word_matching",
+            "category": entry.category,
+            "skill": entry.primary_skill,
+            "title": entry.name,
+            "instructions": "Match each word to its meaning.",
+            "rounds": [
+                {
+                    "mechanic": "choice",
+                    "prompt": "Pick the meaning of 'travel'?",
+                    "interaction": {
+                        "options": [
+                            {"id": "a", "text": "Journey"},
+                            {"id": "b", "text": "House"},
+                        ],
+                        "multi_select": False,
+                    },
+                    "evaluation": {"correct_option_ids": ["a"], "points": 1},
+                }
+            ],
+        }
+    ).model_dump()
+    brief = GenerationBrief(
+        title="Word game",
+        original_request="Make a word matching game",
+        proficiency_level="Beginner",
+        module_type="game",
+        status="ready",
+    )
+    captured: dict = {}
+
+    def fake_build_module(**kwargs):
+        captured.update(kwargs)
+        payload = AgentPayload(
+            title="Word game",
+            text_response="Match the words",
+            questions=[],
+            artifact=game_artifact,
+        )
+        return PipelineOutcome(
+            payload=payload,
+            plan=ModulePlan(title="Word game plan"),
+            verification=VerificationResult(
+                score=0.9, passed=True, issues=[], repaired=False, payload=payload
+            ),
+            confidence=0.9,
+            status="verified",
+            issues=[],
+            steps=3,
+        )
+
+    monkeypatch.setattr(planner, "analyze_requirements", lambda **_: brief)
+    monkeypatch.setattr(orchestrator, "build_module", fake_build_module)
+    project = await _create_project(client, teacher_token, "Game generation")
+
+    res = await client.post(
+        f"{API}/studio/projects/{project['id']}/stream",
+        headers=_headers(teacher_token),
+        json={"text": "Make a word matching game"},
+    )
+    assert res.status_code == 200, res.text
+    assert captured.get("module_type") == "game"
+
+    with SessionLocal() as db:
+        row = db.get(StudioProject, project["id"])
+        assert row.content_module_id is not None
+        module = db.get(ContentModule, row.content_module_id)
+        assert module.module_type == "game"
+        artifact = json.loads(module.artifact_json)
+        assert artifact["game_type"] == "vocab.word_matching"
+
+    got = await client.get(
+        f"{API}/content/{row.content_module_id}", headers=_headers(teacher_token)
+    )
+    assert got.status_code == 200, got.text
+    assert got.json()["artifact"]["game_type"] == "vocab.word_matching"

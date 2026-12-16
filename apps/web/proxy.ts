@@ -9,7 +9,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
-const PROTECTED_PREFIXES = ["/dashboard", "/teacher-studio"];
+const PROTECTED_PREFIXES = ["/dashboard", "/ai-studio"];
 const AUTH_PAGES = ["/login", "/signup"];
 
 export function proxy(request: NextRequest) {
@@ -36,5 +36,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/dashboard/:path*", "/teacher-studio/:path*", "/login", "/signup"],
+  matcher: ["/dashboard/:path*", "/ai-studio/:path*", "/login", "/signup"],
 };

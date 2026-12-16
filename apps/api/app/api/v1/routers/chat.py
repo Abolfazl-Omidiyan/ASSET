@@ -634,9 +634,3 @@ def stream_message(
             "X-Accel-Buffering": "no",
         },
     )
-
-
-@router.get("/_limits")
-def limits() -> dict[str, int]:
-    """Expose configured guardrail limits for the client."""
-    return {"max_prompt_len": settings.max_prompt_len, "max_chat_history": settings.max_chat_history}

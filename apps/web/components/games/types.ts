@@ -618,7 +618,3 @@ export function validateGameArtifactV2(value: unknown): GameArtifactValidation {
   }
   return { ok: true, artifact: artifact as unknown as GameArtifactV2 };
 }
-
-export function isGameArtifactV2(value: unknown): value is GameArtifactV2 {
-  return validateGameArtifactV2(value).ok;
-}

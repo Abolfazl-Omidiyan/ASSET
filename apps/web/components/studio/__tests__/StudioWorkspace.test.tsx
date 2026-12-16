@@ -45,7 +45,39 @@ describe("StudioWorkspace", () => {
       "Here is the current plan.",
     );
     expect(screen.getByText(/No artifact yet/)).toBeInTheDocument();
-    expect(screen.getByText(/Agent generation is not connected yet/)).toBeInTheDocument();
+  });
+
+  it("publishes the current version and shows the share token", async () => {
+    const user = userEvent.setup();
+    const onPublish = vi.fn().mockResolvedValue({ share_token: "tok_pub_123" });
+    renderWorkspace({ currentVersionId: 4, onPublish });
+    await user.click(screen.getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(onPublish).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/Share link/)).toHaveTextContent("tok_pub_123");
+  });
+
+  it("reports a publish failure without claiming success", async () => {
+    const user = userEvent.setup();
+    const onPublish = vi.fn().mockRejectedValue(new Error("not permitted"));
+    renderWorkspace({ currentVersionId: 4, onPublish });
+    await user.click(screen.getByRole("button", { name: "Publish" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("not permitted");
+    expect(screen.queryByText(/Share link/)).not.toBeInTheDocument();
+  });
+
+  it("refreshes the preview and toggles fullscreen", async () => {
+    const user = userEvent.setup();
+    const onRefreshPreview = vi.fn().mockResolvedValue(undefined);
+    renderWorkspace({ onRefreshPreview });
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(onRefreshPreview).toHaveBeenCalledTimes(1));
+
+    const preview = screen.getByLabelText("Artifact preview");
+    expect(preview.className).not.toContain("fixed");
+    await user.click(screen.getByRole("button", { name: "Fullscreen" }));
+    expect(preview.className).toContain("fixed");
+    await user.click(screen.getByRole("button", { name: "Exit fullscreen" }));
+    expect(preview.className).not.toContain("fixed");
   });
 
   it("renders agent status and clarification messages", () => {

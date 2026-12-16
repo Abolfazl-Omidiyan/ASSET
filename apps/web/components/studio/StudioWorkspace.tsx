@@ -34,6 +34,8 @@ export function StudioWorkspace({
   onReturnToCurrent,
   onRestoreVersion,
   onSendMessage,
+  onRefreshPreview,
+  onPublish,
   onBack,
 }: {
   project: StudioProject;
@@ -55,6 +57,10 @@ export function StudioWorkspace({
   onReturnToCurrent?: () => void;
   onRestoreVersion?: (versionId: number) => Promise<void>;
   onSendMessage: (text: string) => Promise<void>;
+  /** Reload the live preview artifact from the server. */
+  onRefreshPreview?: () => Promise<void>;
+  /** Publish the current version; resolves with the share token (if any). */
+  onPublish?: () => Promise<{ share_token?: string | null }>;
   onBack: () => void;
 }) {
   const [draft, setDraft] = useState("");
@@ -64,6 +70,11 @@ export function StudioWorkspace({
   const [restoringId, setRestoringId] = useState<number | null>(null);
   const [restoreMessage, setRestoreMessage] = useState("");
   const [restoreError, setRestoreError] = useState("");
+  const [fullscreen, setFullscreen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [publishError, setPublishError] = useState("");
+  const [shareToken, setShareToken] = useState<string | null>(null);
 
   const send = async () => {
     const text = draft.trim();
@@ -103,6 +114,30 @@ export function StudioWorkspace({
       setRestoreError(err instanceof Error ? err.message : "Restore failed.");
     } finally {
       setRestoringId(null);
+    }
+  };
+
+  const refreshPreview = async () => {
+    if (!onRefreshPreview || refreshing) return;
+    setRefreshing(true);
+    try {
+      await onRefreshPreview();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const publish = async () => {
+    if (!onPublish || publishing) return;
+    setPublishing(true);
+    setPublishError("");
+    try {
+      const result = await onPublish();
+      setShareToken(result.share_token ?? null);
+    } catch (err) {
+      setPublishError(err instanceof Error ? err.message : "Publish failed.");
+    } finally {
+      setPublishing(false);
     }
   };
 
@@ -148,7 +183,28 @@ export function StudioWorkspace({
               : " · Not published"}
           </span>
         )}
+        {onPublish && currentVersionId ? (
+          <Button
+            type="button"
+            size="sm"
+            loading={publishing}
+            onClick={() => void publish()}
+          >
+            Publish
+          </Button>
+        ) : null}
       </header>
+
+      {shareToken && (
+        <p className="rounded-xl border border-success-soft bg-success-soft px-3 py-2 text-xs text-success" role="status">
+          Published. Share link: /public/activities/{shareToken}
+        </p>
+      )}
+      {publishError && (
+        <p className="rounded-xl border border-danger-soft bg-danger-soft px-3 py-2 text-xs text-danger" role="alert">
+          {publishError}
+        </p>
+      )}
 
       <div
         className="flex gap-2 md:hidden"
@@ -228,10 +284,6 @@ export function StudioWorkspace({
           </div>
 
           <div className="border-t border-border p-3">
-            <div className="mb-2 rounded-xl border border-warning-soft bg-warning-soft px-3 py-2 text-[11px] text-warning">
-              Agent generation is not connected yet. Messages are saved, but no AI
-              reply will be generated in this phase.
-            </div>
             <form
               onSubmit={(event) => {
                 event.preventDefault();
@@ -282,12 +334,16 @@ export function StudioWorkspace({
 
         <section
           aria-label="Artifact preview"
-          className={`min-h-[26rem] flex-col overflow-hidden rounded-2xl border border-border bg-surface ${
-            mobilePanel === "chat" ? "hidden md:flex" : "flex"
-          }`}
+          className={
+            fullscreen
+              ? "fixed inset-0 z-50 flex flex-col overflow-hidden bg-surface"
+              : `min-h-[26rem] flex-col overflow-hidden rounded-2xl border border-border bg-surface ${
+                  mobilePanel === "chat" ? "hidden md:flex" : "flex"
+                }`
+          }
         >
-          <div className="flex items-center justify-between border-b border-border px-4 py-3">
-            <div>
+          <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+            <div className="min-w-0">
               <h2 className="text-sm font-bold text-foreground">
                 {isHistorical ? "Historical preview" : "Live preview"}
               </h2>
@@ -297,7 +353,29 @@ export function StudioWorkspace({
                   : "Project artifact"}
               </p>
             </div>
-            {displayVersionId && <Badge tone="brand">v{displayVersionId}</Badge>}
+            <div className="flex items-center gap-1">
+              {displayVersionId && <Badge tone="brand">v{displayVersionId}</Badge>}
+              {onRefreshPreview && !isHistorical && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  loading={refreshing}
+                  onClick={() => void refreshPreview()}
+                >
+                  Refresh
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                aria-pressed={fullscreen}
+                onClick={() => setFullscreen((value) => !value)}
+              >
+                {fullscreen ? "Exit fullscreen" : "Fullscreen"}
+              </Button>
+            </div>
           </div>
 
           <details className="border-b border-border px-4 py-2 text-xs">

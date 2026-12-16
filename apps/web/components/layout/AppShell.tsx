@@ -27,7 +27,7 @@ const NAV_ITEMS: ReadonlyArray<{
   roles: readonly string[];
 }> = [
   { key: "hub", href: "/dashboard", label: "Hub", roles: ["learner", "teacher", "admin"] },
-  { key: "studio", href: "/teacher-studio", label: "Studio", roles: ["teacher", "admin"] },
+  { key: "studio", href: "/ai-studio", label: "Studio", roles: ["teacher", "admin"] },
   { key: "classroom", href: "/classroom", label: "Classroom", roles: ["teacher", "admin"] },
   { key: "improvements", href: "/improvements", label: "Improvements", roles: ["teacher", "admin"] },
   { key: "admin", href: "/admin", label: "Admin", roles: ["admin"] },

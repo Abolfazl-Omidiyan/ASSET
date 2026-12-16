@@ -11,8 +11,3 @@ export const defaultTheme: Theme = "dark";
 export function isTheme(value: unknown): value is Theme {
   return value === "light" || value === "dark";
 }
-
-export const themeLabels: Record<Theme, string> = {
-  light: "Light",
-  dark: "Dark",
-};

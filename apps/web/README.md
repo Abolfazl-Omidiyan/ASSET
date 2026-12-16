@@ -9,7 +9,8 @@ app/
   (marketing pages)     # page.tsx, about, privacy, terms
   login/, signup/       # auth
   dashboard/            # authenticated learner/teacher shell
-  teacher-studio/       # prompt → generate → review → publish
+  ai-studio/            # conversational app builder (project picker + workspace)
+                        # legacy teacher-studio/ redirects here
 lib/
   api.ts                # typed API client (Bearer auth, error handling)
   auth.ts               # session storage + auth cookie

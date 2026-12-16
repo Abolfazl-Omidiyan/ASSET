@@ -678,7 +678,7 @@ export default function DashboardPage() {
               role={user.role}
               onAction={handlePipelineAction}
               onOpen={openPractice}
-              onOpenStudio={() => router.push('/teacher-studio')}
+              onOpenStudio={() => router.push('/ai-studio')}
             />
           )}
 
