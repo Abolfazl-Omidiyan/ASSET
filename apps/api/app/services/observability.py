@@ -80,8 +80,11 @@ def record_run(
         detail=json.dumps(detail) if detail else None,
     )
     db.add(run)
-    db.commit()
-    db.refresh(run)
+    # No refresh and no post-commit expiry: one avoidable SELECT per agent
+    # step, while the returned row stays readable after the session closes.
+    from app.db.session import commit_keep_state
+
+    commit_keep_state(db)
     return run
 
 

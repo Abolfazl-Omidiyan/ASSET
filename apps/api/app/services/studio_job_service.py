@@ -745,13 +745,18 @@ def iter_job_events(job_id: str, after: int = 0, timeout_seconds: int | None = N
     cursor = after
     while True:
         with SessionLocal() as db:
+            # Read the job status FIRST: status and its terminal events are
+            # committed atomically, and each statement gets a fresh snapshot
+            # (SQLite autocommit reads, PostgreSQL READ COMMITTED). Reading
+            # events first could observe a terminal status whose final
+            # error/done batch was not yet visible, truncating the stream.
+            job = db.get(StudioJob, job_id)
+            status_value = job.status if job else FAILED
             events = db.scalars(
                 select(StudioJobEvent)
                 .where(StudioJobEvent.job_id == job_id, StudioJobEvent.seq > cursor)
                 .order_by(StudioJobEvent.seq)
             ).all()
-            job = db.get(StudioJob, job_id)
-            status_value = job.status if job else FAILED
             payloads = [
                 (event.seq, event.event_type, json.loads(event.payload_json))
                 for event in events

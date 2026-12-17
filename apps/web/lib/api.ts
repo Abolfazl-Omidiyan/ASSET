@@ -7,6 +7,7 @@
  */
 
 import { clearSession, getTokens, getUser, setSession, type AuthUser, type TokenPair } from "./auth";
+import { beginChatRequest, markChatEvent } from "./chatMetrics";
 
 export interface AssessmentQuestionResult {
   question_id: string;
@@ -710,6 +711,8 @@ export interface ConversationMessage {
 }
 
 export interface StreamHandlers {
+  /** Correlates browser timings with the backend `chat_turn` log. */
+  onRequestId?: (requestId: string) => void;
   onStatus?: (text: string, data?: Record<string, unknown>) => void;
   onDelta?: (text: string, data?: Record<string, unknown>) => void;
   onQuiz?: (quiz: PublicQuiz) => void;
@@ -781,6 +784,8 @@ async function streamRequest(
 ): Promise<void> {
   const tokens = getTokens();
   const controller = new AbortController();
+  const requestId = beginChatRequest();
+  handlers.onRequestId?.(requestId);
   const SILENCE_MS = 35_000; // server pings ~every 8s; anything longer means death
   // Durable Studio jobs pass Infinity: the server terminates the stream at
   // job completion (and pings while waiting), so an arbitrary client-side
@@ -810,6 +815,8 @@ async function streamRequest(
       headers: {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
+        // Same id the backend uses in its chat_turn timing log.
+        "X-Request-ID": requestId,
         ...(options.lastEventId ? { "Last-Event-ID": options.lastEventId } : {}),
         ...(tokens?.access_token ? { Authorization: `Bearer ${tokens.access_token}` } : {}),
       },
@@ -867,8 +874,16 @@ async function streamRequest(
         } catch {
           continue;
         }
+        // A parsed event frame: comment heartbeats never reach this point.
+        markChatEvent(requestId, "first_sse_event");
         if (eventName === "status") handlers.onStatus?.(String(data.text ?? ""), data);
-        else if (eventName === "delta") handlers.onDelta?.(String(data.text ?? ""), data);
+        else if (eventName === "delta") {
+          // Only real assistant text counts, never a status or heartbeat.
+          if (String(data.text ?? "").trim()) {
+            markChatEvent(requestId, "first_assistant_content");
+          }
+          handlers.onDelta?.(String(data.text ?? ""), data);
+        }
         else if (eventName === "quiz") handlers.onQuiz?.(data as unknown as PublicQuiz);
         else if (eventName === "plan") handlers.onPlan?.(data as unknown as LessonPlanInfo);
         else if (eventName === "clarification") handlers.onClarification?.(data);
@@ -900,6 +915,7 @@ async function streamRequest(
     }
   } finally {
     clearInterval(watchdog);
+    markChatEvent(requestId, "response_completed");
   }
 }
 
@@ -978,6 +994,9 @@ export const api = {
         `${API}/chat/stream`,
         { text, session_id: sessionId, attachment: attachment ?? null },
         handlers,
+        // The backend bounds the turn itself and pings every few seconds; a
+        // fixed client-side total cap only aborts valid long-running work.
+        { totalMs: Number.POSITIVE_INFINITY },
       );
     },
   },

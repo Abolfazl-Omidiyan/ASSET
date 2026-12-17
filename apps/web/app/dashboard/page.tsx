@@ -21,6 +21,7 @@ import {
   type StudentAssignment,
 } from '@/lib/api';
 import { clearSession, getUser, setUser, isAuthenticated, type AuthUser } from '@/lib/auth';
+import { markChatEvent } from '@/lib/chatMetrics';
 
 import Sidebar from '@/components/dashboard/Sidebar';
 import TopBar from '@/components/dashboard/TopBar';
@@ -38,6 +39,9 @@ import type {
   QuestionState,
   QuestionStateMap,
 } from '@/components/dashboard/types';
+
+/** Which Companion conversation was last open, restored after a refresh. */
+const CHAT_SESSION_KEY = 'asset_chat_session';
 
 /** Stable client-side id for a chat message (used to stream into the right bubble). */
 let messageSeq = 0;
@@ -135,6 +139,18 @@ export default function DashboardPage() {
   const [panelState, setPanelState] = useState<Record<number, QuestionState>>({});
 
   const [currentSessionId, setCurrentSessionId] = useState<string>('main_session');
+  /** Latest session id for stream callbacks (state is stale inside closures). */
+  const currentSessionRef = useRef(currentSessionId);
+  /** Monotonic token so a slow history fetch cannot overwrite a newer switch. */
+  const sessionRequestRef = useRef(0);
+  /** Synchronous in-flight flag: state updates are too late for double clicks. */
+  const sendingRef = useRef(false);
+  /** Request id of the current stream, for first-visible-token timing. */
+  const streamRequestIdRef = useRef<string | null>(null);
+  const visibleTokenMarkedRef = useRef(false);
+  useEffect(() => {
+    currentSessionRef.current = currentSessionId;
+  }, [currentSessionId]);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [quizState, setQuizState] = useState<QuestionStateMap>({});
   const [inputMessage, setInputMessage] = useState('');
@@ -184,6 +200,11 @@ export default function DashboardPage() {
   const startNewSession = () => {
     const newId = 'session_' + Math.floor(Math.random() * 10000000);
     setCurrentSessionId(newId);
+    try {
+      window.localStorage.setItem(CHAT_SESSION_KEY, newId);
+    } catch {
+      /* storage is best-effort */
+    }
     setMessages([
       {
         id: makeMessageId(),
@@ -209,10 +230,18 @@ export default function DashboardPage() {
   }, [currentSessionId, startNewSession]);
 
   const switchSession = useCallback(async (sessionId: string) => {
+    const requestId = ++sessionRequestRef.current;
     setCurrentSessionId(sessionId);
+    try {
+      window.localStorage.setItem(CHAT_SESSION_KEY, sessionId);
+    } catch {
+      /* storage is best-effort */
+    }
     setChatHistoryOpen(false);
     try {
       const history = await api.chat.messages(sessionId);
+      // A newer switch (or a refreshed list) won the race: drop this result.
+      if (sessionRequestRef.current !== requestId) return;
       setMessages(
         history.length > 0
           ? history.map((h) => ({
@@ -226,6 +255,7 @@ export default function DashboardPage() {
           : [{ id: makeMessageId(), sender: 'ai', text: 'Welcome back! What would you like to practice?' }],
       );
     } catch {
+      if (sessionRequestRef.current !== requestId) return;
       setMessages([{ id: makeMessageId(), sender: 'ai', text: "Let's continue practicing!" }]);
     }
   }, []);
@@ -235,7 +265,18 @@ export default function DashboardPage() {
       const sessions = await api.chat.sessions();
       setPastSessions(sessions);
       if (sessions.length > 0) {
-        await switchSession(sessions[sessions.length - 1].session_id);
+        // Restore the conversation the user was in before a refresh; only
+        // fall back to the most recent one when it no longer exists.
+        let stored: string | null = null;
+        try {
+          stored = window.localStorage.getItem(CHAT_SESSION_KEY);
+        } catch {
+          /* storage is best-effort */
+        }
+        const target =
+          (stored && sessions.find((s) => s.session_id === stored)?.session_id) ||
+          sessions[sessions.length - 1].session_id;
+        await switchSession(target);
       }
     } catch {
       /* start fresh silently */
@@ -335,8 +376,15 @@ export default function DashboardPage() {
   };
 
   const handleSendMessage = async (textToSend?: string) => {
+    // One in-flight turn per conversation: ignore duplicate submissions
+    // (double click / Enter while the stream is still running).
+    if (sendingRef.current) return;
     const text = (textToSend ?? inputMessage).trim();
     if (!text && !pendingAttachment) return;
+    sendingRef.current = true;
+    visibleTokenMarkedRef.current = false;
+    streamRequestIdRef.current = null;
+    const sendSession = currentSessionId;
 
     const attachment = pendingAttachment;
     // The thumbnail is shown on the user's bubble without the full payload.
@@ -359,8 +407,14 @@ export default function DashboardPage() {
       text || 'I attached a photo — help me talk about it.',
       currentSessionId,
       {
-      onStatus: (status) => setAgentStatus(status),
+      onRequestId: (requestId) => {
+        streamRequestIdRef.current = requestId;
+      },
+      onStatus: (status) => {
+        if (currentSessionRef.current === sendSession) setAgentStatus(status);
+      },
       onDelta: (delta) => {
+        if (currentSessionRef.current !== sendSession) return;
         setAgentStatus('');
         const streamId = streamingIdRef.current;
         if (!streamId) return;
@@ -370,8 +424,16 @@ export default function DashboardPage() {
           }
           return prev.map((m) => (m.id === streamId ? { ...m, text: m.text + delta } : m));
         });
+        // First assistant text actually painted: measured one frame after the
+        // state update commits. Only for the request that produced it.
+        const requestId = streamRequestIdRef.current;
+        if (requestId && !visibleTokenMarkedRef.current) {
+          visibleTokenMarkedRef.current = true;
+          requestAnimationFrame(() => markChatEvent(requestId, 'first_visible_token'));
+        }
       },
       onQuiz: (quiz) => {
+        if (currentSessionRef.current !== sendSession) return;
         const streamId = streamingIdRef.current;
         if (!streamId) return;
         setMessages((prev) => {
@@ -396,6 +458,7 @@ export default function DashboardPage() {
         });
       },
       onPlan: (plan) => {
+        if (currentSessionRef.current !== sendSession) return;
         const streamId = streamingIdRef.current;
         if (!streamId) return;
         setMessages((prev) => {
@@ -417,10 +480,12 @@ export default function DashboardPage() {
         });
       },
       onError: (message) => {
-        setMessages((prev) => [
-          ...prev,
-          { id: makeMessageId(), sender: 'ai', text: `⚠️ ${message}` },
-        ]);
+        if (currentSessionRef.current === sendSession) {
+          setMessages((prev) => [
+            ...prev,
+            { id: makeMessageId(), sender: 'ai', text: `⚠️ ${message}` },
+          ]);
+        }
         setIsTyping(false);
         setAgentStatus('');
       },
@@ -433,6 +498,7 @@ export default function DashboardPage() {
       },
     }, attachment);
 
+    sendingRef.current = false;
     setIsTyping(false);
   };
 

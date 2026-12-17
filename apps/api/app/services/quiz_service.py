@@ -9,6 +9,7 @@ feed mastery, agent memory and adaptive difficulty.
 from __future__ import annotations
 
 import json
+import logging
 
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
@@ -29,6 +30,8 @@ from app.services.grading import (
     sentence_tokens,
 )
 
+logger = logging.getLogger("asset.quiz")
+
 
 # --- Persistence -------------------------------------------------------------
 
@@ -44,9 +47,23 @@ def persist_practice_questions(
 
     ``quiz_group`` ties the rows to the chat message that introduced them, so
     history reloads can rebuild the interactive card.
+
+    Generated questions are untrusted model output: entries without a real
+    question or answer are dropped (and logged) instead of being persisted
+    and presented to the learner as a working quiz.
     """
+    valid = [
+        q
+        for q in payload.questions
+        if str(q.question or "").strip() and str(q.answer or "").strip()
+    ]
+    if len(valid) != len(payload.questions):
+        logger.warning(
+            "dropped %s malformed generated question(s) before persistence",
+            len(payload.questions) - len(valid),
+        )
     stored: list[PracticeQuestion] = []
-    for idx, question in enumerate(payload.questions):
+    for idx, question in enumerate(valid):
         row = PracticeQuestion(
             learner_id=learner_id,
             session_id=session_id,
