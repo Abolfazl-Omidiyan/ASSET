@@ -64,7 +64,14 @@ _TYPE_PATTERNS = (
     ("mini_app", re.compile(r"\bmini[- ]?app\b|\binteractive app\b", re.I)),
 )
 _GAME_PATTERN = re.compile(r"\bgame\b|\bduolingo\b|\bhearts?\b|\bstreak\b|\bxp\b", re.I)
-_FLASHCARD_PATTERN = re.compile(r"\bflashcards?\b|\bmatching\b", re.I)
+_FLASHCARD_PATTERN = re.compile(r"\bflashcards?\b", re.I)
+# Interaction that only makes sense inside a playable activity.
+_GAME_INTERACTION = re.compile(
+    r"\bmatching\b|\bsequencing\b|\bprogress bar\b|\breplay\b|\bplay again\b|"
+    r"\bhearts?\b|\bstreak\b|\bscore\b|\bxp\b|\bpoints?\b",
+    re.I,
+)
+_MCQ_PATTERN = re.compile(r"multiple[- ]choice|\d\s*(?:or|-)\s*\d\s+answer options?", re.I)
 
 _TOPIC_PATTERN = re.compile(
     r"\b(?:about|on|for|covering)\s+(?:the\s+)?([a-z][a-z ,-]{2,60}?)"
@@ -94,6 +101,9 @@ class RequirementState:
     objective: str = ""
     artifact_type: str | None = None
     level: str | None = None
+    # What the user actually wrote (e.g. "B1"), so an explicit level is never
+    # mistaken for the generic default later.
+    level_evidence: str | None = None
     topic: str | None = None
     item_count: int | None = None
     mechanics: list[str] = field(default_factory=list)
@@ -129,8 +139,10 @@ class RequirementState:
             self.objective = (self.objective + "\n" + clean).strip()[:_MAX_OBJECTIVE_CHARS]
 
         for pattern, level in _LEVEL_PATTERNS:
-            if pattern.search(clean):
+            match = pattern.search(clean)
+            if match:
                 self.level = level
+                self.level_evidence = match.group(0)
                 break
 
         detected = _detect_type(clean)
@@ -188,11 +200,35 @@ class RequirementState:
 
 
 def _detect_type(text: str) -> str | None:
+    """Artifact type by precedence: explicit > interaction/content > compatible > none.
+
+    - An explicit non-ambiguous format wins (lesson plan, listening, reading…).
+    - Flashcard wording alone stays a flashcard; it becomes a game only when
+      the requested interaction is game-shaped (matching, hearts, progress…).
+    - Vocabulary matching / sequencing are playable games; plain
+      multiple-choice grammar practice is a quiz.
+    """
+    explicit = None
     for name, pattern in _TYPE_PATTERNS:
         if pattern.search(text):
-            return name
-    if _GAME_PATTERN.search(text):
+            explicit = name
+            break
+    wants_flashcard = bool(_FLASHCARD_PATTERN.search(text))
+    wants_game = bool(_GAME_PATTERN.search(text))
+    game_interaction = bool(_GAME_INTERACTION.search(text))
+    mcq = bool(_MCQ_PATTERN.search(text))
+
+    if explicit in ("lesson", "listening", "video", "reading", "mini_app"):
+        return explicit
+    if explicit == "quiz":
+        # "quiz" plus game mechanics ("quiz game with hearts") is a game.
+        return "game" if (wants_game or game_interaction) else "quiz"
+    if wants_game or (wants_flashcard and game_interaction):
         return "game"
-    if _FLASHCARD_PATTERN.search(text):
+    if wants_flashcard:
         return "flashcard"
+    if game_interaction:
+        return "game"
+    if mcq:
+        return "quiz"
     return None

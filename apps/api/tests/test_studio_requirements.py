@@ -145,6 +145,38 @@ def test_exact_production_conversation_accumulates_every_requirement():
     assert "boarding pass" in state.generation_prompt()
 
 
+ACCEPTANCE_REQUEST = (
+    "Create a B1 English travel vocabulary game in a Duolingo-style flashcard format. "
+    "Teach exactly these 5 words with short definitions: itinerary, boarding pass, luggage, "
+    "destination, accommodation.\n\nGame format: multiple-choice matching, show a word or "
+    "definition and 3-4 answer options. Include a progress bar, score/XP, hearts or streak, "
+    "and a replay button.\n\nAssessment: instant correct/incorrect feedback, reveal the "
+    "correct answer after a mistake, final score summary, and retry. Do not ask clarifying "
+    "questions. Generate now."
+)
+
+
+def test_exact_acceptance_request_state():
+    state = RequirementState().merge(ACCEPTANCE_REQUEST)
+    assert state.is_ready() is True
+    assert state.effective_type() == "game"  # Duolingo-style matching is playable
+    assert state.level == "Intermediate" and state.level_evidence == "B1"
+    assert state.item_count == 5
+    assert state.approved_defaults is True
+    for mechanic in (
+        "matching",
+        "multiple_choice",
+        "progress_bar",
+        "score_xp",
+        "hearts_streak",
+        "instant_feedback",
+        "correct_answer_reveal",
+        "final_score",
+        "replay",
+    ):
+        assert mechanic in state.mechanics, mechanic
+
+
 async def test_exact_conversation_asks_no_questions_and_generates(
     client, teacher_token, monkeypatch
 ):
@@ -190,6 +222,34 @@ def test_requirements_arriving_over_several_messages_merge():
     assert state.artifact_type == "flashcard"
     assert state.level == "Intermediate"
     assert state.topic is not None
+
+
+def test_artifact_type_precedence():
+    # Explicit flashcard wording alone is never converted into a quiz.
+    assert RequirementState().merge("Make flashcards about travel words").artifact_type == "flashcard"
+    # Vocabulary matching is a playable game.
+    assert RequirementState().merge("Vocabulary matching with pairs").artifact_type == "game"
+    # Plain grammar multiple choice stays a quiz.
+    assert RequirementState().merge("Grammar multiple choice practice").artifact_type == "quiz"
+    # Story sequencing is game-shaped.
+    assert RequirementState().merge("Story sequencing exercise").artifact_type == "game"
+    # An explicit format beats interaction words.
+    assert RequirementState().merge("A reading with a progress bar").artifact_type == "reading"
+
+
+def test_defaults_never_convert_flashcards_to_quiz():
+    state = RequirementState().merge("Make flashcards about travel words, use defaults")
+    assert state.approved_defaults is True
+    assert state.effective_type() == "flashcard"
+
+
+def test_explicit_level_is_not_replaced_by_a_later_default():
+    state = RequirementState().merge("Create flashcards for B1 learners")
+    assert state.level == "Intermediate"  # B1 maps to the product level
+    assert state.level_evidence == "B1"
+    state = state.merge("Add five words and a progress bar")
+    assert state.level == "Intermediate"
+    assert state.level_evidence == "B1"
 
 
 def test_user_changing_a_requirement_overrides_it():
