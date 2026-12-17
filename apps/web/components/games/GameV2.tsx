@@ -63,6 +63,28 @@ function evaluateLocally(
   };
 }
 
+/** Human-readable correct answer for the round, shown after a mistake. */
+function correctAnswerText(round: GameRoundV2): string {
+  if (round.mechanic === "choice") {
+    return round.interaction.options
+      .filter((option) => round.evaluation.correct_option_ids.includes(option.id))
+      .map((option) => option.text)
+      .join(", ");
+  }
+  if (round.mechanic === "text_entry") {
+    return round.evaluation.accepted_answers[0] ?? "";
+  }
+  if (round.mechanic === "ordering") {
+    const byId = new Map(round.interaction.items.map((item) => [item.id, item.text]));
+    return round.evaluation.correct_order.map((id) => byId.get(id) ?? id).join(" → ");
+  }
+  const left = new Map(round.interaction.left_items.map((item) => [item.id, item.text]));
+  const right = new Map(round.interaction.right_items.map((item) => [item.id, item.text]));
+  return Object.entries(round.evaluation.correct_matches)
+    .map(([leftId, rightId]) => `${left.get(leftId) ?? leftId} → ${right.get(rightId) ?? rightId}`)
+    .join("; ");
+}
+
 export function GameV2({
   artifact,
   evaluator,
@@ -111,7 +133,8 @@ export function GameV2({
             : "Correct!",
         );
       } else {
-        setFeedback("Not quite.");
+        const reveal = correctAnswerText(round);
+        setFeedback(reveal ? `Not quite. Correct answer: ${reveal}` : "Not quite.");
       }
       setAnswered(true);
     } catch (err) {

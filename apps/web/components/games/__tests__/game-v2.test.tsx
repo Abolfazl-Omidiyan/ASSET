@@ -40,6 +40,17 @@ describe("GameV2 learner/owner boundary", () => {
     expect(await screen.findByText("Correct! +2")).toBeInTheDocument();
   });
 
+  it("reveals the correct answer after a mistake", async () => {
+    const user = userEvent.setup();
+    render(<GameV2 artifact={v2Artifact([choiceRound])} mode="owner_preview" />);
+
+    await user.click(screen.getByRole("button", { name: "Option B" }));
+
+    expect(
+      await screen.findByText("Not quite. Correct answer: Option A"),
+    ).toBeInTheDocument();
+  });
+
   it("does not render private evaluation fields", () => {
     const { container } = render(
       <GameV2
