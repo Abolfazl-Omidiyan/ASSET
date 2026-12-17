@@ -126,6 +126,13 @@ async function installMocks(page: Page) {
       return json(route, 200, state.project);
     }
 
+    if (path === "/api/v1/studio/projects/10" && method === "PATCH") {
+      if (!state.project) return json(route, 404, { detail: "Project not found" });
+      const body = JSON.parse(request.postData() ?? "{}");
+      state.project = { ...state.project, ...body };
+      return json(route, 200, state.project);
+    }
+
     if (path === "/api/v1/studio/projects/10/messages" && method === "GET") {
       return json(route, 200, state.messages);
     }
@@ -188,6 +195,23 @@ async function installMocks(page: Page) {
     if (path === "/api/v1/content/50" && method === "GET") {
       if (!state.module) return json(route, 404, { detail: "Module not found" });
       return json(route, 200, state.module);
+    }
+
+    if (path === "/api/v1/content/50/publish" && method === "POST") {
+      if (!state.module) return json(route, 404, { detail: "Module not found" });
+      state.module = {
+        ...state.module,
+        status: "published",
+        published_version_id: state.module.current_version_id,
+      };
+      return json(route, 200, state.module);
+    }
+
+    if (path === "/api/v1/content/50/share" && method === "GET") {
+      return json(route, 200, {
+        share_token: "e2e_share_token",
+        published_version_id: state.module?.current_version_id ?? null,
+      });
     }
 
     if (path === "/api/v1/studio/projects/10/stream" && method === "POST") {
@@ -473,7 +497,66 @@ test.describe("AI Studio browser workspace", () => {
     await page.getByRole("button", { name: "Chat" }).click();
     await expect(page.getByLabel("Project conversation")).toBeVisible();
 
+    await page.screenshot({ path: "test-results/studio-workspace-mobile.png", fullPage: true });
+
     await page.goto("/ai-studio/99");
     await expect(page.getByText("Project not found or unavailable.")).toBeVisible();
+  });
+
+  test("toolbar: rename, structure view and publish", async ({ page }) => {
+    state.project = {
+      id: 10,
+      owner_id: 1,
+      content_module_id: 50,
+      chat_session_id: "studio_e2e",
+      title: "Toolbar project",
+      status: "active",
+      created_at: "2026-12-13T00:00:00",
+      updated_at: "2026-12-13T00:00:00",
+    };
+    state.module = {
+      id: 50,
+      title: "Toolbar artifact",
+      module_type: "game",
+      level: "Intermediate",
+      confidence: 0.9,
+      status: "pending",
+      created_by: 1,
+      current_version_id: 300,
+      published_version_id: null,
+      questions: [],
+      artifact: artifact("Toolbar artifact"),
+    };
+    state.versions = [
+      {
+        id: 300,
+        version_number: 1,
+        description: "Initial generation",
+        created_at: "2026-12-13T00:00:00",
+        is_current: true,
+        is_published: false,
+        origin: "initial_generation",
+      },
+    ];
+
+    await page.goto("/ai-studio/10");
+
+    // Rename through the workspace toolbar.
+    await page.getByRole("button", { name: "Rename project" }).click();
+    await page.getByLabel("Project title").fill("Renamed in toolbar");
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByRole("heading", { name: "Renamed in toolbar" })).toBeVisible();
+
+    // Structure view inspects the saved artifact; Rendered goes back.
+    await page.getByRole("button", { name: "Structure" }).click();
+    await expect(page.getByLabel("Artifact structure")).toContainText('"game_type"');
+    await page.getByRole("button", { name: "Rendered" }).click();
+    await expect(page.getByText("Left one", { exact: true })).toBeVisible();
+
+    // Publish shows the share token returned by the API.
+    await page.getByRole("button", { name: "Publish" }).click();
+    await expect(page.getByText(/Share link/)).toContainText("e2e_share_token");
+
+    await page.screenshot({ path: "test-results/studio-workspace-desktop.png", fullPage: true });
   });
 });

@@ -36,6 +36,7 @@ export function StudioWorkspace({
   onSendMessage,
   onRefreshPreview,
   onPublish,
+  onRename,
   onBack,
 }: {
   project: StudioProject;
@@ -61,6 +62,8 @@ export function StudioWorkspace({
   onRefreshPreview?: () => Promise<void>;
   /** Publish the current version; resolves with the share token (if any). */
   onPublish?: () => Promise<{ share_token?: string | null }>;
+  /** Persist a new project title. */
+  onRename?: (title: string) => Promise<void>;
   onBack: () => void;
 }) {
   const [draft, setDraft] = useState("");
@@ -75,6 +78,12 @@ export function StudioWorkspace({
   const [publishing, setPublishing] = useState(false);
   const [publishError, setPublishError] = useState("");
   const [shareToken, setShareToken] = useState<string | null>(null);
+  /** "preview" renders the interactive artifact; "structure" inspects its JSON. */
+  const [previewMode, setPreviewMode] = useState<"preview" | "structure">("preview");
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [renameError, setRenameError] = useState("");
 
   const send = async () => {
     const text = draft.trim();
@@ -127,6 +136,21 @@ export function StudioWorkspace({
     }
   };
 
+  const saveRename = async () => {
+    const title = renameDraft.trim();
+    if (!onRename || !title || renameBusy) return;
+    setRenameBusy(true);
+    setRenameError("");
+    try {
+      await onRename(title);
+      setRenaming(false);
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : "Rename failed.");
+    } finally {
+      setRenameBusy(false);
+    }
+  };
+
   const publish = async () => {
     if (!onPublish || publishing) return;
     setPublishing(true);
@@ -160,10 +184,60 @@ export function StudioWorkspace({
           Back to projects
         </Button>
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-lg font-bold text-foreground">{project.title}</h1>
+          {renaming ? (
+            <form
+              className="flex flex-wrap items-center gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveRename();
+              }}
+            >
+              <input
+                aria-label="Project title"
+                value={renameDraft}
+                onChange={(event) => setRenameDraft(event.target.value)}
+                autoFocus
+                className="min-w-0 flex-1 rounded-xl border border-border bg-background px-3 py-1.5 text-sm text-foreground outline-none focus:border-brand focus:ring-4 focus:ring-brand/10"
+              />
+              <Button type="submit" size="sm" loading={renameBusy} disabled={!renameDraft.trim()}>
+                Save
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => setRenaming(false)}
+              >
+                Cancel
+              </Button>
+            </form>
+          ) : (
+            <div className="flex items-center gap-2">
+              <h1 className="truncate text-lg font-bold text-foreground">{project.title}</h1>
+              {onRename && (
+                <button
+                  type="button"
+                  aria-label="Rename project"
+                  onClick={() => {
+                    setRenameDraft(project.title);
+                    setRenameError("");
+                    setRenaming(true);
+                  }}
+                  className="text-xs font-semibold text-muted underline-offset-2 hover:text-foreground hover:underline"
+                >
+                  Rename
+                </button>
+              )}
+            </div>
+          )}
           <p className="text-xs text-muted">
             Project #{project.id} · Session {project.chat_session_id}
           </p>
+          {renameError && (
+            <p className="text-xs text-danger" role="alert">
+              {renameError}
+            </p>
+          )}
         </div>
         <Badge tone={project.status === "active" ? "success" : "neutral"}>
           {project.status}
@@ -355,6 +429,24 @@ export function StudioWorkspace({
             </div>
             <div className="flex items-center gap-1">
               {displayVersionId && <Badge tone="brand">v{displayVersionId}</Badge>}
+              <Button
+                type="button"
+                size="sm"
+                variant={previewMode === "preview" ? "primary" : "secondary"}
+                aria-pressed={previewMode === "preview"}
+                onClick={() => setPreviewMode("preview")}
+              >
+                Rendered
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={previewMode === "structure" ? "primary" : "secondary"}
+                aria-pressed={previewMode === "structure"}
+                onClick={() => setPreviewMode("structure")}
+              >
+                Structure
+              </Button>
               {onRefreshPreview && !isHistorical && (
                 <Button
                   type="button"
@@ -490,12 +582,26 @@ export function StudioWorkspace({
                 produces a version for this project.
               </div>
             )}
-            {!previewLoading && !previewError && displayArtifact && (
+            {!previewLoading && !previewError && displayArtifact && previewMode === "preview" && (
               <ArtifactRenderer
                 artifact={displayArtifact}
                 moduleType={displayModuleType ?? "lesson"}
                 mode="owner_preview"
               />
+            )}
+            {!previewLoading && !previewError && displayArtifact && previewMode === "structure" && (
+              <div className="space-y-2">
+                <p className="rounded-xl border border-border bg-surface-2 px-3 py-2 text-[11px] text-muted">
+                  Read-only structure of the saved artifact. Changes are made through
+                  the agent conversation and validated before a new version is saved.
+                </p>
+                <pre
+                  aria-label="Artifact structure"
+                  className="overflow-x-auto rounded-xl border border-border bg-background p-3 text-[11px] leading-relaxed text-foreground"
+                >
+                  {JSON.stringify(displayArtifact, null, 2)}
+                </pre>
+              </div>
             )}
           </div>
         </section>

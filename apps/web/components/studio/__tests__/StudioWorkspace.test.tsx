@@ -230,6 +230,37 @@ describe("StudioWorkspace", () => {
     expect(window.confirm).toHaveBeenCalled();
   });
 
+  it("switches between the rendered preview and the read-only structure view", async () => {
+    const user = userEvent.setup();
+    renderWorkspace({
+      artifact: {
+        type: "flashcard",
+        title: "Structured",
+        cards: [{ front: "Front", back: "Back" }],
+      },
+      moduleType: "flashcard",
+    });
+    expect(screen.getByText("Front")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Structure" }));
+    expect(screen.getByLabelText("Artifact structure")).toHaveTextContent('"title": "Structured"');
+    expect(screen.queryByText("Front")).not.toBeInTheDocument();
+    expect(screen.getByText(/Read-only structure/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Rendered" }));
+    expect(screen.getByText("Front")).toBeInTheDocument();
+  });
+
+  it("renames the project through the toolbar", async () => {
+    const user = userEvent.setup();
+    const onRename = vi.fn().mockResolvedValue(undefined);
+    renderWorkspace({ onRename });
+    await user.click(screen.getByRole("button", { name: "Rename project" }));
+    const input = screen.getByLabelText("Project title");
+    await user.clear(input);
+    await user.type(input, "Renamed app");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onRename).toHaveBeenCalledWith("Renamed app"));
+  });
+
   it("shows preview and project error states", () => {
     renderWorkspace({
       error: "Project failed",

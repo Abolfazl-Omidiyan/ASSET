@@ -239,6 +239,10 @@ export function StudioProjectLoader({
         setPreviewError("");
       }}
       onBack={onBack}
+      onRename={async (title) => {
+        const updated = await api.studio.updateProject(projectId, { title });
+        setProject(updated);
+      }}
       onRefreshPreview={async () => {
         if (!module) return;
         const loaded = await api.content.get(module.id);

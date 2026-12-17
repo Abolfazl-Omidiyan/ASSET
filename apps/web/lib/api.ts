@@ -1101,6 +1101,12 @@ export const api = {
         body: input,
       });
     },
+    updateProject(projectId: number, input: Partial<StudioProjectInput>): Promise<StudioProject> {
+      return request<StudioProject>(`${API}/studio/projects/${projectId}`, {
+        method: "PATCH",
+        body: input,
+      });
+    },
     messages(projectId: number): Promise<ChatMessage[]> {
       return request<ChatMessage[]>(`${API}/studio/projects/${projectId}/messages`);
     },
