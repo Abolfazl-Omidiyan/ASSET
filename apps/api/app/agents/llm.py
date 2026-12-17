@@ -15,6 +15,7 @@ import httpx
 import json
 import logging
 import queue
+import random
 import re
 import threading
 import time
@@ -90,6 +91,82 @@ def _is_missing_model(exc: Exception) -> bool:
         return True
     text = str(exc)
     return "404" in text and "not found" in text.lower()
+
+
+def _status_code(exc: BaseException) -> int | None:
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status
+    response = getattr(exc, "response", None)
+    code = getattr(response, "status_code", None)
+    return code if isinstance(code, int) else None
+
+
+def _is_transient_error(exc: BaseException) -> bool:
+    """True only for failures worth retrying (network, 408/429, 5xx).
+
+    Auth, validation, permission and unknown-model errors are permanent:
+    retrying them burns provider quota and delays the real error. The cause
+    chain is inspected because ``complete`` wraps provider errors in
+    ``AgentError``.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(
+            current,
+            (httpx.TimeoutException, httpx.TransportError, TimeoutError, ConnectionError),
+        ):
+            return True
+        code = _status_code(current)
+        if code is not None:
+            return code in (408, 429) or code >= 500
+        message = str(current).lower()
+        if "timed out" in message or "timeout" in message or "temporarily unavailable" in message:
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _retry_delay(attempt: int) -> float:
+    """Exponential backoff with jitter, capped so retries never hang a request."""
+    base = max(0.0, float(settings.agent_retry_backoff_s)) * (2 ** (attempt - 1))
+    return min(30.0, base) * random.uniform(0.5, 1.5)
+
+
+class TurnControl:
+    """Shared deadline + cancellation for one SSE-backed agent turn.
+
+    The SSE keepalive wrapper creates it, attaches it to the worker thread
+    (``bind_turn_control``) and cancels it when the client disconnects or the
+    turn deadline expires. The retry loop consults it between attempts, so a
+    turn never starts an attempt it has no time (or no client) for. An
+    in-flight provider call still runs to its own timeout: Python threads
+    cannot be interrupted safely.
+    """
+
+    def __init__(self, deadline_s: float | None) -> None:
+        self.deadline_at = (
+            time.monotonic() + deadline_s if deadline_s and deadline_s > 0 else None
+        )
+        self.cancelled = threading.Event()
+
+    def remaining(self) -> float | None:
+        if self.deadline_at is None:
+            return None
+        return self.deadline_at - time.monotonic()
+
+
+_control = threading.local()
+
+
+def bind_turn_control(control: TurnControl | None) -> None:
+    _control.state = control
+
+
+def current_turn_control() -> TurnControl | None:
+    return getattr(_control, "state", None)
 
 
 @dataclass
@@ -265,6 +342,13 @@ def complete_json(
     thinking_off = disable_thinking
 
     for attempt in range(1, attempts + 1):
+        control = current_turn_control()
+        if control is not None:
+            if control.cancelled.is_set():
+                raise AgentError("The request was cancelled.")
+            remaining = control.remaining()
+            if remaining is not None and remaining <= 0:
+                raise AgentError("The AI took too long for this request — please try again.")
         try:
             content, pt, ct = complete(
                 system_prompt,
@@ -292,13 +376,26 @@ def complete_json(
             else:
                 return last_result
         except AgentError as exc:
+            if not _is_transient_error(exc):
+                raise
             last_exc = exc
             logger.warning("agent step failed (attempt %s/%s): %s", attempt, attempts, exc)
-        except Exception as exc:  # pragma: no cover - defensive
-            last_exc = AgentError(f"LLM provider error: {exc}")
+        except Exception as exc:
+            wrapped = AgentError(f"LLM provider error: {exc}")
+            if not _is_transient_error(exc):
+                raise wrapped from exc
+            last_exc = wrapped
+            logger.warning("agent step failed (attempt %s/%s): %s", attempt, attempts, exc)
 
         if attempt < attempts:
-            time.sleep(settings.agent_retry_backoff_s * attempt)
+            delay = _retry_delay(attempt)
+            control = current_turn_control()
+            remaining = control.remaining() if control is not None else None
+            if remaining is not None:
+                # Never sleep past the turn deadline: the next attempt would
+                # be rejected anyway, and the client is waiting.
+                delay = min(delay, max(0.0, remaining))
+            time.sleep(delay)
 
     # Callers handle `_parse_error` themselves (deterministic fallbacks); keep
     # returning the last answer instead of raising after retries.

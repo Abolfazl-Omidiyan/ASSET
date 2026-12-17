@@ -239,7 +239,7 @@ Sanity-check through the tunnel — you want JSON (not an HTML warning page) and
 `content-encoding: gzip` on the stream:
 
 ```powershell
-curl.exe -s -H "ngrok-skip-browser-warning: true" https://cardboard-matter-thespian.ngrok-free.dev/api/v1/chat/_limits
+curl.exe -s -H "ngrok-skip-browser-warning: true" https://cardboard-matter-thespian.ngrok-free.dev/health
 ```
 
 ### ⚠️ Before you share an open link
@@ -309,11 +309,11 @@ docker compose up --build
 | Auth | `POST /api/v1/auth/signup`, `/login`, `/refresh`, `/logout` · `GET /auth/me` |
 | Users | `GET`/`PATCH /api/v1/users/me` |
 | Chat | `GET /api/v1/chat/sessions`, `GET /chat/sessions/{id}/messages`, `POST /chat/messages`, `POST /chat/stream` (SSE) |
-| Agents | `POST /api/v1/agents/generate` |
-| Content | `POST /api/v1/content/generate`, `GET /content`, `POST /content/{id}/status` |
+| Content | `GET /api/v1/content`, `POST /content/{id}/status`, `POST /content/{id}/publish` |
+| Studio | `POST`/`GET /api/v1/studio/projects`, `POST /studio/projects/{id}/stream` (SSE), `GET /studio/projects/{id}/versions` |
 | Quiz | `GET /api/v1/quiz/{id}`, `POST /quiz/practice/{id}/answer`, `POST /quiz/modules/{id}/answer` |
 | Classroom | `POST`/`GET /api/v1/classes`, `POST /classes/join`, `GET /classes/mine`, `GET /classes/{id}`, `GET`/`POST /classes/{id}/assignments`, `GET /classes/{id}/analytics`, `GET /assignments/mine` |
-| Progress | `GET /api/v1/progress/me`, `/attempts`, `/skills`, `/memory`, `/agent-runs` · `POST /progress/attempts` |
+| Progress | `GET /api/v1/progress/me`, `/attempts`, `/memory`, `/analysis` |
 | System | `GET /health`, `GET /health/ready` |
 
 All user-scoped endpoints require a `Bearer` access token; identity is derived

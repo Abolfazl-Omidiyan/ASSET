@@ -7,6 +7,7 @@
  */
 
 import { clearSession, getTokens, getUser, setSession, type AuthUser, type TokenPair } from "./auth";
+import { beginChatRequest, markChatEvent } from "./chatMetrics";
 
 export interface AssessmentQuestionResult {
   question_id: string;
@@ -176,21 +177,6 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
 // --- Domain types (mirrors the FastAPI schemas) -------------------------------
 
-export interface Question {
-  id?: number | string;
-  question: string;
-  options: string[];
-  answer: string;
-  explanation?: string;
-}
-
-export interface AgentPayload {
-  title: string;
-  description: string;
-  text_response: string;
-  questions: Question[];
-}
-
 /** A question safe to show a learner — no answer key. */
 export interface PublicQuestion {
   id: number;
@@ -207,14 +193,6 @@ export interface PublicQuiz {
   /** "mcq" (multiple choice) or "word_order" (drag-and-drop sentence builder). */
   kind?: string;
   questions: PublicQuestion[];
-}
-
-export interface TutorReply {
-  sender: string;
-  text: string;
-  quiz: PublicQuiz | null;
-  plan?: LessonPlanInfo | null;
-  meta?: Record<string, unknown> | null;
 }
 
 export interface GradeResult {
@@ -285,37 +263,6 @@ export interface ModuleQuestion {
   skill?: string | null;
 }
 
-export interface ClarificationQuestion {
-  id: string;
-  question: string;
-  optional?: boolean;
-}
-
-export interface GenerationBrief {
-  title: string;
-  original_request: string;
-  audience: string;
-  proficiency_level: string;
-  learning_objectives: string[];
-  module_type: string;
-  activities: string[];
-  assessment: string;
-  feedback: string;
-  assumptions: string[];
-  open_questions: string[];
-  clarification_questions: ClarificationQuestion[];
-  status: string;
-  analysis_method: string;
-}
-
-export interface RequirementsAnalyzeResponse {
-  brief: GenerationBrief;
-  questions: ClarificationQuestion[];
-  assumptions: string[];
-  unresolved: string[];
-  status: string;
-}
-
 export interface PublicActivityResponse {
   title: string;
   module_type: string;
@@ -367,13 +314,6 @@ export interface StudioProject {
   status: string;
   created_at: string;
   updated_at: string;
-}
-
-export interface StudioMessage {
-  id: number;
-  sender: string;
-  text: string;
-  created_at?: string | null;
 }
 
 export interface StudioVersion {
@@ -428,33 +368,6 @@ export interface StudioProjectInput {
   content_module_id?: number | null;
   chat_session_id?: string | null;
   status?: string;
-}
-
-/** Agent Studio background pipeline job (poll shape). */
-export interface EditPreviewResponse {
-  module_id: number;
-  current_version_id: number | null;
-  proposed_artifact: Record<string, unknown>;
-  change_summary: string;
-  validation_ok: boolean;
-  issues: string[];
-}
-
-export interface EditApplyResponse {
-  module_id: number;
-  version_id: number;
-  version_number: number;
-  change_summary: string;
-}
-
-export interface GenerateBatchStatus {
-  job_id: string;
-  status: "running" | "done" | "error";
-  progress: number;
-  stage: string;
-  module_id?: number | null;
-  module: ContentModule | null;
-  error: string | null;
 }
 
 export interface Mastery {
@@ -598,13 +511,6 @@ export interface AttemptRecord {
   given_answer?: string | null;
   is_correct: boolean;
   created_at?: string | null;
-}
-
-export interface AgentMemory {
-  weakness_identified?: string | null;
-  successful_strategy?: string | null;
-  interaction_count: number;
-  updated_at?: string | null;
 }
 
 /** A weak skill singled out by the agent's review (`GET /progress/analysis`). */
@@ -805,6 +711,8 @@ export interface ConversationMessage {
 }
 
 export interface StreamHandlers {
+  /** Correlates browser timings with the backend `chat_turn` log. */
+  onRequestId?: (requestId: string) => void;
   onStatus?: (text: string, data?: Record<string, unknown>) => void;
   onDelta?: (text: string, data?: Record<string, unknown>) => void;
   onQuiz?: (quiz: PublicQuiz) => void;
@@ -872,12 +780,17 @@ async function streamRequest(
   path: string,
   body: unknown,
   handlers: StreamHandlers,
-  options: { lastEventId?: string } = {},
+  options: { lastEventId?: string; totalMs?: number } = {},
 ): Promise<void> {
   const tokens = getTokens();
   const controller = new AbortController();
+  const requestId = beginChatRequest();
+  handlers.onRequestId?.(requestId);
   const SILENCE_MS = 35_000; // server pings ~every 8s; anything longer means death
-  const TOTAL_MS = 8 * 60 * 1000;
+  // Durable Studio jobs pass Infinity: the server terminates the stream at
+  // job completion (and pings while waiting), so an arbitrary client-side
+  // total cap only aborts legitimate long generations.
+  const TOTAL_MS = options.totalMs ?? 8 * 60 * 1000;
   const state = { startedAt: Date.now(), lastBytesAt: Date.now(), terminated: false };
 
   const finish = (message: string): void => {
@@ -902,6 +815,8 @@ async function streamRequest(
       headers: {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
+        // Same id the backend uses in its chat_turn timing log.
+        "X-Request-ID": requestId,
         ...(options.lastEventId ? { "Last-Event-ID": options.lastEventId } : {}),
         ...(tokens?.access_token ? { Authorization: `Bearer ${tokens.access_token}` } : {}),
       },
@@ -959,8 +874,16 @@ async function streamRequest(
         } catch {
           continue;
         }
+        // A parsed event frame: comment heartbeats never reach this point.
+        markChatEvent(requestId, "first_sse_event");
         if (eventName === "status") handlers.onStatus?.(String(data.text ?? ""), data);
-        else if (eventName === "delta") handlers.onDelta?.(String(data.text ?? ""), data);
+        else if (eventName === "delta") {
+          // Only real assistant text counts, never a status or heartbeat.
+          if (String(data.text ?? "").trim()) {
+            markChatEvent(requestId, "first_assistant_content");
+          }
+          handlers.onDelta?.(String(data.text ?? ""), data);
+        }
         else if (eventName === "quiz") handlers.onQuiz?.(data as unknown as PublicQuiz);
         else if (eventName === "plan") handlers.onPlan?.(data as unknown as LessonPlanInfo);
         else if (eventName === "clarification") handlers.onClarification?.(data);
@@ -992,6 +915,7 @@ async function streamRequest(
     }
   } finally {
     clearInterval(watchdog);
+    markChatEvent(requestId, "response_completed");
   }
 }
 
@@ -1060,12 +984,6 @@ export const api = {
     deleteSession(sessionId: string): Promise<void> {
       return request<void>(`${API}/chat/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
     },
-    send(text: string, sessionId: string, attachment?: ChatAttachment | null): Promise<TutorReply> {
-      return request<TutorReply>(`${API}/chat/messages`, {
-        method: "POST",
-        body: { text, session_id: sessionId, attachment: attachment ?? null },
-      });
-    },
     stream(
       text: string,
       sessionId: string,
@@ -1076,6 +994,9 @@ export const api = {
         `${API}/chat/stream`,
         { text, session_id: sessionId, attachment: attachment ?? null },
         handlers,
+        // The backend bounds the turn itself and pings every few seconds; a
+        // fixed client-side total cap only aborts valid long-running work.
+        { totalMs: Number.POSITIVE_INFINITY },
       );
     },
   },
@@ -1186,19 +1107,8 @@ export const api = {
         body: input,
       });
     },
-    deleteProject(projectId: number): Promise<void> {
-      return request<void>(`${API}/studio/projects/${projectId}`, {
-        method: "DELETE",
-      });
-    },
     messages(projectId: number): Promise<ChatMessage[]> {
       return request<ChatMessage[]>(`${API}/studio/projects/${projectId}/messages`);
-    },
-    sendMessage(projectId: number, text: string): Promise<StudioMessage> {
-      return request<StudioMessage>(`${API}/studio/projects/${projectId}/messages`, {
-        method: "POST",
-        body: { text },
-      });
     },
     versions(projectId: number): Promise<StudioVersion[]> {
       return request<StudioVersion[]>(`${API}/studio/projects/${projectId}/versions`);
@@ -1217,9 +1127,6 @@ export const api = {
     activeJob(projectId: number): Promise<StudioJob | null> {
       return request<StudioJob | null>(`${API}/studio/projects/${projectId}/jobs/active`);
     },
-    job(jobId: string): Promise<StudioJob> {
-      return request<StudioJob>(`${API}/studio/jobs/${encodeURIComponent(jobId)}`);
-    },
     streamMessage(
       projectId: number,
       text: string,
@@ -1230,6 +1137,7 @@ export const api = {
         `${API}/studio/projects/${projectId}/stream`,
         { text, idempotency_key: idempotencyKey ?? null },
         handlers,
+        { totalMs: Number.POSITIVE_INFINITY },
       );
     },
     streamJob(
@@ -1241,38 +1149,13 @@ export const api = {
         `${API}/studio/jobs/${encodeURIComponent(jobId)}/stream`,
         {},
         handlers,
-        { lastEventId },
+        { lastEventId, totalMs: Number.POSITIVE_INFINITY },
       );
     },
   },
 
-  // --- content (teacher) ---
+  // --- content ---
   content: {
-    generate(input: { prompt: string; module_type: string; level: string; game_type?: string | null }): Promise<ContentModule> {
-      return request<ContentModule>(`${API}/content/generate`, { method: "POST", body: input });
-    },
-    // Background pipeline job (Agent Studio): start, then poll for stage
-    // progress. One buffered POST kept the tunnel silent for minutes — the
-    // "Agent Studio does not respond" bug (figure 11).
-    generateBatchStart(input: {
-      prompt: string;
-      module_type: string;
-      level: string;
-      length?: string | null;
-      subject?: string | null;
-      game_type?: string | null;
-    }): Promise<{ job_id: string; status: string; progress: number; stage: string }> {
-      return request<{ job_id: string; status: string; progress: number; stage: string }>(
-        `${API}/content/generate/batch`,
-        { method: "POST", body: input },
-      );
-    },
-    generateBatchStatus(jobId: string): Promise<GenerateBatchStatus> {
-      return request<GenerateBatchStatus>(`${API}/content/generate/batch/${jobId}`);
-    },
-   generateBatchStatusLight(jobId: string): Promise<GenerateBatchStatus> {
-      return request<GenerateBatchStatus>(`${API}/content/generate/batch/${jobId}/status`);
-    },
     list(params: { mine?: boolean; status?: string } = {}): Promise<ContentModule[]> {
       const query = new URLSearchParams();
       if (params.mine) query.set("mine", "true");
@@ -1280,22 +1163,7 @@ export const api = {
       const qs = query.toString();
       return request<ContentModule[]>(`${API}/content${qs ? `?${qs}` : ""}`);
     },
-    analyzeRequirements(input: { prompt: string; module_type?: string | null; proficiency_level?: string | null; previous_brief?: GenerationBrief | null; answers?: Record<string, string> | null }): Promise<RequirementsAnalyzeResponse> {
-      return request<RequirementsAnalyzeResponse>(`${API}/content/requirements/analyze`, { method: "POST", body: input });
-    },
-   editPreview(moduleId: number, input: { instruction: string; current_version_id?: number | null }): Promise<EditPreviewResponse> {
-      return request<EditPreviewResponse>(`${API}/content/${moduleId}/edit/preview`, { method: "POST", body: input });
-    },
-   editApply(moduleId: number, input: { instruction: string; artifact: Record<string, unknown>; expected_version_id?: number | null; description?: string | null }): Promise<EditApplyResponse> {
-      return request<EditApplyResponse>(`${API}/content/${moduleId}/edit/apply`, { method: "POST", body: input });
-    },
-   listVersions(moduleId: number): Promise<{ version_number: number; description: string | null; created_at: string | null; version_id: number }[]> {
-      return request(`${API}/content/${moduleId}/versions`);
-    },
-   restoreVersion(moduleId: number, versionNumber: number): Promise<ContentModule> {
-      return request<ContentModule>(`${API}/content/${moduleId}/versions/${versionNumber}/restore`, { method: "POST" });
-    },
-   publicActivity(token: string): Promise<PublicActivityResponse> {
+    publicActivity(token: string): Promise<PublicActivityResponse> {
       return request<PublicActivityResponse>(`${API}/content/public/activities/${encodeURIComponent(token)}`, { auth: false });
     },
    evaluateGameRound(token: string, roundIndex: number, answer: GameSubmissionAnswer, publishedVersionId: number): Promise<GameRoundEvaluation> {
@@ -1313,17 +1181,11 @@ export const api = {
    submitAssessment(attemptId: number, answers: { question_id: string; answer: string }[]): Promise<AssessmentAttemptResponse> {
       return request<AssessmentAttemptResponse>(`${API}/content/assessment-attempts/${attemptId}/submit`, { method: "POST", body: { answers } });
     },
-   getAssessment(attemptId: number): Promise<AssessmentAttemptResponse> {
-      return request<AssessmentAttemptResponse>(`${API}/content/assessment-attempts/${attemptId}`);
-    },
-   get(moduleId: number): Promise<ContentModule> {
+    get(moduleId: number): Promise<ContentModule> {
       return request<ContentModule>(`${API}/content/${moduleId}`);
     },
     publish(moduleId: number): Promise<ContentModule> {
       return request<ContentModule>(`${API}/content/${moduleId}/publish`, { method: "POST" });
-    },
-   unpublish(moduleId: number): Promise<ContentModule> {
-      return request<ContentModule>(`${API}/content/${moduleId}/unpublish`, { method: "POST" });
     },
    getShare(moduleId: number): Promise<{ share_token: string; published_version_id: number | null }> {
       return request<{ share_token: string; published_version_id: number | null }>(`${API}/content/${moduleId}/share`);
@@ -1344,21 +1206,8 @@ export const api = {
     attempts(limit = 20): Promise<AttemptRecord[]> {
       return request<AttemptRecord[]>(`${API}/progress/attempts?limit=${limit}`);
     },
-    memory(): Promise<AgentMemory> {
-      return request<AgentMemory>(`${API}/progress/memory`);
-    },
     analysis(): Promise<ProgressAnalysis> {
       return request<ProgressAnalysis>(`${API}/progress/analysis`);
-    },
-    record(input: {
-      skill?: string;
-      is_correct: boolean;
-      given_answer?: string;
-      session_id?: string;
-      module_id?: number;
-      module_question_id?: number;
-    }): Promise<unknown> {
-      return request(`${API}/progress/attempts`, { method: "POST", body: input });
     },
   },
 
@@ -1369,9 +1218,6 @@ export const api = {
     },
     list(): Promise<Classroom[]> {
       return request<Classroom[]>(`${API}/classes`);
-    },
-    get(classId: number): Promise<Classroom> {
-      return request<Classroom>(`${API}/classes/${classId}`);
     },
     assignments(classId: number): Promise<Assignment[]> {
       return request<Assignment[]>(`${API}/classes/${classId}/assignments`);
@@ -1384,9 +1230,6 @@ export const api = {
     },
     analytics(classId: number): Promise<ClassAnalytics> {
       return request<ClassAnalytics>(`${API}/classes/${classId}/analytics`);
-    },
-    mine(): Promise<Classroom[]> {
-      return request<Classroom[]>(`${API}/classes/mine`);
     },
     join(joinCode: string): Promise<Classroom> {
       return request<Classroom>(`${API}/classes/join`, {

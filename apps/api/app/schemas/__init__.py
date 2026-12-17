@@ -2,8 +2,6 @@
 
 from app.schemas.agent import (
     AgentPayload,
-    GenerateRequest,
-    GenerateResponse,
     Question,
 )
 from app.schemas.auth import (
@@ -20,7 +18,6 @@ from app.schemas.chat import (
     TutorReply,
 )
 from app.schemas.content import (
-    GenerateContentRequest,
     ModuleOut,
     PublishRequest,
     QuestionOut,
@@ -30,8 +27,6 @@ from app.schemas.user import UserOut, UserUpdate
 
 __all__ = [
     "AgentPayload",
-    "GenerateRequest",
-    "GenerateResponse",
     "Question",
     "AuthResponse",
     "LoginRequest",
@@ -42,7 +37,6 @@ __all__ = [
     "ChatMessageOut",
     "SessionSummary",
     "TutorReply",
-    "GenerateContentRequest",
     "ModuleOut",
     "PublishRequest",
     "QuestionOut",

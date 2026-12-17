@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import queue
+import threading
 
 from fastapi import APIRouter, Depends, Header, Query, status
 from fastapi.responses import StreamingResponse
@@ -35,6 +37,10 @@ from app.services import (
 router = APIRouter(prefix="/studio", tags=["studio"])
 logger = logging.getLogger("asset.studio")
 
+# Seconds of worker silence before the SSE stream emits a comment ping.
+# Kept well under client liveness watchdogs (e.g. 35s in the web client).
+_STREAM_PING_SECONDS = 10
+
 
 def _sse(event: str, data: dict, event_id: str | None = None) -> str:
     prefix = f"id: {event_id}\n" if event_id else ""
@@ -63,9 +69,32 @@ def _job_stream_response(
     job_id: str, project_id: int, after: int = 0
 ) -> StreamingResponse:
     def event_stream():
-        for seq, event_type, payload in studio_job_service.iter_job_events(
-            job_id, after
-        ):
+        # iter_job_events blocks while the worker thinks (minutes, during
+        # provider calls). Run it on a thread and emit SSE comment pings
+        # while idle so client liveness watchdogs do not abort durable
+        # jobs that are legitimately still running. Comments carry no
+        # data and are ignored by the event parser.
+        events: queue.Queue = queue.Queue()
+
+        def produce() -> None:
+            try:
+                for item in studio_job_service.iter_job_events(job_id, after):
+                    events.put(item)
+            except Exception:  # noqa: BLE001 - stream must end, not hang
+                logger.exception("Studio event producer failed", extra={"job_id": job_id})
+            finally:
+                events.put(None)
+
+        threading.Thread(target=produce, daemon=True).start()
+        while True:
+            try:
+                item = events.get(timeout=_STREAM_PING_SECONDS)
+            except queue.Empty:
+                yield ": ping\n\n"
+                continue
+            if item is None:
+                return
+            seq, event_type, payload = item
             event_id = f"{job_id}:{seq}"
             yield _sse(
                 event_type,

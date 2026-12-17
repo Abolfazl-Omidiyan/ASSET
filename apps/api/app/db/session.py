@@ -37,3 +37,19 @@ engine = create_engine(
 )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+
+
+def commit_keep_state(db) -> None:
+    """Commit without expiring loaded objects.
+
+    The default ``expire_on_commit`` turns the next attribute read into a
+    SELECT (or a DetachedInstanceError once the session closes). For rows we
+    just wrote those values cannot have changed, so the reload is pure
+    overhead. The session's own setting is restored afterwards.
+    """
+    expire = db.expire_on_commit
+    db.expire_on_commit = False
+    try:
+        db.commit()
+    finally:
+        db.expire_on_commit = expire

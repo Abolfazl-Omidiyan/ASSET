@@ -124,7 +124,26 @@ def create_or_get_job(
     text: str,
     idempotency_key: str | None,
 ) -> tuple[StudioJob, bool]:
-    """Create one durable job, or return the idempotent existing job."""
+    """Create one durable job, or return the idempotent existing job.
+
+    The project row is locked FOR UPDATE before any check/insert so job
+    creation serializes against project deletion (which takes the same
+    lock) and account erasure: either creation commits first and the
+    deleter then observes the active job, or deletion commits first and
+    creation observes no project (404) instead of inserting a job whose
+    foreign key fails mid-flight.
+    """
+    locked_project = db.scalar(
+        select(StudioProject)
+        .where(StudioProject.id == project.id)
+        .with_for_update()
+    )
+    if locked_project is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Project not found"
+        )
+    project = locked_project
+
     key = idempotency_key or uuid.uuid4().hex
     existing = db.scalar(
         select(StudioJob).where(
@@ -726,13 +745,18 @@ def iter_job_events(job_id: str, after: int = 0, timeout_seconds: int | None = N
     cursor = after
     while True:
         with SessionLocal() as db:
+            # Read the job status FIRST: status and its terminal events are
+            # committed atomically, and each statement gets a fresh snapshot
+            # (SQLite autocommit reads, PostgreSQL READ COMMITTED). Reading
+            # events first could observe a terminal status whose final
+            # error/done batch was not yet visible, truncating the stream.
+            job = db.get(StudioJob, job_id)
+            status_value = job.status if job else FAILED
             events = db.scalars(
                 select(StudioJobEvent)
                 .where(StudioJobEvent.job_id == job_id, StudioJobEvent.seq > cursor)
                 .order_by(StudioJobEvent.seq)
             ).all()
-            job = db.get(StudioJob, job_id)
-            status_value = job.status if job else FAILED
             payloads = [
                 (event.seq, event.event_type, json.loads(event.payload_json))
                 for event in events

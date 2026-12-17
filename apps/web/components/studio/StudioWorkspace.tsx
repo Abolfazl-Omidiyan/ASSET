@@ -34,6 +34,9 @@ export function StudioWorkspace({
   onReturnToCurrent,
   onRestoreVersion,
   onSendMessage,
+  onRefreshPreview,
+  onPublish,
+  onRename,
   onBack,
 }: {
   project: StudioProject;
@@ -55,6 +58,12 @@ export function StudioWorkspace({
   onReturnToCurrent?: () => void;
   onRestoreVersion?: (versionId: number) => Promise<void>;
   onSendMessage: (text: string) => Promise<void>;
+  /** Reload the live preview artifact from the server. */
+  onRefreshPreview?: () => Promise<void>;
+  /** Publish the current version; resolves with the share token (if any). */
+  onPublish?: () => Promise<{ share_token?: string | null }>;
+  /** Persist a new project title. */
+  onRename?: (title: string) => Promise<void>;
   onBack: () => void;
 }) {
   const [draft, setDraft] = useState("");
@@ -64,6 +73,17 @@ export function StudioWorkspace({
   const [restoringId, setRestoringId] = useState<number | null>(null);
   const [restoreMessage, setRestoreMessage] = useState("");
   const [restoreError, setRestoreError] = useState("");
+  const [fullscreen, setFullscreen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [publishError, setPublishError] = useState("");
+  const [shareToken, setShareToken] = useState<string | null>(null);
+  /** "preview" renders the interactive artifact; "structure" inspects its JSON. */
+  const [previewMode, setPreviewMode] = useState<"preview" | "structure">("preview");
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [renameError, setRenameError] = useState("");
 
   const send = async () => {
     const text = draft.trim();
@@ -106,6 +126,45 @@ export function StudioWorkspace({
     }
   };
 
+  const refreshPreview = async () => {
+    if (!onRefreshPreview || refreshing) return;
+    setRefreshing(true);
+    try {
+      await onRefreshPreview();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const saveRename = async () => {
+    const title = renameDraft.trim();
+    if (!onRename || !title || renameBusy) return;
+    setRenameBusy(true);
+    setRenameError("");
+    try {
+      await onRename(title);
+      setRenaming(false);
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : "Rename failed.");
+    } finally {
+      setRenameBusy(false);
+    }
+  };
+
+  const publish = async () => {
+    if (!onPublish || publishing) return;
+    setPublishing(true);
+    setPublishError("");
+    try {
+      const result = await onPublish();
+      setShareToken(result.share_token ?? null);
+    } catch (err) {
+      setPublishError(err instanceof Error ? err.message : "Publish failed.");
+    } finally {
+      setPublishing(false);
+    }
+  };
+
   const displayArtifact = historicalVersion?.artifact ?? artifact;
   const displayModuleType = historicalVersion?.module_type ?? moduleType;
   const displayVersionId = historicalVersion?.id ?? currentVersionId;
@@ -125,10 +184,60 @@ export function StudioWorkspace({
           Back to projects
         </Button>
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-lg font-bold text-foreground">{project.title}</h1>
+          {renaming ? (
+            <form
+              className="flex flex-wrap items-center gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveRename();
+              }}
+            >
+              <input
+                aria-label="Project title"
+                value={renameDraft}
+                onChange={(event) => setRenameDraft(event.target.value)}
+                autoFocus
+                className="min-w-0 flex-1 rounded-xl border border-border bg-background px-3 py-1.5 text-sm text-foreground outline-none focus:border-brand focus:ring-4 focus:ring-brand/10"
+              />
+              <Button type="submit" size="sm" loading={renameBusy} disabled={!renameDraft.trim()}>
+                Save
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => setRenaming(false)}
+              >
+                Cancel
+              </Button>
+            </form>
+          ) : (
+            <div className="flex items-center gap-2">
+              <h1 className="truncate text-lg font-bold text-foreground">{project.title}</h1>
+              {onRename && (
+                <button
+                  type="button"
+                  aria-label="Rename project"
+                  onClick={() => {
+                    setRenameDraft(project.title);
+                    setRenameError("");
+                    setRenaming(true);
+                  }}
+                  className="text-xs font-semibold text-muted underline-offset-2 hover:text-foreground hover:underline"
+                >
+                  Rename
+                </button>
+              )}
+            </div>
+          )}
           <p className="text-xs text-muted">
             Project #{project.id} · Session {project.chat_session_id}
           </p>
+          {renameError && (
+            <p className="text-xs text-danger" role="alert">
+              {renameError}
+            </p>
+          )}
         </div>
         <Badge tone={project.status === "active" ? "success" : "neutral"}>
           {project.status}
@@ -148,7 +257,28 @@ export function StudioWorkspace({
               : " · Not published"}
           </span>
         )}
+        {onPublish && currentVersionId ? (
+          <Button
+            type="button"
+            size="sm"
+            loading={publishing}
+            onClick={() => void publish()}
+          >
+            Publish
+          </Button>
+        ) : null}
       </header>
+
+      {shareToken && (
+        <p className="rounded-xl border border-success-soft bg-success-soft px-3 py-2 text-xs text-success" role="status">
+          Published. Share link: /public/activities/{shareToken}
+        </p>
+      )}
+      {publishError && (
+        <p className="rounded-xl border border-danger-soft bg-danger-soft px-3 py-2 text-xs text-danger" role="alert">
+          {publishError}
+        </p>
+      )}
 
       <div
         className="flex gap-2 md:hidden"
@@ -228,10 +358,6 @@ export function StudioWorkspace({
           </div>
 
           <div className="border-t border-border p-3">
-            <div className="mb-2 rounded-xl border border-warning-soft bg-warning-soft px-3 py-2 text-[11px] text-warning">
-              Agent generation is not connected yet. Messages are saved, but no AI
-              reply will be generated in this phase.
-            </div>
             <form
               onSubmit={(event) => {
                 event.preventDefault();
@@ -282,12 +408,16 @@ export function StudioWorkspace({
 
         <section
           aria-label="Artifact preview"
-          className={`min-h-[26rem] flex-col overflow-hidden rounded-2xl border border-border bg-surface ${
-            mobilePanel === "chat" ? "hidden md:flex" : "flex"
-          }`}
+          className={
+            fullscreen
+              ? "fixed inset-0 z-50 flex flex-col overflow-hidden bg-surface"
+              : `min-h-[26rem] flex-col overflow-hidden rounded-2xl border border-border bg-surface ${
+                  mobilePanel === "chat" ? "hidden md:flex" : "flex"
+                }`
+          }
         >
-          <div className="flex items-center justify-between border-b border-border px-4 py-3">
-            <div>
+          <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+            <div className="min-w-0">
               <h2 className="text-sm font-bold text-foreground">
                 {isHistorical ? "Historical preview" : "Live preview"}
               </h2>
@@ -297,7 +427,47 @@ export function StudioWorkspace({
                   : "Project artifact"}
               </p>
             </div>
-            {displayVersionId && <Badge tone="brand">v{displayVersionId}</Badge>}
+            <div className="flex items-center gap-1">
+              {displayVersionId && <Badge tone="brand">v{displayVersionId}</Badge>}
+              <Button
+                type="button"
+                size="sm"
+                variant={previewMode === "preview" ? "primary" : "secondary"}
+                aria-pressed={previewMode === "preview"}
+                onClick={() => setPreviewMode("preview")}
+              >
+                Rendered
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={previewMode === "structure" ? "primary" : "secondary"}
+                aria-pressed={previewMode === "structure"}
+                onClick={() => setPreviewMode("structure")}
+              >
+                Structure
+              </Button>
+              {onRefreshPreview && !isHistorical && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  loading={refreshing}
+                  onClick={() => void refreshPreview()}
+                >
+                  Refresh
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                aria-pressed={fullscreen}
+                onClick={() => setFullscreen((value) => !value)}
+              >
+                {fullscreen ? "Exit fullscreen" : "Fullscreen"}
+              </Button>
+            </div>
           </div>
 
           <details className="border-b border-border px-4 py-2 text-xs">
@@ -412,12 +582,26 @@ export function StudioWorkspace({
                 produces a version for this project.
               </div>
             )}
-            {!previewLoading && !previewError && displayArtifact && (
+            {!previewLoading && !previewError && displayArtifact && previewMode === "preview" && (
               <ArtifactRenderer
                 artifact={displayArtifact}
                 moduleType={displayModuleType ?? "lesson"}
                 mode="owner_preview"
               />
+            )}
+            {!previewLoading && !previewError && displayArtifact && previewMode === "structure" && (
+              <div className="space-y-2">
+                <p className="rounded-xl border border-border bg-surface-2 px-3 py-2 text-[11px] text-muted">
+                  Read-only structure of the saved artifact. Changes are made through
+                  the agent conversation and validated before a new version is saved.
+                </p>
+                <pre
+                  aria-label="Artifact structure"
+                  className="overflow-x-auto rounded-xl border border-border bg-background p-3 text-[11px] leading-relaxed text-foreground"
+                >
+                  {JSON.stringify(displayArtifact, null, 2)}
+                </pre>
+              </div>
             )}
           </div>
         </section>

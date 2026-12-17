@@ -9,7 +9,7 @@ from typing import Literal
 
 from sqlalchemy.orm import Session
 
-from app.agents import orchestrator, planner
+from app.agents import moderation, orchestrator, planner
 from app.models.content import ContentModule
 from app.models.content_version import ContentModuleVersion
 from app.models.studio_project import StudioProject
@@ -18,7 +18,9 @@ from app.services import (
     chat_service,
     content_service,
     edit_service,
+    listening_service,
     publication_snapshot,
+    video_service,
 )
 
 logger = logging.getLogger("asset.studio")
@@ -92,6 +94,75 @@ def _safe_error(
     )
 
 
+def _deterministic_initial(
+    db: Session,
+    project: StudioProject,
+    brief,
+    correlation_id: str | None,
+    plan: dict,
+) -> StudioGenerationResult:
+    """Listening/video creation via the curated deterministic catalogues.
+
+    Mirrors the former teacher sync-generation branches: no LLM pipeline,
+    confidence 0.99, payload screened before persistence.
+    """
+    if brief.module_type == "listening":
+        track, payload = listening_service.teacher_module(
+            db, level=brief.proficiency_level, prompt=brief.original_request
+        )
+        verification = listening_service.teacher_verification(track)
+        source_prompt = f"listening:{track.key} · {brief.original_request}"
+    else:
+        track, payload = video_service.teacher_module(
+            db, level=brief.proficiency_level, prompt=brief.original_request
+        )
+        verification = video_service.teacher_verification(track)
+        source_prompt = f"video:{track.key} - {brief.original_request}"
+
+    content_verdict = moderation.check_agent_payload(payload)
+    if content_verdict.flagged:
+        return _safe_error(
+            db,
+            project,
+            "The generated content was rejected by moderation and was not saved.",
+            code="moderation_rejected",
+            plan=plan,
+        )
+
+    if correlation_id:
+        source_prompt = f"[studio:{correlation_id}] {source_prompt}"
+    created = content_service.create_module(
+        db,
+        teacher_id=project.owner_id,
+        prompt=source_prompt,
+        module_type=brief.module_type,
+        level=brief.proficiency_level,
+        payload=payload,
+        confidence=0.99,
+        status="pending",
+        verification=verification,
+    )
+    project.content_module_id = created.id
+    db.commit()
+
+    version_id, version_number = _version_info(db, created.current_version_id)
+    summary = (
+        f"Generated a {brief.module_type} artifact for this project. "
+        f"Version {version_number or version_id or 'initial'} is ready in the preview."
+    )
+    message_id = _save_assistant(db, project, summary, "studio_artifact")
+    return StudioGenerationResult(
+        kind="artifact",
+        text=summary,
+        message_id=message_id,
+        module_id=created.id,
+        version_id=version_id,
+        version_number=version_number,
+        artifact_kind=brief.module_type,
+        plan=plan,
+    )
+
+
 def _initial_generation(
     db: Session,
     project: StudioProject,
@@ -99,6 +170,14 @@ def _initial_generation(
     text: str,
     correlation_id: str | None,
 ) -> StudioGenerationResult:
+    prompt_verdict = moderation.check(text)
+    if prompt_verdict.flagged:
+        return _safe_error(
+            db,
+            project,
+            "That request was flagged by content moderation and was not generated.",
+            code="moderation_rejected",
+        )
     brief = planner.analyze_requirements(prompt=text)
     plan = {
         "title": brief.title,
@@ -126,6 +205,8 @@ def _initial_generation(
         )
 
     module_type = brief.module_type
+    if module_type in ("listening", "video"):
+        return _deterministic_initial(db, project, brief, correlation_id, plan)
     if module_type not in _SUPPORTED_MODULE_TYPES:
         return _safe_error(
             db,
@@ -140,6 +221,15 @@ def _initial_generation(
         level=brief.proficiency_level,
         module_type=module_type,
     )
+    content_verdict = moderation.check_agent_payload(outcome.payload)
+    if content_verdict.flagged:
+        return _safe_error(
+            db,
+            project,
+            "The generated content was rejected by moderation and was not saved.",
+            code="moderation_rejected",
+            plan=plan,
+        )
     if not outcome.verification.passed:
         return _safe_error(
             db,
@@ -211,6 +301,15 @@ def _revision(
             project,
             "The linked artifact is unavailable or no longer belongs to this project.",
             code="artifact_unavailable",
+        )
+
+    prompt_verdict = moderation.check(text)
+    if prompt_verdict.flagged:
+        return _safe_error(
+            db,
+            project,
+            "That revision was flagged by content moderation and was not applied.",
+            code="moderation_rejected",
         )
 
     preview = edit_service.preview_edit(

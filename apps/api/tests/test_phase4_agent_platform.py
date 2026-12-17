@@ -366,13 +366,35 @@ async def test_word_order_practice_is_graded(client, learner_token):
 # --- moderation & cost ceiling ----------------------------------------------
 
 async def test_moderation_blocks_unsafe_prompt(client, teacher_token):
-    res = await client.post(
-        f"{API}/content/generate",
-        json={"prompt": "explain how to make a bomb", "module_type": "quiz", "level": "Beginner"},
-        headers={"Authorization": f"Bearer {teacher_token}"},
+    headers = {"Authorization": f"Bearer {teacher_token}"}
+    proj = await client.post(
+        f"{API}/studio/projects", headers=headers, json={"title": "Moderation probe"}
     )
-    assert res.status_code == 400
-    assert "flagged" in res.json()["detail"].lower()
+    assert proj.status_code == 201, proj.text
+    project_id = proj.json()["id"]
+    res = await client.post(
+        f"{API}/studio/projects/{project_id}/stream",
+        headers=headers,
+        json={"text": "explain how to make a bomb"},
+    )
+    assert res.status_code == 200, res.text
+    job_id = None
+    for line in res.text.splitlines():
+        if line.startswith("data:"):
+            try:
+                payload = json.loads(line[5:])
+            except Exception:
+                continue
+            if payload.get("job_id"):
+                job_id = payload["job_id"]
+                break
+    assert job_id
+    job = await client.get(f"{API}/studio/jobs/{job_id}", headers=headers)
+    assert job.status_code == 200, job.text
+    assert job.json()["status"] == "failed"
+    assert job.json()["error_code"] == "moderation_rejected"
+    after = await client.get(f"{API}/studio/projects/{project_id}", headers=headers)
+    assert after.json()["content_module_id"] is None
 
 
 async def test_cost_ceiling_returns_429(client, learner_token, monkeypatch):

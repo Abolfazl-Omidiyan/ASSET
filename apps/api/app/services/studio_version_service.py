@@ -6,6 +6,7 @@ import json
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.content import ContentModule
@@ -131,9 +132,23 @@ def restore_version(
         raise HTTPException(
             status_code=409, detail="That version is already current"
         )
-    restored = version_service.restore_version(
-        db, module.id, version.version_number, created_by=user.id
-    )
+    try:
+        restored = version_service.restore_version(
+            db, module.id, version.version_number, created_by=user.id
+        )
+    except IntegrityError as exc:
+        # The module/version was deleted or replaced concurrently (e.g.
+        # account erasure); surface a controlled conflict, not a 500.
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Project artifact changed; reload and try again",
+        ) from exc
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=404, detail="Project artifact not found"
+        ) from exc
     return StudioVersionRestoreOut(
         module_id=module.id,
         previous_version_id=version.id,

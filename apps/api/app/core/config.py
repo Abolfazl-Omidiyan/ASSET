@@ -187,6 +187,14 @@ class Settings(BaseSettings):
     ai_stream_silence_s: float = 110.0
     # Keepalive cadence: SSE ping every N seconds while the provider thinks.
     ai_stream_heartbeat_s: float = 8.0
+    # Whole-turn budget for buffered agent work (quiz/plan generation) behind
+    # an SSE keepalive. It must cover the LLM layer's own bounded attempts
+    # (attempts x read timeout + backoff); the old fixed 150s cut off valid
+    # multi-attempt turns and surfaced a false "took too long" error while
+    # the work thread kept running.
+    agent_turn_deadline_s: float = 600.0
+    # Max output tokens for a lightweight greeting/acknowledgement reply.
+    quick_reply_max_tokens: int = 300
     # Max output tokens for the structured quiz/game turn.
     quiz_max_tokens: int = 900
     # A whole lesson plan (stages, CCQs, board work, answer keys) is a big

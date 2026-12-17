@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import uuid
 
+from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.db.session import commit_keep_state
 from app.models.chat import ChatHistory
 from app.models.chat_attachment import ChatAttachment
 from app.models.practice import PracticeQuestion
+from app.models.studio_project import StudioProject
 from app.schemas.agent import LessonPlan
 from app.schemas.chat import ChatMessageOut, SessionSummary
 
@@ -24,9 +27,17 @@ KIND_PLAN = "lesson_plan"
 
 
 def list_sessions(db: Session, learner_id: int) -> list[SessionSummary]:
+    # AI Studio project conversations live in the same chat tables but are
+    # owned by their project and managed at /ai-studio. Listing them here let
+    # the Companion drawer open (and delete) Studio conversations, which is
+    # exactly how Studio chats disappeared.
+    studio_sessions = select(StudioProject.chat_session_id)
     session_ids = db.scalars(
         select(ChatHistory.session_id)
-        .where(ChatHistory.learner_id == learner_id)
+        .where(
+            ChatHistory.learner_id == learner_id,
+            ChatHistory.session_id.not_in(studio_sessions),
+        )
         .distinct()
     ).all()
 
@@ -132,8 +143,9 @@ def add_message(
     )
     db.add(message)
     if commit:
-        db.commit()
-        db.refresh(message)
+        # No refresh (and no post-commit expiry): both cost a SELECT per
+        # message plus one for any later access to the request's user object.
+        commit_keep_state(db)
     else:
         db.flush()
     if attachments:
@@ -152,7 +164,32 @@ def add_message(
     return message
 
 
+def is_studio_session(db: Session, session_id: str) -> bool:
+    """True when the session is owned by an AI Studio project."""
+    return (
+        db.scalar(
+            select(StudioProject.id).where(StudioProject.chat_session_id == session_id)
+        )
+        is not None
+    )
+
+
+def reject_studio_session(db: Session, session_id: str) -> None:
+    """Defense in depth for the Companion/Studio split.
+
+    Studio conversations are read, written and deleted only through their
+    project endpoints (which also own the jobs referencing their messages),
+    never through the generic Companion chat API.
+    """
+    if is_studio_session(db, session_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This conversation belongs to an AI Studio project",
+        )
+
+
 def delete_session(db: Session, learner_id: int, session_id: str) -> bool:
+    reject_studio_session(db, session_id)
     rows = db.scalars(
         select(ChatHistory).where(
             ChatHistory.learner_id == learner_id,

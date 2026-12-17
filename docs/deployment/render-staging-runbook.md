@@ -227,7 +227,7 @@ If startup aborts, Render will not start the web service. Correct the staging en
 - Sign up with the staging-only `ADMIN_EMAILS` account.
 - Log in and refresh the browser.
 - Confirm the refresh cookie is set over HTTPS and is httpOnly.
-- Open AI Studio and Teacher Studio.
+- Open AI Studio (`/ai-studio`; the legacy `/teacher-studio` route redirects here).
 - Confirm a second non-admin user cannot access admin surfaces.
 
 ## 12. AI provider connectivity checks

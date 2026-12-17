@@ -12,12 +12,10 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import select
 
 from app.models.content import ContentModule
 from app.models.practice import PracticeQuestion
-from app.models.user import User
 from app.schemas.agent import AgentPayload, Question
 from app.services import quiz_service
 
@@ -340,4 +338,3 @@ def teacher_module(db, *, level, prompt, length=None, subject=None):
 
 def teacher_verification(track):
     return {"status": "verified", "score": 0.99, "passed": True, "issues": [], "plan": {}}
-PY

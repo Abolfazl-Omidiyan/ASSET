@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 
@@ -10,11 +11,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from app.agents import moderation, orchestrator
+from app.agents import chat_router, llm, moderation, orchestrator
 from app.agents.llm import STREAM_PING
 from app.agents.providers import AgentError, AgentNotConfigured, is_configured
 from app.core.config import settings
 from app.core.deps import get_current_user, get_db
+from app.core.logging import request_id_var
 from app.db.session import SessionLocal
 from app.models.user import User
 from app.schemas.chat import ChatMessageIn, ChatMessageOut, SessionSummary, TutorReply
@@ -28,6 +30,10 @@ from app.services import (
 )
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+logger = logging.getLogger("asset.chat")
+
+# Turns kept for a lightweight pleasantry reply.
+_SIMPLE_HISTORY_LIMIT = 6
 
 
 def _memory_context(db: Session, user: User, query: str | None = None) -> str | None:
@@ -74,6 +80,7 @@ def send_message(
     db: Session = Depends(get_db),
 ) -> TutorReply:
     """Persist the user's turn, run the tutor agent, persist and return the reply."""
+    chat_service.reject_studio_session(db, payload.session_id)
     observability.check_ceiling(db, current_user.id)
 
     verdict = moderation.check(payload.text)
@@ -232,9 +239,10 @@ def send_message(
             payload=agent_payload,
             quiz_group=quiz_group,
         )
-        quiz = quiz_service.public_quiz(
-            agent_payload.title, agent_payload.description, stored, agent_payload.kind
-        )
+        if stored:
+            quiz = quiz_service.public_quiz(
+                agent_payload.title, agent_payload.description, stored, agent_payload.kind
+            )
 
     return TutorReply(
         text=agent_payload.text_response,
@@ -308,22 +316,31 @@ def _ping_keepalive(work, *, heartbeat_s: float, dead_s: float):
     turns that into a visible SSE error event).
     """
     outcome: dict = {}
+    control = llm.TurnControl(deadline_s=dead_s)
 
     def run() -> None:
+        llm.bind_turn_control(control)
         try:
             outcome["value"] = work()
         except BaseException as exc:  # noqa: BLE001 - relayed to the consumer
             outcome["error"] = exc
+        finally:
+            llm.bind_turn_control(None)
 
     thread = threading.Thread(target=run, name="asset-sse-work", daemon=True)
     started = time.monotonic()
     thread.start()
-    while thread.is_alive():
-        thread.join(timeout=heartbeat_s)
-        if thread.is_alive() and time.monotonic() - started > dead_s:
-            raise AgentError("The AI took too long for this request — please try again.")
-        if thread.is_alive():
-            yield None  # ping
+    try:
+        while thread.is_alive():
+            thread.join(timeout=heartbeat_s)
+            if thread.is_alive() and time.monotonic() - started > dead_s:
+                raise AgentError("The AI took too long for this request — please try again.")
+            if thread.is_alive():
+                yield None  # ping
+    finally:
+        # Deadline expired or the client went away: the retry loop must not
+        # start another provider attempt (the in-flight one still finishes).
+        control.cancelled.set()
     if "error" in outcome:
         raise outcome["error"]
     yield outcome["value"]  # single terminal item — the work's result
@@ -340,6 +357,7 @@ def stream_message(
     Conversational turns stream token deltas; quiz requests short-circuit to the
     structured path and emit a single ``quiz`` event (so answers stay server-side).
     """
+    chat_service.reject_studio_session(db, payload.session_id)
     if not is_configured():
         raise AgentNotConfigured(
             "No AI_API_KEY configured. Add it to apps/api/.env to enable agent generation."
@@ -350,32 +368,55 @@ def stream_message(
     if verdict.flagged:
         raise HTTPException(status_code=400, detail=verdict.reason)
 
+    started = time.perf_counter()
+    request_id = request_id_var.get()
     text = payload.text
     if payload.attachment:
         text += f"\n[Attached image: {payload.attachment.name}]"
+
+    # Deterministic routing first: a pleasantry needs neither the full tutor
+    # prompt nor memory retrieval, while skills/attachments stay on the agent
+    # path. No model or database call is spent on the decision.
+    skill = orchestrator.resolve_skill(text, current_user.role)
+    route = chat_router.classify_turn(
+        text,
+        has_skill=skill is not None,
+        has_attachment=payload.attachment is not None,
+    )
     # Continuity: read the recent conversation BEFORE the current turn is
     # persisted, so the prompt's history excludes the message being answered.
     history = chat_service.recent_for_prompt(
-        db, current_user.id, payload.session_id, settings.max_chat_history
+        db,
+        current_user.id,
+        payload.session_id,
+        _SIMPLE_HISTORY_LIMIT if route == chat_router.SIMPLE else settings.max_chat_history,
     )
+    history_done = time.perf_counter()
     _atts = ([{"name": payload.attachment.name, "mime": payload.attachment.mime, "data": payload.attachment.data}] if payload.attachment else None)
     chat_service.add_message(db, current_user.id, payload.session_id, "user", text, attachments=_atts)
 
     # All request-scoped work that touches ``db`` happens here, before the SSE
     # stream starts: mid-stream dependency sessions are not guaranteed to stay
     # across the response lifetime.
-    skill = orchestrator.resolve_skill(text, current_user.role)
     plan_requested = skill is not None and skill.kind == "lesson_plan"
     will_quiz = skill is not None and not plan_requested
     activity_kind = (
         ("word_order" if skill.kind == "word_order" else "mcq") if will_quiz else None
     )
+    # The directive only feeds structured quiz turns; computing it (three
+    # queries) for chat/greetings was pure overhead.
     directive = (
-        None
-        if payload.attachment
-        else _quiz_directive(db, current_user, agent_kind=activity_kind)
+        _quiz_directive(db, current_user, agent_kind=activity_kind)
+        if will_quiz
+        else None
     )
     render = _prompt_renderer(db)
+    memory_context = (
+        None
+        if route == chat_router.SIMPLE or payload.attachment
+        else _memory_context(db, current_user, payload.text)
+    )
+    context_done = time.perf_counter()
 
     snapshot = {
         "user_id": current_user.id,
@@ -387,11 +428,18 @@ def stream_message(
         "session_id": payload.session_id,
         "text": payload.text,
         "attachment": payload.attachment.model_dump() if payload.attachment else None,
-        "memory_context": _memory_context(db, current_user, payload.text),
+        "memory_context": memory_context,
         "will_quiz": will_quiz,
         "skill": skill,
+        "route": route,
         "history": history,
         "directive": directive,
+        "request_id": request_id,
+        "timing": {
+            "start": started,
+            "history_ms": round((history_done - started) * 1000, 1),
+            "context_ms": round((context_done - history_done) * 1000, 1),
+        },
     }
 
     def event_stream():
@@ -399,6 +447,12 @@ def stream_message(
         # otherwise be sent as a headers-only 200 the client treats as "stream
         # ended with nothing", i.e. the eternal-spinner experience.
         session = None
+        first_token_at: list[float | None] = [None]
+
+        def note_first_token() -> None:
+            if first_token_at[0] is None:
+                first_token_at[0] = time.perf_counter()
+
         try:
             session = SessionLocal()
             text = snapshot["text"]
@@ -441,7 +495,7 @@ def stream_message(
                                 render_prompt=render,
                             ),
                             heartbeat_s=settings.ai_stream_heartbeat_s,
-                            dead_s=max(settings.ai_stream_silence_s, 150.0),
+                            dead_s=max(settings.agent_turn_deadline_s, settings.ai_stream_silence_s),
                         ):
                             if item is None:
                                 yield _SSE_PING
@@ -458,6 +512,38 @@ def stream_message(
                     "agent",
                     full_text,
                     kind=chat_service.KIND_IMAGE,
+                )
+                yield _sse("done", {"text": full_text})
+                return
+
+            if snapshot["route"] == chat_router.SIMPLE:
+                # Lightweight path: short persona + last few turns, one direct
+                # provider call. No memory retrieval, skills or tools.
+                yield _sse("status", {"text": "Thinking…"})
+                buffer: list[str] = []
+                for chunk in orchestrator.stream_simple_reply(
+                    prompt=snapshot["text"],
+                    name=snapshot["name"],
+                    level=snapshot["level"],
+                    history=snapshot["history"],
+                ):
+                    if chunk is STREAM_PING:
+                        yield _SSE_PING
+                        continue
+                    note_first_token()
+                    buffer.append(chunk)
+                    yield _sse("delta", {"text": chunk})
+
+                full_text = "".join(buffer).strip() or "Hi! What would you like to practise?"
+                chat_service.add_message(
+                    session, snapshot["user_id"], snapshot["session_id"], "agent", full_text
+                )
+                observability.record_run(
+                    session,
+                    user_id=snapshot["user_id"],
+                    flow="tutor",
+                    step="quick",
+                    agent="tutor",
                 )
                 yield _sse("done", {"text": full_text})
                 return
@@ -482,7 +568,7 @@ def stream_message(
                         render_prompt=render,
                     ),
                     heartbeat_s=settings.ai_stream_heartbeat_s,
-                    dead_s=max(settings.ai_stream_silence_s, 150.0),
+                    dead_s=max(settings.agent_turn_deadline_s, settings.ai_stream_silence_s),
                 ):
                     if item is None:
                         yield _SSE_PING
@@ -540,7 +626,7 @@ def stream_message(
                         render_prompt=render,
                     ),
                     heartbeat_s=settings.ai_stream_heartbeat_s,
-                    dead_s=max(settings.ai_stream_silence_s, 150.0),
+                    dead_s=max(settings.agent_turn_deadline_s, settings.ai_stream_silence_s),
                 ):
                     if item is None:
                         yield _SSE_PING
@@ -600,6 +686,7 @@ def stream_message(
                 if chunk is STREAM_PING:
                     yield _SSE_PING
                     continue
+                note_first_token()
                 buffer.append(chunk)
                 yield _sse("delta", {"text": chunk})
 
@@ -621,6 +708,22 @@ def stream_message(
             yield _sse("error", {"detail": f"Unexpected agent error: {exc}", "code": "agent_error"})
         finally:
             session.close()
+            timing = snapshot["timing"]
+            ttft_ms = (
+                round((first_token_at[0] - timing["start"]) * 1000, 1)
+                if first_token_at[0] is not None
+                else None
+            )
+            # Structured timing only: no message content or user data.
+            logger.info(
+                "chat_turn request_id=%s route=%s history_ms=%s context_ms=%s ttft_ms=%s total_ms=%s",
+                snapshot["request_id"],
+                snapshot["route"],
+                timing["history_ms"],
+                timing["context_ms"],
+                ttft_ms,
+                round((time.perf_counter() - timing["start"]) * 1000, 1),
+            )
 
     return StreamingResponse(
         event_stream(),
@@ -634,9 +737,3 @@ def stream_message(
             "X-Accel-Buffering": "no",
         },
     )
-
-
-@router.get("/_limits")
-def limits() -> dict[str, int]:
-    """Expose configured guardrail limits for the client."""
-    return {"max_prompt_len": settings.max_prompt_len, "max_chat_history": settings.max_chat_history}

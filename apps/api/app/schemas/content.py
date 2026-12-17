@@ -48,40 +48,6 @@ class ModuleOut(BaseModel):
     current_version_id: int | None = None
 
 
-class GenerateContentRequest(BaseModel):
-    prompt: str = Field(min_length=3, max_length=4000)
-    # listening = agent-curated audio card (deterministic, no LLM call).
-    # flashcard = spaced-repetition front/back pairs.
-    module_type: str = Field(default="quiz", pattern="^(quiz|game|lesson|reading|listening|flashcard|mini_app|video)$")
-    level: str = Field(default="Intermediate")
-    # Listening filters (ignored for other module types).
-    length: str | None = Field(default=None, pattern="^(short|medium|long|any)$")
-    subject: str | None = Field(default=None, max_length=50)
-    # Optional catalogue ID for game generation (e.g. "vocab.word_matching").
-    game_type: str | None = Field(default=None, max_length=100)
-
-
-class GenerateBatchStartOut(BaseModel):
-    """202 response for the background Studio pipeline job."""
-
-    job_id: str
-    status: str
-    progress: int
-    stage: str
-
-
-class GenerateBatchStatusOut(BaseModel):
-    """Poll response Studio renders while the pipeline works."""
-
-    job_id: str
-    status: str  # running | done | error
-    progress: int
-    stage: str
-    module_id: int | None = None
-    module: ModuleOut | None = None
-    error: str | None = None
-
-
 class PublicActivityResponse(BaseModel):
     title: str
     module_type: str

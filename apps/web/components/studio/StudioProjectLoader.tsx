@@ -239,6 +239,29 @@ export function StudioProjectLoader({
         setPreviewError("");
       }}
       onBack={onBack}
+      onRename={async (title) => {
+        const updated = await api.studio.updateProject(projectId, { title });
+        setProject(updated);
+      }}
+      onRefreshPreview={async () => {
+        if (!module) return;
+        const loaded = await api.content.get(module.id);
+        setModule(loaded);
+        setPreviewError("");
+      }}
+      onPublish={async () => {
+        if (!module) throw new Error("Nothing to publish yet.");
+        const published = await api.content.publish(module.id);
+        setModule(published);
+        const rows = await api.studio.versions(projectId).catch(() => null);
+        if (rows) setVersions(rows);
+        try {
+          const share = await api.content.getShare(module.id);
+          return { share_token: share.share_token };
+        } catch {
+          return { share_token: null };
+        }
+      }}
       onSendMessage={async (text) => {
         let persisted = false;
         let streamError = "";

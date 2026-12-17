@@ -10,11 +10,9 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_db, require_role
-from app.models.iteration import EvalCase
 from app.models.user import User
 from app.schemas.iteration import (
     DecideRequest,
@@ -210,29 +208,6 @@ def policy_activate(
 
 
 # --- Golden evals ----------------------------------------------------------------
-
-@router.get("/evals/cases")
-def evals_cases(
-    _user: User = Depends(require_role("teacher", "admin")),
-    db: Session = Depends(get_db),
-) -> list[dict]:
-    evals_service.seed_cases(db)
-    cases = list(db.scalars(select(EvalCase).order_by(EvalCase.id)).all())
-    return [
-        {
-            "id": case.id,
-            "name": case.name,
-            "description": case.description,
-            "p_level": case.p_level,
-            "p_role": case.p_role,
-            "input_text": case.input_text,
-            "expect_kind": case.expect_kind,
-            "expect_contains": json.loads(case.expect_contains or "[]"),
-            "active": bool(case.active),
-        }
-        for case in cases
-    ]
-
 
 @router.post("/evals/run")
 def evals_run(

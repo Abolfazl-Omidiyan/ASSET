@@ -398,6 +398,50 @@ def test_postgres_concurrent_claims_have_one_winner():
     assert sum(result is not None for result in results) == 1
 
 
+async def test_sse_stream_emits_heartbeat_pings_while_job_runs(
+    client, teacher_token, monkeypatch
+):
+    """Worker silence must produce SSE comment pings (client watchdog liveness)."""
+    import json as _json
+
+    from app.api.v1.routers import studio as studio_router
+
+    project = await _create_project(client, teacher_token, "Heartbeat project")
+    monkeypatch.setattr(studio_job_service, "start_job_thread", lambda job_id: None)
+
+    def slow_events(job_id, after=0):
+        time.sleep(0.25)
+        yield (1, "status", {"stage": "accepted", "text": "queued"})
+        time.sleep(0.25)
+        yield (2, "done", {})
+
+    monkeypatch.setattr(studio_job_service, "iter_job_events", slow_events)
+    monkeypatch.setattr(studio_router, "_STREAM_PING_SECONDS", 0.05)
+
+    res = await client.post(
+        f"{API}/studio/projects/{project['id']}/stream",
+        headers=_headers(teacher_token),
+        json={"text": "ping me"},
+    )
+    assert res.status_code == 200, res.text
+    # Comment frames precede real events while the producer is blocked.
+    assert res.text.index(": ping") < res.text.index("event: status")
+    assert ": ping\n\n" in res.text
+    names = []
+    for frame in res.text.split("\n\n"):
+        name = ""
+        data = ""
+        for line in frame.splitlines():
+            if line.startswith("event:"):
+                name = line[6:].strip()
+            elif line.startswith("data:"):
+                data += line[5:].strip()
+        if name and data:
+            names.append(name)
+            _json.loads(data)
+    assert names == ["status", "done"]
+
+
 async def test_event_stream_ensures_worker_started(
     client, teacher_token, monkeypatch
 ):

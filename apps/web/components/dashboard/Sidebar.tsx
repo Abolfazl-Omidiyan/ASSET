@@ -61,7 +61,7 @@ export default function Sidebar({
   const shortcuts = [
     ...(isTeacher
       ? [
-          { label: t("nav.studio", "Agent Studio"), href: "/teacher-studio", icon: BookMarked },
+          { label: t("nav.studio", "Agent Studio"), href: "/ai-studio", icon: BookMarked },
           { label: t("nav.classroom", "Classroom"), href: "/classroom", icon: Users },
         ]
       : []),

@@ -5,12 +5,13 @@ from __future__ import annotations
 import uuid
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.chat import ChatHistory
 from app.models.content import ContentModule
+from app.models.studio_job import StudioJob, StudioJobEvent
 from app.models.studio_project import StudioProject
 from app.models.user import User
 from app.schemas.studio import (
@@ -190,11 +191,57 @@ def update_project(
 
 
 def delete_project(db: Session, project_id: int, user: User) -> None:
+    """Delete a Studio project and its owned job records, in one transaction.
+
+    Deletion semantics:
+    - The linked content module (versions, publication state) and the chat
+      history are preserved and stay addressable by their existing owners.
+    - Terminal Studio jobs (succeeded/failed/cancelled/awaiting
+      clarification) and their replay events are deleted with the project.
+      ``studio_jobs.project_id`` is a RESTRICT foreign key, so the project
+      cannot be removed until its jobs are gone.
+    - While any job is queued/running (``active_key`` set) deletion is
+      rejected with 409 and nothing is removed.
+    - Deleting an already-deleted (or unauthorized) project returns the
+      same 404 as any other unauthorized access.
+    """
     project = _project_or_404(db, project_id, user, lock=True)
-    # Delete only the project link. Content versions, publication state and
-    # chat history remain intact and addressable by their existing owners.
+
+    active_job_id = db.scalar(
+        select(StudioJob.id)
+        .where(
+            StudioJob.project_id == project.id,
+            StudioJob.active_key.isnot(None),
+        )
+        .limit(1)
+    )
+    if active_job_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot delete a project while a Studio job is active",
+        )
+
+    job_ids = list(
+        db.scalars(
+            select(StudioJob.id).where(StudioJob.project_id == project.id)
+        ).all()
+    )
+    if job_ids:
+        db.execute(
+            delete(StudioJobEvent).where(StudioJobEvent.job_id.in_(job_ids))
+        )
+        db.execute(delete(StudioJob).where(StudioJob.id.in_(job_ids)))
     db.delete(project)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        # A job raced in between the active check and the commit; fail with
+        # a controlled conflict instead of leaking a 500.
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot delete a project while a Studio job is active",
+        ) from exc
 
 
 def list_messages(db: Session, project_id: int, user: User):

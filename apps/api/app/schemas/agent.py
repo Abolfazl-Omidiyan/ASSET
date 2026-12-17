@@ -6,8 +6,6 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.schemas.quiz import PublicQuiz
-
 
 class Question(BaseModel):
     id: int | str | None = None
@@ -69,18 +67,3 @@ class LessonPlan(BaseModel):
     assessment: list[str] = Field(default_factory=list)
     anticipated_problems: list[PlanProblem] = Field(default_factory=list)
     extension: list[str] = Field(default_factory=list)
-
-
-class GenerateRequest(BaseModel):
-    prompt: str = Field(min_length=1, max_length=4000)
-    level: str = "Beginner"
-    role: str = "learner"
-    content_type: str = "chat"
-    chat_history: list[dict[str, Any]] = Field(default_factory=list)
-
-
-class GenerateResponse(BaseModel):
-    status: str = "success"
-    text: str
-    quiz: PublicQuiz | None = None
-    meta: dict[str, Any] | None = None

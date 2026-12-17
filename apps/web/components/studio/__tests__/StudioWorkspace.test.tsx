@@ -45,7 +45,39 @@ describe("StudioWorkspace", () => {
       "Here is the current plan.",
     );
     expect(screen.getByText(/No artifact yet/)).toBeInTheDocument();
-    expect(screen.getByText(/Agent generation is not connected yet/)).toBeInTheDocument();
+  });
+
+  it("publishes the current version and shows the share token", async () => {
+    const user = userEvent.setup();
+    const onPublish = vi.fn().mockResolvedValue({ share_token: "tok_pub_123" });
+    renderWorkspace({ currentVersionId: 4, onPublish });
+    await user.click(screen.getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(onPublish).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/Share link/)).toHaveTextContent("tok_pub_123");
+  });
+
+  it("reports a publish failure without claiming success", async () => {
+    const user = userEvent.setup();
+    const onPublish = vi.fn().mockRejectedValue(new Error("not permitted"));
+    renderWorkspace({ currentVersionId: 4, onPublish });
+    await user.click(screen.getByRole("button", { name: "Publish" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("not permitted");
+    expect(screen.queryByText(/Share link/)).not.toBeInTheDocument();
+  });
+
+  it("refreshes the preview and toggles fullscreen", async () => {
+    const user = userEvent.setup();
+    const onRefreshPreview = vi.fn().mockResolvedValue(undefined);
+    renderWorkspace({ onRefreshPreview });
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(onRefreshPreview).toHaveBeenCalledTimes(1));
+
+    const preview = screen.getByLabelText("Artifact preview");
+    expect(preview.className).not.toContain("fixed");
+    await user.click(screen.getByRole("button", { name: "Fullscreen" }));
+    expect(preview.className).toContain("fixed");
+    await user.click(screen.getByRole("button", { name: "Exit fullscreen" }));
+    expect(preview.className).not.toContain("fixed");
   });
 
   it("renders agent status and clarification messages", () => {
@@ -196,6 +228,37 @@ describe("StudioWorkspace", () => {
     await user.click(screen.getByRole("button", { name: "Restore v1" }));
     await waitFor(() => expect(onRestoreVersion).toHaveBeenCalledWith(4));
     expect(window.confirm).toHaveBeenCalled();
+  });
+
+  it("switches between the rendered preview and the read-only structure view", async () => {
+    const user = userEvent.setup();
+    renderWorkspace({
+      artifact: {
+        type: "flashcard",
+        title: "Structured",
+        cards: [{ front: "Front", back: "Back" }],
+      },
+      moduleType: "flashcard",
+    });
+    expect(screen.getByText("Front")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Structure" }));
+    expect(screen.getByLabelText("Artifact structure")).toHaveTextContent('"title": "Structured"');
+    expect(screen.queryByText("Front")).not.toBeInTheDocument();
+    expect(screen.getByText(/Read-only structure/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Rendered" }));
+    expect(screen.getByText("Front")).toBeInTheDocument();
+  });
+
+  it("renames the project through the toolbar", async () => {
+    const user = userEvent.setup();
+    const onRename = vi.fn().mockResolvedValue(undefined);
+    renderWorkspace({ onRename });
+    await user.click(screen.getByRole("button", { name: "Rename project" }));
+    const input = screen.getByLabelText("Project title");
+    await user.clear(input);
+    await user.type(input, "Renamed app");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onRename).toHaveBeenCalledWith("Renamed app"));
   });
 
   it("shows preview and project error states", () => {

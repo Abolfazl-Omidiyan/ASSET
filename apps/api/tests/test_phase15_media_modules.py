@@ -5,16 +5,21 @@ verified public-domain audio catalog — deterministic, auditable, zero LLM cost
 never the same track twice while catalog alternatives remain. ``reading``
 modules flow through the normal Planner → Generator → Verifier pipeline (faked
 here; real-pipeline behaviour is covered elsewhere).
+
+Generation is exercised through the canonical AI Studio conversation flow
+(project + stream), which is the single remaining generation entrypoint.
 """
 
 from __future__ import annotations
 
 import pytest
 
+from app.agents import planner
 from app.agents.orchestrator import PipelineOutcome
 from app.agents.planner import ModulePlan
 from app.agents.verifier import VerificationResult
 from app.schemas.agent import AgentPayload, Question
+from app.schemas.requirements import GenerationBrief
 
 API = "/api/v1"
 pytestmark = pytest.mark.anyio
@@ -59,30 +64,61 @@ def teacher_headers(teacher_token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {teacher_token}"}
 
 
+async def _studio_generate_module(
+    client, headers, *, prompt: str, module_type: str, level: str, monkeypatch, build_fake=None
+):
+    """Generate via the canonical Studio conversation; return owner module JSON."""
+    from app.agents import orchestrator as orch
+
+    brief = GenerationBrief(
+        title="Studio media module",
+        original_request=prompt,
+        proficiency_level=level,
+        module_type=module_type,
+        status="ready",
+    )
+    monkeypatch.setattr(planner, "analyze_requirements", lambda **_: brief)
+    if build_fake is not None:
+        monkeypatch.setattr(orch, "build_module", build_fake)
+
+    proj = await client.post(
+        f"{API}/studio/projects", headers=headers, json={"title": prompt[:40]}
+    )
+    assert proj.status_code == 201, proj.text
+    project_id = proj.json()["id"]
+    res = await client.post(
+        f"{API}/studio/projects/{project_id}/stream",
+        headers=headers,
+        json={"text": prompt},
+    )
+    assert res.status_code == 200, res.text
+    after = await client.get(f"{API}/studio/projects/{project_id}", headers=headers)
+    assert after.status_code == 200, after.text
+    module_id = after.json()["content_module_id"]
+    assert module_id is not None
+    got = await client.get(f"{API}/content/{module_id}", headers=headers)
+    assert got.status_code == 200, got.text
+    return got.json()
+
+
 async def test_reading_module_flows_through_pipeline(
     client, teacher_headers, monkeypatch
 ):
-    from app.agents import orchestrator as orch
-
     captured: dict = {}
 
     def fake_build_module(*, prompt, level, module_type, on_step=None, **kwargs):
         captured["module_type"] = module_type
         return _reading_outcome()
 
-    monkeypatch.setattr(orch, "build_module", fake_build_module)
-
-    res = await client.post(
-        f"{API}/content/generate",
-        json={
-            "prompt": "Create a reading about café culture in Cairo",
-            "module_type": "reading",
-            "level": "Intermediate",
-        },
-        headers=teacher_headers,
+    data = await _studio_generate_module(
+        client,
+        teacher_headers,
+        prompt="Create a reading about café culture in Cairo",
+        module_type="reading",
+        level="Intermediate",
+        monkeypatch=monkeypatch,
+        build_fake=fake_build_module,
     )
-    assert res.status_code == 201, res.text
-    data = res.json()
     assert captured["module_type"] == "reading"
     assert data["module_type"] == "reading"
     assert "Cairo" in (data["body"] or "")
@@ -90,14 +126,15 @@ async def test_reading_module_flows_through_pipeline(
     assert data["questions"][0]["answer"]  # teachers see the answer key
 
 
-async def test_listening_module_curated_deterministically(client, teacher_headers):
-    first = await client.post(
-        f"{API}/content/generate",
-        json={"prompt": "Make a listening module", "module_type": "listening", "level": "Beginner"},
-        headers=teacher_headers,
+async def test_listening_module_curated_deterministically(client, teacher_headers, monkeypatch):
+    data = await _studio_generate_module(
+        client,
+        teacher_headers,
+        prompt="Make a listening module",
+        module_type="listening",
+        level="Beginner",
+        monkeypatch=monkeypatch,
     )
-    assert first.status_code == 201, first.text
-    data = first.json()
     assert data["module_type"] == "listening"
     # Direct mp3 URL from the HEAD-verified archive.org catalog becomes the body.
     assert data["body"].startswith("https://archive.org/download/")
@@ -106,52 +143,54 @@ async def test_listening_module_curated_deterministically(client, teacher_header
     assert len(data["questions"]) == 3
     assert all(q["explanation"] for q in data["questions"])
 
-    second = await client.post(
-        f"{API}/content/generate",
-        json={"prompt": "Another listening module", "module_type": "listening", "level": "Beginner"},
-        headers=teacher_headers,
+    second = await _studio_generate_module(
+        client,
+        teacher_headers,
+        prompt="Another listening module",
+        module_type="listening",
+        level="Beginner",
+        monkeypatch=monkeypatch,
     )
-    assert second.status_code == 201
     # No track repeats while catalogue alternatives remain.
-    assert second.json()["body"] != data["body"]
+    assert second["body"] != data["body"]
 
 
-async def test_listening_module_respects_track_named_in_brief(client, teacher_headers):
-    res = await client.post(
-        f"{API}/content/generate",
-        json={
-            "prompt": "Build a listening module about the hare and the tortoise",
-            "module_type": "listening",
-            "level": "Beginner",
-        },
-        headers=teacher_headers,
+async def test_listening_module_respects_track_named_in_brief(client, teacher_headers, monkeypatch):
+    data = await _studio_generate_module(
+        client,
+        teacher_headers,
+        prompt="Build a listening module about the hare and the tortoise",
+        module_type="listening",
+        level="Beginner",
+        monkeypatch=monkeypatch,
     )
-    assert res.status_code == 201
-    data = res.json()
     assert data["title"] == "The Hare and the Tortoise"
     assert "fables_05_17" in (data["body"] or "")
 
 
 async def test_listening_module_learner_payload_hides_answers(
-    client, teacher_headers, learner_token
+    client, teacher_headers, learner_token, monkeypatch
 ):
-    created = await client.post(
-        f"{API}/content/generate",
-        json={"prompt": "listening module please", "module_type": "listening", "level": "Beginner"},
-        headers=teacher_headers,
+    data = await _studio_generate_module(
+        client,
+        teacher_headers,
+        prompt="listening module please",
+        module_type="listening",
+        level="Beginner",
+        monkeypatch=monkeypatch,
     )
-    module_id = created.json()["id"]
+    module_id = data["id"]
     pub = await client.post(
-        f"{API}/content/modules/{module_id}/status",
+        f"{API}/content/{module_id}/status",
         json={"status": "published"},
         headers=teacher_headers,
     )
-    assert pub.status_code in (200, 404)  # endpoint exists in prior phases
+    assert pub.status_code == 200, pub.text
 
     seen = await client.get(
-        f"{API}/content/modules/{module_id}", headers={"Authorization": f"Bearer {learner_token}"}
+        f"{API}/content/{module_id}", headers={"Authorization": f"Bearer {learner_token}"}
     )
-    if seen.status_code == 200:
-        for q in seen.json()["questions"]:
-            assert q["answer"] is None
-            assert q["explanation"] is None
+    assert seen.status_code == 200, seen.text
+    for q in seen.json()["questions"]:
+        assert q["answer"] is None
+        assert q["explanation"] is None

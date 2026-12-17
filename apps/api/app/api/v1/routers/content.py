@@ -6,9 +6,6 @@ import json
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
-from app.agents import moderation, orchestrator
-from app.agents.providers import is_configured
-from app.games.game_specs import get_playable_game_spec
 from app.core import cache
 from app.core.deps import get_current_user, get_db, require_role
 from app.core.config import settings
@@ -21,9 +18,6 @@ from app.schemas.content import (
     AssessmentSubmitRequest,
     GameRoundResult,
     GameRoundSubmission,
-    GenerateBatchStartOut,
-    GenerateBatchStatusOut,
-    GenerateContentRequest,
     ModuleOut,
     PublishRequest,
     PublicActivityResponse,
@@ -39,224 +33,12 @@ from app.schemas.editing import (
     EditApplyResponse,
 )
 from app.services import (
-    content_jobs_service,
     content_service,
     game_service,
-    listening_service,
-    observability,
 )
 from app.services.artifact_projection import learner_safe_artifact
 
 router = APIRouter(prefix="/content", tags=["content"])
-
-
-def _validate_game_selection(payload: GenerateContentRequest) -> None:
-    if payload.game_type and payload.module_type != "game":
-        raise HTTPException(
-            status_code=400, detail="game_type is only valid for game modules"
-        )
-    if payload.module_type == "game" and payload.game_type:
-        if get_playable_game_spec(payload.game_type) is None:
-            raise HTTPException(
-                status_code=400,
-                detail="This game type is not supported for generation yet",
-            )
-
-
-@router.post(
-    "/generate/batch",
-    response_model=GenerateBatchStartOut,
-    status_code=status.HTTP_202_ACCEPTED,
-)
-def generate_content_batch(
-    payload: GenerateContentRequest,
-    teacher: User = Depends(require_role("teacher", "admin")),
-    db: Session = Depends(get_db),
-) -> GenerateBatchStartOut:
-    """Start the pipeline as a background job (Agent Studio).
-
-    One buffered POST of the pipeline kept the tunnel byte-silent for minutes
-    and the browser spun forever (figure 11). The job answers immediately; the
-    client polls `/generate/batch/{job_id}` for stage progress and the module.
-    """
-    _validate_game_selection(payload)
-    if not is_configured():
-        raise HTTPException(
-            status_code=503,
-            detail="No AI_API_KEY configured. Generation is unavailable.",
-        )
-    observability.check_ceiling(db, teacher.id)
-    verdict = moderation.check(payload.prompt)
-    if verdict.flagged:
-        raise HTTPException(status_code=400, detail=verdict.reason)
-
-    job = content_jobs_service.start_job(
-        teacher_id=teacher.id,
-        prompt=payload.prompt,
-        level=payload.level,
-        module_type=payload.module_type,
-        length=payload.length,
-        subject=payload.subject,
-        game_type=payload.game_type,
-    )
-    return GenerateBatchStartOut(
-        job_id=job["job_id"], status=job["status"], progress=job["progress"], stage=job["stage"]
-    )
-
-
-@router.get("/generate/batch/{job_id}", response_model=GenerateBatchStatusOut)
-def generate_content_batch_status(
-    job_id: str,
-    teacher: User = Depends(require_role("teacher", "admin")),
-    db: Session = Depends(get_db),
-) -> GenerateBatchStatusOut:
-    state = content_jobs_service.job_status(job_id, teacher.id)
-    if state is None:
-        raise HTTPException(status_code=404, detail="Unknown generation job.")
-    module_out: ModuleOut | None = None
-    if state["module_id"] is not None:
-        try:
-            module = content_service.get_module(db, state["module_id"], user=teacher)
-            module_out = module  # service already returns ModuleOut
-        except HTTPException:  # pragma: no cover - deleted mid-poll
-            module_out = None
-    return GenerateBatchStatusOut(
-        job_id=state["job_id"],
-        status=state["status"],
-        progress=state["progress"],
-        stage=state["stage"],
-        module_id=state["module_id"],
-        module=module_out,
-        error=state["error"],
-    )
-
-
-@router.get("/generate/batch/{job_id}/status", response_model=GenerateBatchStatusOut)
-def generate_content_batch_status_light(
-    job_id: str,
-    teacher: User = Depends(require_role("teacher", "admin")),
-    db: Session = Depends(get_db),
-) -> GenerateBatchStatusOut:
-    state = content_jobs_service.job_status(job_id, teacher.id)
-    if state is None:
-        raise HTTPException(status_code=404, detail="Unknown generation job.")
-    return GenerateBatchStatusOut(
-        job_id=state["job_id"],
-        status=state["status"],
-        progress=state["progress"],
-        stage=state["stage"],
-        module_id=state["module_id"],
-        module=None,
-        error=state["error"],
-    )
-
-
-@router.post("/generate", response_model=ModuleOut, status_code=status.HTTP_201_CREATED)
-def generate_content(
-    payload: GenerateContentRequest,
-    teacher: User = Depends(require_role("teacher", "admin")),
-    db: Session = Depends(get_db),
-) -> ModuleOut:
-    """Run the Planner → Generator → Verifier pipeline and persist the module."""
-    _validate_game_selection(payload)
-    if payload.module_type == "listening":
-        # Curated audio card: the listening agent assembles it from the
-        # verified public-domain catalog — deterministic, auditable, and free
-        # (no LLM pipeline), so it also skips the token-cost ceiling.
-        verdict = moderation.check(payload.prompt)
-        if verdict.flagged:
-            raise HTTPException(status_code=400, detail=verdict.reason)
-
-        track, agent_payload = listening_service.teacher_module(
-            db, level=payload.level, prompt=payload.prompt,
-            length=payload.length, subject=payload.subject,
-        )
-        content_verdict = moderation.check_agent_payload(agent_payload)
-        if content_verdict.flagged:
-            raise HTTPException(
-                status_code=422,
-                detail=f"Generated content was rejected by moderation: {content_verdict.reason}",
-            )
-        return content_service.create_module(
-            db,
-            teacher_id=teacher.id,
-            prompt=f"listening:{track.key} · {payload.prompt}",
-            module_type="listening",
-            level=payload.level,
-            payload=agent_payload,
-            confidence=0.99,
-            status="pending",
-            verification=listening_service.teacher_verification(track),
-        )
-
-    if payload.module_type == "video":
-        verdict = moderation.check(payload.prompt)
-        if verdict.flagged:
-            raise HTTPException(status_code=400, detail=verdict.reason)
-
-        from app.services import video_service
-        track, agent_payload = video_service.teacher_module(
-            db, level=payload.level, prompt=payload.prompt,
-            length=payload.length, subject=payload.subject,
-        )
-        content_verdict = moderation.check_agent_payload(agent_payload)
-        if content_verdict.flagged:
-            raise HTTPException(
-                status_code=422,
-                detail=f"Generated content was rejected by moderation: {content_verdict.reason}",
-            )
-        return content_service.create_module(
-            db,
-            teacher_id=teacher.id,
-            prompt=f"video:{track.key} - {payload.prompt}",
-            module_type="video",
-            level=payload.level,
-            payload=agent_payload,
-            confidence=0.99,
-            status="pending",
-            verification=video_service.teacher_verification(track),
-        )
-
-
-    observability.check_ceiling(db, teacher.id)
-
-    verdict = moderation.check(payload.prompt)
-    if verdict.flagged:
-        raise HTTPException(status_code=400, detail=verdict.reason)
-
-    outcome = orchestrator.build_module(
-        prompt=payload.prompt,
-        level=payload.level,
-        module_type=payload.module_type,
-        game_type=payload.game_type,
-        on_step=observability.step_recorder(db, user_id=teacher.id, flow="content"),
-    )
-
-    # Screen the generated content before it reaches students.
-    content_verdict = moderation.check_agent_payload(outcome.payload)
-    if content_verdict.flagged:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Generated content was rejected by moderation: {content_verdict.reason}",
-        )
-
-    return content_service.create_module(
-        db,
-        teacher_id=teacher.id,
-        prompt=payload.prompt,
-        module_type=payload.module_type,
-        level=payload.level,
-        payload=outcome.payload,
-        confidence=outcome.confidence,
-        status="pending",
-        artifact=outcome.payload.artifact,
-        verification={
-            "status": outcome.status,
-            "score": outcome.verification.score,
-            "issues": outcome.issues,
-            "plan": outcome.plan.model_dump(),
-        },
-    )
 
 
 @router.post("/requirements/analyze", response_model=RequirementsAnalyzeResponse)
@@ -331,7 +113,7 @@ def restore_version(module_id: int, version_number: int, teacher: User = Depends
     if module is None or (module.created_by != teacher.id and teacher.role != "admin"):
         raise HTTPException(status_code=404, detail="Module not found")
     try:
-        v = version_service.restore_version(db, module_id, version_number, created_by=teacher.id)
+        version_service.restore_version(db, module_id, version_number, created_by=teacher.id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     module = db.get(__import__("app.models.content", fromlist=["ContentModule"]).ContentModule, module_id)
