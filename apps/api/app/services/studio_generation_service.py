@@ -10,6 +10,8 @@ from typing import Literal
 from sqlalchemy.orm import Session
 
 from app.agents import moderation, orchestrator, planner
+from app.agents.llm import provider_error_code
+from app.db.session import safe_rollback
 from app.models.content import ContentModule
 from app.models.content_version import ContentModuleVersion
 from app.models.studio_project import StudioProject
@@ -419,11 +421,23 @@ def process_message(
         if project.content_module_id is None:
             return _initial_generation(db, project, actor, text, correlation_id)
         return _revision(db, project, actor, text, correlation_id)
-    except Exception:
-        db.rollback()
+    except Exception as exc:
+        # Never let a desynchronized connection's rollback failure mask the
+        # original error: invalidate it so the pool cannot reuse it.
+        safe_rollback(db)
         logger.exception(
-            "Studio generation failed", extra={"project_id": project.id}
+            "Studio generation failed",
+            extra={"project_id": project.id, "error_code": provider_error_code(exc)},
         )
+        if provider_error_code(exc) == "provider_capacity":
+            # The provider is temporarily saturated - an honest, recoverable
+            # message beats a generic failure.
+            return _safe_error(
+                db,
+                project,
+                "The AI provider is at capacity right now. Please retry in a moment.",
+                code="provider_capacity",
+            )
         return _safe_error(
             db,
             project,

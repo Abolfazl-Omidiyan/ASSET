@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.db.session import SessionLocal
+from app.db.session import SessionLocal, safe_rollback
 from app.models.chat import ChatHistory
 from app.models.content import ContentModule
 from app.models.content_version import ContentModuleVersion
@@ -605,7 +605,7 @@ def _execute_job(job_id: str, worker_id: str) -> None:
                 error_message=result.text if status_value == FAILED else None,
             )
         except Exception:
-            db.rollback()
+            safe_rollback(db)
             logger.exception("Studio job execution failed", extra={"job_id": job_id})
             try:
                 job_row = db.get(StudioJob, job_id)
@@ -637,7 +637,7 @@ def _execute_job(job_id: str, worker_id: str) -> None:
                     error_message="Unhandled job execution failure",
                 )
             except Exception:
-                db.rollback()
+                safe_rollback(db)
                 logger.exception(
                     "Studio job failure reconciliation failed",
                     extra={"job_id": job_id},

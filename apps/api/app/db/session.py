@@ -39,6 +39,23 @@ engine = create_engine(
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
 
 
+def safe_rollback(db) -> None:
+    """Roll back, discarding the connection if the driver is desynchronized.
+
+    A connection that cannot even execute ``ROLLBACK`` (e.g. psycopg
+    ``received 2 results from command 'ROLLBACK'`` after a provider failure)
+    is in an unknown protocol state and must never return to the pool. The
+    original exception that led here is preserved: this helper never raises.
+    """
+    try:
+        db.rollback()
+    except Exception:  # noqa: BLE001 - the caller is already handling an error
+        try:
+            db.invalidate()
+        except Exception:  # noqa: BLE001 - nothing else can be done safely
+            db.close()
+
+
 def commit_keep_state(db) -> None:
     """Commit without expiring loaded objects.
 
