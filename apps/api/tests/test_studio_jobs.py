@@ -204,7 +204,7 @@ async def test_recovery_processes_queued_job(
         row = db.get(StudioProject, project["id"])
         owner = db.get(User, row.owner_id)
         job, _ = studio_job_service.create_or_get_job(
-            db, row, owner, "Recover this", "recovery-key"
+            db, row, owner, "Recover this quiz", "recovery-key"
         )
         job_id = job.id
     monkeypatch.setattr(studio_job_service, "start_job_thread", original_start)

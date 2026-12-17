@@ -9,13 +9,15 @@ from typing import Literal
 
 from sqlalchemy.orm import Session
 
-from app.agents import moderation, orchestrator, planner
+from app.agents import moderation, orchestrator
 from app.agents.llm import provider_error_code
+from app.agents.requirements import RequirementState
 from app.db.session import safe_rollback
 from app.models.content import ContentModule
 from app.models.content_version import ContentModuleVersion
 from app.models.studio_project import StudioProject
 from app.models.user import User
+from app.schemas.requirements import GenerationBrief
 from app.services import (
     chat_service,
     content_service,
@@ -180,33 +182,54 @@ def _initial_generation(
             "That request was flagged by content moderation and was not generated.",
             code="moderation_rejected",
         )
-    brief = planner.analyze_requirements(prompt=text)
+    # Persistent requirement state: each message updates the project's
+    # accumulated state instead of being analysed in isolation. Extraction is
+    # deterministic, so information the user already supplied can never be
+    # "forgotten" and the same question cannot be asked twice.
+    state = RequirementState.from_json(project.requirements_json).merge(text)
     plan = {
-        "title": brief.title,
-        "module_type": brief.module_type,
-        "level": brief.proficiency_level,
-        "status": brief.status,
+        "title": (state.objective.splitlines()[0] if state.objective else text)[:80],
+        "module_type": state.effective_type() or "pending",
+        "level": state.effective_level(),
+        "status": "ready" if state.is_ready() else "needs_clarification",
     }
-    if brief.status != "ready" or brief.clarification_questions:
-        questions = [
-            question.model_dump() for question in brief.clarification_questions
-        ]
-        clarification = (
-            "I need a little more information before generating: "
-            + "; ".join(question["question"] for question in questions)
-        )
-        message_id = _save_assistant(
-            db, project, clarification, "studio_clarification"
-        )
-        return StudioGenerationResult(
-            kind="clarification",
-            text=clarification,
-            message_id=message_id,
-            plan=plan,
-            questions=questions,
-        )
 
-    module_type = brief.module_type
+    if not state.is_ready():
+        # One focused question, bounded: after two rounds we proceed with
+        # documented defaults rather than repeating the question forever.
+        if state.clarification_rounds >= 2:
+            state.approved_defaults = True
+        else:
+            state.clarification_rounds += 1
+            question = state.next_question()
+            state.last_question = question
+            project.requirements_json = state.to_json()
+            db.commit()
+            clarification = "I need one more detail before generating: " + (question or "")
+            message_id = _save_assistant(
+                db, project, clarification, "studio_clarification"
+            )
+            return StudioGenerationResult(
+                kind="clarification",
+                text=clarification,
+                message_id=message_id,
+                plan=plan,
+                questions=[{"id": "artifact_type", "question": question, "optional": False}],
+            )
+
+    project.requirements_json = state.to_json()
+    db.commit()
+
+    module_type = state.effective_type()
+    level = state.effective_level()
+    generation_prompt = state.generation_prompt()
+    brief = GenerationBrief(
+        title=plan["title"],
+        original_request=generation_prompt,
+        proficiency_level=level,
+        module_type=module_type,
+        status="ready",
+    )
     if module_type in ("listening", "video"):
         return _deterministic_initial(db, project, brief, correlation_id, plan)
     if module_type not in _SUPPORTED_MODULE_TYPES:
@@ -219,8 +242,8 @@ def _initial_generation(
         )
 
     outcome = orchestrator.build_module(
-        prompt=brief.original_request,
-        level=brief.proficiency_level,
+        prompt=generation_prompt,
+        level=level,
         module_type=module_type,
     )
     content_verdict = moderation.check_agent_payload(outcome.payload)
@@ -243,16 +266,16 @@ def _initial_generation(
         )
 
     source_prompt = (
-        f"[studio:{correlation_id}] {brief.original_request}"
+        f"[studio:{correlation_id}] {generation_prompt}"
         if correlation_id
-        else brief.original_request
+        else generation_prompt
     )
     created = content_service.create_module(
         db,
         teacher_id=project.owner_id,
         prompt=source_prompt,
         module_type=module_type,
-        level=brief.proficiency_level,
+        level=level,
         payload=outcome.payload,
         confidence=outcome.confidence,
         status="pending",
