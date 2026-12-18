@@ -11,9 +11,14 @@ from sqlalchemy.orm import Session
 
 from app.agents import moderation, orchestrator
 from app.agents.llm import provider_error_code
-from app.agents.requirements import RequirementState
+from app.agents.requirements import (
+    RequirementState,
+    decide_action,
+    platform_notes,
+    select_game_type,
+)
 from app.db.session import safe_rollback
-from app.models.content import ContentModule
+from app.models.content import ContentModule, ModuleQuestion
 from app.models.content_version import ContentModuleVersion
 from app.models.studio_project import StudioProject
 from app.models.user import User
@@ -24,6 +29,7 @@ from app.services import (
     edit_service,
     listening_service,
     publication_snapshot,
+    version_service,
     video_service,
 )
 
@@ -38,7 +44,9 @@ _SUPPORTED_MODULE_TYPES = {
     "mini_app",
 }
 
-ResultKind = Literal["clarification", "artifact", "revision", "error"]
+ResultKind = Literal[
+    "clarification", "artifact", "revision", "unchanged", "error"
+]
 
 
 @dataclass
@@ -173,6 +181,7 @@ def _initial_generation(
     actor: User,
     text: str,
     correlation_id: str | None,
+    state: RequirementState | None = None,
 ) -> StudioGenerationResult:
     prompt_verdict = moderation.check(text)
     if prompt_verdict.flagged:
@@ -186,7 +195,8 @@ def _initial_generation(
     # accumulated state instead of being analysed in isolation. Extraction is
     # deterministic, so information the user already supplied can never be
     # "forgotten" and the same question cannot be asked twice.
-    state = RequirementState.from_json(project.requirements_json).merge(text)
+    if state is None:
+        state = RequirementState.from_json(project.requirements_json).merge(text)
     plan = {
         "title": (state.objective.splitlines()[0] if state.objective else text)[:80],
         "module_type": state.effective_type() or "pending",
@@ -231,7 +241,8 @@ def _initial_generation(
         status="ready",
     )
     if module_type in ("listening", "video"):
-        return _deterministic_initial(db, project, brief, correlation_id, plan)
+        result = _deterministic_initial(db, project, brief, correlation_id, plan)
+        return _mark_generated(db, project, state, result)
     if module_type not in _SUPPORTED_MODULE_TYPES:
         return _safe_error(
             db,
@@ -241,10 +252,13 @@ def _initial_generation(
             plan=plan,
         )
 
+    game_type = select_game_type(state) if module_type == "game" else None
     outcome = orchestrator.build_module(
         prompt=generation_prompt,
         level=level,
         module_type=module_type,
+        game_type=game_type,
+        item_count=state.item_count,
     )
     content_verdict = moderation.check_agent_payload(outcome.payload)
     if content_verdict.flagged:
@@ -288,6 +302,8 @@ def _initial_generation(
         artifact=outcome.payload.artifact,
     )
     project.content_module_id = created.id
+    state.last_generated_fp = state.fingerprint()
+    project.requirements_json = state.to_json()
     db.commit()
 
     version_id, version_number = _version_info(db, created.current_version_id)
@@ -295,6 +311,7 @@ def _initial_generation(
         f"Generated a {module_type} artifact for this project. "
         f"Version {version_number or version_id or 'initial'} is ready in the preview."
     )
+    summary = _with_platform_notes(summary, state)
     message_id = _save_assistant(db, project, summary, "studio_artifact")
     return StudioGenerationResult(
         kind="artifact",
@@ -305,6 +322,248 @@ def _initial_generation(
         version_number=version_number,
         artifact_kind=module_type,
         plan=plan,
+    )
+
+
+def _with_platform_notes(summary: str, state: RequirementState) -> str:
+    """State platform limits honestly instead of silently not meeting them."""
+    notes = platform_notes(state)
+    if not notes:
+        return summary
+    return f"{summary}\n\n{notes}"
+
+
+def _mark_generated(
+    db: Session,
+    project: StudioProject,
+    state: RequirementState,
+    result: StudioGenerationResult,
+) -> StudioGenerationResult:
+    """Record which requirement fingerprint this artifact was built from."""
+    if result.kind in ("artifact", "revision"):
+        state.last_generated_fp = state.fingerprint()
+        project.requirements_json = state.to_json()
+        db.commit()
+    return result
+
+
+def _requirements_digest(state: RequirementState) -> str:
+    """Short, factual restatement of the requirements that are applied."""
+    bits: list[str] = []
+    if state.effective_type():
+        bits.append(state.effective_type())
+    if state.level_evidence:
+        bits.append(f"level {state.level_evidence}")
+    if state.language:
+        bits.append(state.language)
+    if state.topic:
+        bits.append(state.topic)
+    if state.item_count:
+        bits.append(f"exactly {state.item_count} items")
+    if state.target_words:
+        bits.append("words: " + ", ".join(state.target_words))
+    if state.mechanics:
+        bits.append("mechanics: " + ", ".join(state.mechanics))
+    return "; ".join(bits) or "your current request"
+
+
+def _regenerate(
+    db: Session,
+    project: StudioProject,
+    actor: User,
+    text: str,
+    correlation_id: str | None,
+    state: RequirementState,
+) -> StudioGenerationResult:
+    """Rebuild the artifact as a new version when the requirements changed.
+
+    The project keeps one module and its full version history: a type change
+    (flashcard -> game) updates the working contract and appends a version
+    instead of discarding earlier work.
+    """
+    module = db.get(ContentModule, project.content_module_id)
+    if (
+        module is None
+        or module.created_by != project.owner_id
+        or module.current_version_id is None
+    ):
+        return _safe_error(
+            db,
+            project,
+            "The linked artifact is unavailable or no longer belongs to this project.",
+            code="artifact_unavailable",
+        )
+
+    prompt_verdict = moderation.check(text)
+    if prompt_verdict.flagged:
+        return _safe_error(
+            db,
+            project,
+            "That request was flagged by content moderation and was not generated.",
+            code="moderation_rejected",
+        )
+
+    module_type = state.effective_type() or module.module_type
+    if module_type not in _SUPPORTED_MODULE_TYPES:
+        return _safe_error(
+            db,
+            project,
+            f"The requested format '{module_type}' is not supported in AI Studio yet.",
+            code="unsupported_format",
+        )
+
+    level = state.effective_level()
+    generation_prompt = state.generation_prompt()
+    plan = {
+        "title": (state.objective.splitlines()[0] if state.objective else text)[:80],
+        "module_type": module_type,
+        "level": level,
+        "status": "ready",
+    }
+    game_type = select_game_type(state) if module_type == "game" else None
+    outcome = orchestrator.build_module(
+        prompt=generation_prompt,
+        level=level,
+        module_type=module_type,
+        game_type=game_type,
+        item_count=state.item_count,
+    )
+    content_verdict = moderation.check_agent_payload(outcome.payload)
+    if content_verdict.flagged:
+        return _safe_error(
+            db,
+            project,
+            "The generated content was rejected by moderation and was not saved.",
+            code="moderation_rejected",
+            plan=plan,
+        )
+    if not outcome.verification.passed:
+        return _safe_error(
+            db,
+            project,
+            "I could not produce a verified artifact from that request. "
+            "Please make the learning goal or format more specific.",
+            code="verification_failed",
+            plan=plan,
+        )
+
+    artifact = outcome.payload.artifact
+    if not isinstance(artifact, dict):
+        return _safe_error(
+            db,
+            project,
+            "The regenerated artifact was empty and was not saved.",
+            code="invalid_artifact",
+            plan=plan,
+        )
+    try:
+        publication_snapshot.validate_artifact_for_module(module_type, artifact)
+    except ValueError:
+        return _safe_error(
+            db,
+            project,
+            "The regenerated artifact failed validation and was not saved.",
+            code="invalid_artifact",
+            plan=plan,
+        )
+
+    source_prompt = (
+        f"[studio:{correlation_id}] {generation_prompt}"
+        if correlation_id
+        else generation_prompt
+    )
+    # The working module follows the new contract; every earlier version stays.
+    module.module_type = module_type
+    module.level = level
+    module.title = outcome.payload.title or module.title
+    module.body = outcome.payload.text_response
+    module.summary = outcome.payload.description
+    module.source_prompt = source_prompt
+    module.confidence = outcome.confidence
+    module.verification = json.dumps(
+        {
+            "status": outcome.status,
+            "score": outcome.verification.score,
+            "issues": outcome.issues,
+            "plan": outcome.plan.model_dump(),
+        }
+    )
+    db.query(ModuleQuestion).filter(
+        ModuleQuestion.module_id == module.id
+    ).delete(synchronize_session=False)
+    for idx, q in enumerate(outcome.payload.questions):
+        db.add(
+            ModuleQuestion(
+                module_id=module.id,
+                position=idx,
+                question=q.question,
+                options=json.dumps(q.options),
+                answer=q.answer,
+                explanation=q.explanation,
+                skill=q.skill,
+            )
+        )
+
+    version = version_service.create_version(
+        db,
+        module.id,
+        json.dumps(artifact),
+        description=(
+            f"studio:{correlation_id}: regenerated as {module_type}"
+            if correlation_id
+            else f"Regenerated as {module_type}"
+        ),
+        created_by=actor.id,
+    )
+    db.refresh(module)
+    summary = (
+        f"Regenerated the artifact as a {module_type}. Version "
+        f"{version.version_number} is ready in the preview; earlier versions "
+        "remain available."
+    )
+    summary = _with_platform_notes(summary, state)
+    message_id = _save_assistant(db, project, summary, "studio_artifact")
+    result = StudioGenerationResult(
+        kind="revision",
+        text=summary,
+        message_id=message_id,
+        module_id=module.id,
+        version_id=version.id,
+        version_number=version.version_number,
+        artifact_kind=module_type,
+        plan=plan,
+    )
+    return _mark_generated(db, project, state, result)
+
+
+def _confirm(
+    db: Session,
+    project: StudioProject,
+    state: RequirementState,
+    module: ContentModule,
+) -> StudioGenerationResult:
+    """Requirements are already applied: confirm, never re-ask or re-generate."""
+    version_id, version_number = _version_info(db, module.current_version_id)
+    summary = (
+        f"Your requirements are already applied to this {module.module_type} "
+        f"artifact ({_requirements_digest(state)}). Version "
+        f"{version_number or version_id or 'current'} is current in the preview "
+        "- tell me what to change and I will revise it."
+    )
+    summary = _with_platform_notes(summary, state)
+    message_id = _save_assistant(db, project, summary, "studio_artifact")
+    return StudioGenerationResult(
+        kind="unchanged",
+        text=summary,
+        message_id=message_id,
+        module_id=module.id,
+        artifact_kind=module.module_type,
+        plan={
+            "title": (state.objective.splitlines()[0] if state.objective else "")[:80],
+            "module_type": state.effective_type() or module.module_type,
+            "level": state.effective_level(),
+            "status": "ready",
+        },
     )
 
 
@@ -441,8 +700,29 @@ def process_message(
     user message. Exceptions are converted into a persisted, safe error result.
     """
     try:
+        # Every message updates the persisted requirement state first, so a
+        # later message can never lose what the user already said and the same
+        # information is never asked for twice.
+        state = RequirementState.from_json(project.requirements_json).merge(text)
+        project.requirements_json = state.to_json()
+        db.commit()
+
         if project.content_module_id is None:
-            return _initial_generation(db, project, actor, text, correlation_id)
+            return _initial_generation(
+                db, project, actor, text, correlation_id, state
+            )
+
+        module = db.get(ContentModule, project.content_module_id)
+        module_type = module.module_type if module is not None else None
+        action = decide_action(state, module_type=module_type, text=text)
+        if action == "generate":
+            # Requirements changed since the artifact was built (new type,
+            # level, topic, count or pinned words): rebuild it as a new version.
+            return _regenerate(db, project, actor, text, correlation_id, state)
+        if action == "confirm" and module is not None:
+            # A repeated complete prompt: confirm what is already applied
+            # instead of clarifying again or generating a duplicate version.
+            return _confirm(db, project, state, module)
         return _revision(db, project, actor, text, correlation_id)
     except Exception as exc:
         # Never let a desynchronized connection's rollback failure mask the

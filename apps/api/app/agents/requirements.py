@@ -13,6 +13,7 @@ explicit "use defaults / generate now" authorizes sensible defaults.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass, field
@@ -42,8 +43,12 @@ _NUMBER_WORDS = {
     "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
 }
 
+# A count may carry up to two modifier words ("5 travel words"), but
+# "one more travel word" is an incremental edit, not a target count.
 _COUNT_PATTERN = re.compile(
     r"\b(?:exactly\s+)?(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+"
+    r"(?!(?:more|another|extra|additional)\b)"
+    r"(?:[a-z]+\s+){0,2}?"
     r"(words?|questions?|rounds?|items?|cards?|levels?|exercises?)\b",
     re.I,
 )
@@ -78,9 +83,44 @@ _TOPIC_PATTERN = re.compile(
     r"(?:\s+(?:vocabulary|words|topic|quiz|game|lesson|flashcards?)\b|[,.]|$)",
     re.I,
 )
+# Requests rarely say "about X": "Create a B1 English travel vocabulary game"
+# still has a clear topic. Only noun phrases that name a learning domain count.
+_TOPIC_NOUN_PHRASE = re.compile(
+    r"\b([a-z][a-z]+)\s+(vocabulary|words|grammar|spelling|pronunciation|reading|listening)\b",
+    re.I,
+)
+
+# "…5 travel words with short B1 definitions: itinerary, boarding pass, …"
+# and the parenthesised form "…five words (itinerary, boarding pass, …)".
+_TARGET_WORDS_PATTERNS = (
+    re.compile(
+        r"\bwords?\b[^:]{0,120}:\s*"
+        r"([A-Za-z][A-Za-z \-']*(?:,\s*[A-Za-z][A-Za-z \-']*)+)",
+        re.I,
+    ),
+    re.compile(r"\bwords?\b[^)]{0,120}\(([^)]+)\)", re.I),
+)
+
+_LANGUAGE_PATTERN = re.compile(
+    r"\b(english|spanish|french|german|italian|portuguese|russian|turkish|"
+    r"arabic|persian|farsi|chinese|japanese|korean)\b",
+    re.I,
+)
+
+_PRESENTATION_PATTERNS = (
+    ("duolingo_style", re.compile(r"\bduolingo\b", re.I)),
+    ("mobile_friendly", re.compile(r"\bmobile[\s-]?friendly\b|\bmobile\b", re.I)),
+    ("flashcard_style", re.compile(r"\bflashcard[\s-](?:style|format)\b", re.I)),
+)
+
+_HTML_EXPORT_PATTERN = re.compile(
+    r"\bsingle\s+(?:standalone\s+)?html\b|\bstandalone\s+html\b|\bhtml\s+file\b",
+    re.I,
+)
 
 _MECHANIC_PATTERNS = (
-    ("multiple_choice", re.compile(r"multiple[- ]choice|\d\s*(?:or|-)\s*\d\s+answer options?", re.I)),
+    # Accept a hyphen, en dash or em dash: "3–4 answer options".
+    ("multiple_choice", re.compile(r"multiple[-\u2010\u2011\u2012\u2013\u2014\u2015 ]choice|\d\s*(?:or|[-\u2010\u2011\u2012\u2013\u2014\u2015])\s*\d\s+answer options?", re.I)),
     ("matching", re.compile(r"\bmatching\b", re.I)),
     ("progress_bar", re.compile(r"progress bar", re.I)),
     ("score_xp", re.compile(r"\bscore\b|\bxp\b|\bpoints?\b", re.I)),
@@ -88,7 +128,7 @@ _MECHANIC_PATTERNS = (
     ("instant_feedback", re.compile(r"instant feedback|immediate feedback|feedback", re.I)),
     ("correct_answer_reveal", re.compile(r"correct answer", re.I)),
     ("final_score", re.compile(r"final score", re.I)),
-    ("replay", re.compile(r"\breplay\b|\bplay again\b", re.I)),
+    ("replay", re.compile(r"\breplay\b|\bplay again\b|\bretry\b|\btry again\b", re.I)),
 )
 
 _MAX_OBJECTIVE_CHARS = 6000
@@ -111,6 +151,18 @@ class RequirementState:
     approved_defaults: bool = False
     clarification_rounds: int = 0
     last_question: str | None = None
+    # --- Phase 7B: the resolved contract the acceptance journey depends on ---
+    language: str | None = None
+    # Exact target content the user pinned ("itinerary, boarding pass, …").
+    target_words: list[str] = field(default_factory=list)
+    presentation: list[str] = field(default_factory=list)
+    definitions_requested: bool = False
+    # The user asked for a standalone HTML file; the platform ships a native
+    # structured artifact with a live preview instead, and must say so.
+    html_export_requested: bool = False
+    # Fingerprint of the requirements the last *successful* generation used, so
+    # a repeated prompt confirms instead of regenerating or clarifying again.
+    last_generated_fp: str | None = None
 
     # --- serialization -----------------------------------------------------
     def to_json(self) -> str:
@@ -149,14 +201,36 @@ class RequirementState:
         if detected is not None:
             self.artifact_type = detected
 
-        topic_match = _TOPIC_PATTERN.search(clean)
-        if topic_match:
-            self.topic = topic_match.group(1).strip(" ,.-")
+        topic = _topic_from(clean)
+        if topic:
+            self.topic = topic
 
         count_match = _COUNT_PATTERN.search(clean)
         if count_match:
             raw = count_match.group(1).lower()
             self.item_count = int(raw) if raw.isdigit() else _NUMBER_WORDS.get(raw)
+
+        for pattern in _TARGET_WORDS_PATTERNS:
+            list_match = pattern.search(clean)
+            if not list_match:
+                continue
+            words = _split_word_list(list_match.group(1))
+            if words:
+                self.target_words = words
+            break
+
+        language_match = _LANGUAGE_PATTERN.search(clean)
+        if language_match:
+            self.language = language_match.group(0).title()
+
+        for name, pattern in _PRESENTATION_PATTERNS:
+            if pattern.search(clean) and name not in self.presentation:
+                self.presentation.append(name)
+
+        if re.search(r"\bdefinitions?\b", clean, re.I):
+            self.definitions_requested = True
+        if _HTML_EXPORT_PATTERN.search(clean):
+            self.html_export_requested = True
 
         for name, pattern in _MECHANIC_PATTERNS:
             if pattern.search(clean) and name not in self.mechanics:
@@ -197,6 +271,180 @@ class RequirementState:
     def generation_prompt(self) -> str:
         """Accumulated user objective, not just the latest message."""
         return self.objective.strip() or "Create an English learning activity."
+
+    def fingerprint(self) -> str:
+        """Digest of the structural contract a generation must satisfy.
+
+        Only fields that *require a rebuild* take part (type, level, topic,
+        item count, pinned words). Cosmetic additions such as "add a progress
+        bar" keep the fingerprint stable so they are applied as a revision of
+        the existing artifact instead of regenerating it, and a repeated
+        complete prompt reproduces the same fingerprint instead of looping.
+        """
+        payload = {
+            "type": self.effective_type(),
+            "level": self.level,
+            "topic": self.topic,
+            "count": self.item_count,
+            "words": self.target_words,
+        }
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        )
+        return digest.hexdigest()[:16]
+
+
+# "green for correct, red for incorrect" is not a learning topic.
+_TOPIC_FALSE_POSITIVES = frozenset(
+    {
+        "correct",
+        "incorrect",
+        "right",
+        "wrong",
+        "something",
+        "anything",
+        "everything",
+        "this",
+        "that",
+        "these",
+        "those",
+        "them",
+        "learners",
+        "students",
+        "my students",
+        "my class",
+    }
+)
+
+
+def _topic_from(text: str) -> str | None:
+    """A learning domain, never an incidental preposition phrase.
+
+    A noun phrase that names a domain ("travel vocabulary") is the strongest
+    signal; otherwise fall back to "about/for/on X" and reject common false
+    positives such as "for correct, red for incorrect".
+    """
+    noun_match = _TOPIC_NOUN_PHRASE.search(text)
+    if noun_match:
+        return f"{noun_match.group(1)} {noun_match.group(2)}".lower()
+    prep_match = _TOPIC_PATTERN.search(text)
+    if prep_match:
+        candidate = prep_match.group(1).strip(" ,.-").lower()
+        if len(candidate) >= 3 and candidate not in _TOPIC_FALSE_POSITIVES:
+            return candidate
+    return None
+
+
+def _split_word_list(raw: str) -> list[str]:
+    """Split "itinerary, boarding pass and luggage" into exact target words."""
+    parts = re.split(r"\s*(?:,|\band\b)\s*", raw.strip().strip(".;:"))
+    words: list[str] = []
+    for part in parts:
+        cleaned = " ".join(part.split())
+        if len(cleaned) < 2 or len(words) >= 20:
+            continue
+        if not re.fullmatch(r"[A-Za-z][A-Za-z \-']*", cleaned):
+            continue
+        if cleaned.lower() in {"words", "word", "items", "questions", "the"}:
+            continue
+        words.append(cleaned)
+    return words
+
+
+# Actions a message can require once an artifact already exists.
+_GENERATION_AUTH = re.compile(
+    r"\bgenerate\b|\bregenerate\b|\bcreate\b|\bbuild\b", re.I
+)
+_EDIT_VERBS = re.compile(
+    r"\b(change|make|add|remove|delete|rewrite|shorten|fix|update|translate|"
+    r"replace|edit|adjust|improve|rename|reword|swap|increase|decrease|"
+    r"reorder|rebuild|redo|tighten|expand)\b",
+    re.I,
+)
+
+
+def decide_action(
+    state: RequirementState,
+    *,
+    module_type: str | None,
+    text: str,
+) -> str:
+    """Deterministic routing for a message about an existing artifact.
+
+    ``generate`` rebuilds the artifact as a new version (requirements changed),
+    ``revise`` applies a local edit through the editor, ``confirm`` answers a
+    repeat of requirements that are already applied - and never asks a
+    clarification question, so a repeated complete prompt cannot loop.
+    """
+    if module_type is None:
+        return "generate"
+
+    current = state.effective_type()
+    if state.last_generated_fp is None:
+        # Project linked to an artifact that this project never generated: we
+        # have no recorded baseline, so only a clearly different requested type
+        # justifies rebuilding it. Everything else stays a revision.
+        if current is not None and current != module_type and _GENERATION_AUTH.search(text):
+            return "generate"
+        return "revise"
+
+    if current is not None and current != module_type:
+        return "generate"
+    if state.fingerprint() != state.last_generated_fp:
+        return "generate"
+    if _EDIT_VERBS.search(text):
+        return "revise"
+    return "confirm"
+
+
+# Deterministic, testable mapping from resolved requirements to a playable
+# typed game. None means "no playable contract fits" and the legacy path runs.
+_GAME_TYPE_RULES = (
+    ("grammar.true_or_false", re.compile(r"\btrue or false\b", re.I)),
+    ("vocab.synonym_challenge", re.compile(r"\bsynonyms?\b", re.I)),
+    ("vocab.antonym_challenge", re.compile(r"\bantonyms?\b", re.I)),
+    ("vocab.odd_one_out", re.compile(r"\bold one out\b", re.I)),
+)
+_VOCABULARY_SIGNAL = re.compile(
+    r"\bvocabulary\b|\bwords?\b|\blexicon\b|\bspelling\b", re.I
+)
+
+
+def select_game_type(state: RequirementState) -> str | None:
+    """Pick the playable catalogue game that fits the resolved requirements."""
+    if state.effective_type() != "game":
+        return None
+    haystack = " ".join(
+        part
+        for part in (state.topic or "", " ".join(state.mechanics), state.objective)
+        if part
+    )
+    for game_type, pattern in _GAME_TYPE_RULES:
+        if pattern.search(haystack):
+            return game_type
+    if state.target_words or _VOCABULARY_SIGNAL.search(haystack):
+        return "vocab.word_matching"
+    return None
+
+
+def platform_notes(state: RequirementState) -> str:
+    """Honest platform limits, stated instead of silently unmet."""
+    notes: list[str] = []
+    if state.html_export_requested:
+        notes.append(
+            "ASSET builds a native structured artifact with a live playable "
+            "preview in this workspace rather than a standalone HTML file, and "
+            "does not run model-written HTML or JavaScript in the app."
+        )
+    if "hearts_streak" in state.mechanics:
+        notes.append(
+            "Progress, score, instant feedback and replay are part of the "
+            "runtime; hearts/streak is recorded as a requirement but is not "
+            "rendered yet."
+        )
+    if not notes:
+        return ""
+    return "Platform notes: " + " ".join(notes)
 
 
 def _detect_type(text: str) -> str | None:

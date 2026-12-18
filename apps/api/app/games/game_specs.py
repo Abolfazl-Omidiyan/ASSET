@@ -229,11 +229,19 @@ def playable_game_types() -> tuple[str, ...]:
     return tuple(PLAYABLE_GAME_SPECS)
 
 
-def generation_guidance(game_type: str) -> str:
+def generation_guidance(
+    game_type: str, item_count: int | None = None
+) -> str:
     spec = get_playable_game_spec(game_type)
     if spec is None:
         raise ValueError(f"Game type is not supported for generation: {game_type}")
     entry = spec.catalogue_entry
+    if item_count is not None and spec.rounds_min <= item_count <= spec.rounds_max:
+        # The user pinned an item count ("exactly these 5 words"); honour it
+        # instead of letting the model pick any count inside the range.
+        rounds_line = f"- Produce exactly {item_count} rounds.\n"
+    else:
+        rounds_line = f"- Produce {spec.rounds_min}-{spec.rounds_max} rounds.\n"
     return (
         "\nMINI-GAME CONTRACT (must follow exactly):\n"
         f"- Selected game: {entry.name} ({entry.id})\n"
@@ -241,7 +249,7 @@ def generation_guidance(game_type: str) -> str:
         "- artifact.type = game; artifact.schema_version = 2\n"
         f"- artifact.game_type = {entry.id}\n"
         f"- Every round mechanic must be {spec.mechanic}.\n"
-        f"- Produce {spec.rounds_min}-{spec.rounds_max} rounds.\n"
+        f"{rounds_line}"
         f"- {spec.content_instruction}\n"
         f"- Round shape: {spec.round_contract}\n"
         "- Put answer keys and points only inside each round's evaluation object.\n"

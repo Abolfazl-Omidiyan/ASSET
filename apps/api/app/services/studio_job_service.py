@@ -530,7 +530,7 @@ def _execute_job(job_id: str, worker_id: str) -> None:
                 project.content_module_id if project else None
             )
             version_id = result.version_id
-            if version_id is None and module_id:
+            if version_id is None and module_id and result.kind != "unchanged":
                 module = db.get(ContentModule, module_id)
                 version_id = module.current_version_id if module else None
 
@@ -578,6 +578,16 @@ def _execute_job(job_id: str, worker_id: str) -> None:
                             {"message_id": result.message_id, "text": result.text},
                         ),
                     ]
+                )
+                status_value = SUCCEEDED
+            elif result.kind == "unchanged":
+                # Requirements already applied: a durable confirmation, never a
+                # clarification loop and never a duplicate version.
+                events.append(
+                    (
+                        "delta",
+                        {"message_id": result.message_id, "text": result.text},
+                    )
                 )
                 status_value = SUCCEEDED
             else:
