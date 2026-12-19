@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError, type StudioJob, type StudioProject } from "@/lib/api";
+import { DEFAULT_PROJECT_TITLE } from "../projectTitle";
 import { StudioProjectLoader } from "../StudioProjectLoader";
 
 vi.mock("@/lib/api", () => {
@@ -18,6 +19,9 @@ vi.mock("@/lib/api", () => {
     api: {
       studio: {
         project: vi.fn(),
+        projects: vi.fn().mockResolvedValue([]),
+        createProject: vi.fn(),
+        updateProject: vi.fn(),
         messages: vi.fn(),
         sendMessage: vi.fn(),
         streamMessage: vi.fn(),
@@ -27,7 +31,7 @@ vi.mock("@/lib/api", () => {
         version: vi.fn(),
         restoreVersion: vi.fn(),
       },
-      content: { get: vi.fn() },
+      content: { get: vi.fn(), publish: vi.fn(), getShare: vi.fn() },
     },
   };
 });
@@ -91,7 +95,7 @@ describe("StudioProjectLoader", () => {
 
     render(<StudioProjectLoader projectId={5} onBack={vi.fn()} />);
 
-    expect(await screen.findByText(/No artifact yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/No application yet/)).toBeInTheDocument();
     expect(api.content.get).not.toHaveBeenCalled();
   });
 
@@ -209,5 +213,90 @@ describe("StudioProjectLoader", () => {
     );
     expect(await screen.findByText("Artifact ready")).toBeInTheDocument();
     expect(composer).toHaveValue("");
+  });
+
+  it("derives the project title on the first send of a prompt-created project", async () => {
+    const untitled = { ...project, title: DEFAULT_PROJECT_TITLE, content_module_id: null };
+    vi.mocked(api.studio.project).mockResolvedValue(untitled);
+    vi.mocked(api.studio.messages).mockResolvedValue([]);
+    vi.mocked(api.studio.updateProject).mockResolvedValue({
+      ...untitled,
+      title: "Make a matching game for B1 travel words",
+    });
+    vi.mocked(api.studio.streamMessage).mockImplementation(
+      async (_projectId, _text, handlers) => {
+        handlers.onStatus?.("Request saved", { user_message_id: 51 });
+        handlers.onDone?.("");
+      },
+    );
+
+    render(<StudioProjectLoader projectId={5} onBack={vi.fn()} />);
+    const user = userEvent.setup();
+    const composer = await screen.findByLabelText("Message");
+    await user.type(composer, "Make a matching game for B1 travel words{Enter}");
+
+    await waitFor(() =>
+      expect(api.studio.updateProject).toHaveBeenCalledWith(5, {
+        title: "Make a matching game for B1 travel words",
+      }),
+    );
+    expect(
+      await screen.findByRole("heading", {
+        name: "Make a matching game for B1 travel words",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("never overwrites an explicit title on send", async () => {
+    vi.mocked(api.studio.project).mockResolvedValue({
+      ...project,
+      content_module_id: null,
+    });
+    vi.mocked(api.studio.messages).mockResolvedValue([]);
+    vi.mocked(api.studio.streamMessage).mockImplementation(
+      async (_projectId, _text, handlers) => {
+        handlers.onStatus?.("Request saved", { user_message_id: 61 });
+        handlers.onDone?.("");
+      },
+    );
+
+    render(<StudioProjectLoader projectId={5} onBack={vi.fn()} />);
+    const user = userEvent.setup();
+    const composer = await screen.findByLabelText("Message");
+    await user.type(composer, "A completely different request{Enter}");
+
+    await waitFor(() => expect(api.studio.streamMessage).toHaveBeenCalled());
+    expect(api.studio.updateProject).not.toHaveBeenCalled();
+  });
+
+  it("consumes a stashed first prompt from the home screen exactly once", async () => {
+    vi.mocked(api.studio.project).mockResolvedValue({
+      ...project,
+      title: "Create a quiz about food",
+      content_module_id: null,
+    });
+    vi.mocked(api.studio.messages).mockResolvedValue([]);
+    vi.mocked(api.studio.streamMessage).mockImplementation(
+      async (_projectId, _text, handlers) => {
+        handlers.onStatus?.("Request saved", { user_message_id: 71 });
+        handlers.onDone?.("");
+      },
+    );
+    window.sessionStorage.setItem(
+      "studio:pendingPrompt:5",
+      "Create a quiz about food",
+    );
+
+    render(<StudioProjectLoader projectId={5} onBack={vi.fn()} />);
+
+    await waitFor(() =>
+      expect(api.studio.streamMessage).toHaveBeenCalledWith(
+        5,
+        "Create a quiz about food",
+        expect.any(Object),
+        expect.any(String),
+      ),
+    );
+    expect(window.sessionStorage.getItem("studio:pendingPrompt:5")).toBeNull();
   });
 });

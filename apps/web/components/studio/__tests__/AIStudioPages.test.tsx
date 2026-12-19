@@ -38,14 +38,18 @@ vi.mock("@/lib/api", () => {
     ApiError: MockApiError,
     api: {
       studio: {
-        projects: vi.fn(),
+        projects: vi.fn().mockResolvedValue([]),
         project: vi.fn(),
+        createProject: vi.fn(),
+        updateProject: vi.fn(),
         messages: vi.fn(),
         sendMessage: vi.fn(),
+        streamMessage: vi.fn(),
         activeJob: vi.fn().mockResolvedValue(null),
         streamJob: vi.fn(),
+        versions: vi.fn().mockResolvedValue([]),
       },
-      content: { get: vi.fn() },
+      content: { get: vi.fn(), publish: vi.fn(), getShare: vi.fn() },
     },
   };
 });
@@ -81,7 +85,8 @@ describe("AI Studio routes", () => {
       { sender: "user", text: "Route history" },
     ]);
     render(<AIStudioProjectPage />);
-    expect(await screen.findByText("Route project")).toBeInTheDocument();
+    // Title appears as the workspace heading and in the history navigation.
+    expect((await screen.findAllByText("Route project")).length).toBeGreaterThan(0);
     expect(screen.getByText("Route history")).toBeInTheDocument();
     expect(screen.getByLabelText("Artifact preview")).toBeInTheDocument();
   });

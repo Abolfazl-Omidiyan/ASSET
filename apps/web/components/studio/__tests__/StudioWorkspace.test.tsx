@@ -44,7 +44,7 @@ describe("StudioWorkspace", () => {
     expect(screen.getByLabelText("Agent message")).toHaveTextContent(
       "Here is the current plan.",
     );
-    expect(screen.getByText(/No artifact yet/)).toBeInTheDocument();
+    expect(screen.getByText(/No application yet/)).toBeInTheDocument();
   });
 
   it("publishes the current version and shows the share token", async () => {
@@ -91,10 +91,10 @@ describe("StudioWorkspace", () => {
         },
       ],
     });
-    expect(screen.getByText("Generating the first artifact…")).toHaveAttribute(
-      "role",
-      "status",
-    );
+    // The genuine status text shows in the chat panel and the building panel.
+    const statusTexts = screen.getAllByText("Generating the first artifact…");
+    expect(statusTexts.length).toBeGreaterThan(0);
+    expect(statusTexts[0]).toHaveAttribute("role", "status");
     expect(screen.getByLabelText("Agent message")).toHaveTextContent(
       "What proficiency level should I target?",
     );

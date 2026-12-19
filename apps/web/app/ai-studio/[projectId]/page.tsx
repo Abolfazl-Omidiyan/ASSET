@@ -29,6 +29,7 @@ export default function AIStudioProjectPage() {
         <StudioProjectLoader
           projectId={projectId}
           onBack={() => router.push("/ai-studio")}
+          onOpenProject={(project) => router.push(`/ai-studio/${project.id}`)}
         />
       ) : (
         <main className="mx-auto max-w-5xl p-6">
