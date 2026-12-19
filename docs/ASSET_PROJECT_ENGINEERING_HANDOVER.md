@@ -1,10 +1,19 @@
-# ASSET AI — Engineering Handover and Orientation Report
+# ASSET AI — Engineering Handover and Orientation Report (Milestone 0)
 
 **Date:** 2026-12-19
-**Repository:** `C:\ASSET`, branch `feature/ai-studio-projects-foundation`, HEAD `cd26eef`
-**Scope:** Read-only orientation. No code, database, deployment, credential or infrastructure
-changes were made. No `.env` file or credential value was opened. The only commands that
-execute project code were the existing test suites (`npx vitest run`, `python -m pytest`).
+**Repository:** `C:\ASSET`, branch `feature/ai-studio-projects-foundation`, local HEAD `ce35f18`
+(handover documentation commit; code HEAD `cd26eef`, Phase 9B UI)
+**Scope:** Read-only Milestone 0 baseline. Inspection and documentation only. No code,
+migrations, configuration or infrastructure changes; no production or staging data touched;
+no `.env` or credential values accessed; `apps/web/AGENTS.md` preserved. The only artifact
+produced is this document (committed `ce35f18` on `docs/engineering-handover`).
+
+**Evidence conventions.** Findings are classified VERIFIED, PARTIAL, UNKNOWN or UNRESOLVED.
+Earlier drafts used the scale VERIFIED OPEN / VERIFIED RESOLVED / PARTIALLY RESOLVED; the
+mapping is VERIFIED OPEN ≈ UNRESOLVED, VERIFIED RESOLVED ≈ VERIFIED, PARTIALLY RESOLVED ≈
+PARTIAL. "Verified" means checked against source, tests, Git history, the GitHub API or the
+Render API (read-only) on 2026-12-19. Render environment variable **values** were never
+read; only service metadata.
 
 **Evidence conventions.** Every status is one of: VERIFIED OPEN, VERIFIED RESOLVED,
 PARTIALLY RESOLVED, UNKNOWN, NOT APPLICABLE. "Verified" means it was checked against source,
@@ -469,7 +478,8 @@ were not read. The production database (external) was not inspected.
 
 | Issue | Status | Evidence |
 |---|---|---|
-| Project created, no application; empty preview and history | PARTIALLY RESOLVED | False-success guards exist (`studio_job_service.py:543-560` converts a result with missing module/version to `artifact_persistence_failed`); root causes addressed in `cb7d326`, `437b26a`. Running on staging (CI green at `5076fd8`); **not deployed to production**. No production acceptance evidence exists. |
+| Project created, no application; empty preview and history | PARTIAL — root cause established | False-success guards exist (`studio_job_service.py:543-560` converts a result with missing module/version to `artifact_persistence_failed`); fixed in `cb7d326`, `437b26a`. Running on staging (CI green at `5076fd8`); **not deployed to production**. |
+| **Root cause of the production reliability class (established)** | VERIFIED | The commit production runs (`524724f`) fails CI on exactly this: `tests/test_studio_generation.py::test_revision_creates_new_version_and_preserves_old` — a revision emits events `['status','status','error','done']` with **no `version` event**, so conversational revisions never produce history (CI log, run 50447561242, job 155658124557, 2026-12-19). Fixed by `cb7d326` (revision `RequirementState` persistence) + `437b26a` (revision crash guard); both are on `master`/staging, absent from the production branch. |
 | Generic agent errors | VERIFIED RESOLVED (code) | `_classify_generation_error` (`studio_generation_service.py:197-243`); typed codes persisted as `studio_error` messages; `test_studio_failure_classification.py` |
 | Cannot tell which stage failed | PARTIALLY RESOLVED | Failure codes distinguish provider, validation, verification, database and persistence. There is no per-stage trace surfaced to the user beyond the code. |
 | Unnecessary clarification questions | VERIFIED RESOLVED (code) | Only missing `artifact_type` prompts; two-round cap; `57ef28c`, `d870106` |
@@ -694,6 +704,55 @@ Verified in source and covered by tests:
 12. Additive schema (`kind`, app versions, file blobs) with reversible migration.
 13. Builder service skeleton with no secrets; template; artifact store abstraction.
 14. Preview origin with sandbox and CSP; then the agent create-flow.
+
+---
+
+## 21. Gap matrix and recommended milestones (Studio transformation)
+
+### 21.1 Reuse matrix — what the builder inherits unchanged
+
+Reuse-first verdict: **the entire platform substrate carries over; nothing existing needs to
+be rewritten for the builder.** Phase 9A's additive design (§2.3 of that document) is
+confirmed by this audit.
+
+| Existing asset | Reuse for the builder | Status |
+|---|---|---|
+| Durable job substrate: `StudioJob`/`StudioJobEvent`, leases, heartbeats, `recover_jobs`, `_reconcile_before_execution`, one-active-job constraint | Execution substrate for `app_create`/`app_edit` jobs; new event types only | VERIFIED reusable (`studio_job_service.py`) |
+| SSE stack: `_job_stream_response`, `Last-Event-ID` resume, client `streamRequest` + `recoverFromJob`, idempotency keys | Identical protocol; `preview_ready` already exists as an event | VERIFIED reusable |
+| `RequirementState` (merge, clarification policy, fingerprint, `decide_action`) | Agent requirement memory; extend with an app-spec section | VERIFIED reusable |
+| LLM layer: `complete_json`, backoff, `Retry-After`, failover, `provider_error_code`, `TurnControl` | Provider transport for the builder agent | VERIFIED reusable |
+| Moderation, false-success guards, `safe_rollback`, typed error taxonomy | Applied to sources and build reports | VERIFIED reusable |
+| Ownership: `_project_or_404`, `reject_studio_session`, FK-safe deletion, row locking | Same discipline for app projects and file endpoints | VERIFIED reusable |
+| Version/restore semantics (`ContentModuleVersion`, restore-appends) | Pattern for `studio_app_versions` | VERIFIED reusable (pattern) |
+| Phase 9B two-panel UI (`StudioWorkspace`, `AppEnvironment`, `previewState`) | Left panel unchanged; right panel gains an iframe mode behind the existing `PreviewState` union (comments in `previewState.ts` already anticipate it) | VERIFIED reusable |
+| Publishing/snapshot pattern (`publication_snapshot.py`, share tokens) | Pattern for publishing built bundles | PARTIAL (pattern reusable; app publishing not designed yet) |
+| CI, Docker image patterns, staging guard | New builder service plugs into the same jobs | VERIFIED reusable |
+
+### 21.2 Gap matrix (prioritized per the brief)
+
+| # | Gap | Priority | Status | Root cause / evidence |
+|---|---|---|---|---|
+| 1 | Studio generation reliability in production | 1 | PARTIAL | Fixes exist and are CI-green on staging; production runs `524724f` which fails the revision-version test (§13.A). Cause: branch/deploy topology, not code. |
+| 2 | Project/conversation isolation and persistence | 2 | VERIFIED working | `reject_studio_session`, `_project_or_404`, durable jobs, reconnect all pass tests. No known gaps. |
+| 3 | Agent Core engineering capabilities (file tools, build, test) | 3 | UNRESOLVED | Agent is a JSON emitter; no tool-calling, no file surface, no exec anywhere in the API (§7, §9.3). Phase 9A §5.7 designs the tool set. |
+| 4 | Secure Builder execution and network isolation | 4 | UNRESOLVED | No builder service exists. Render free plan has no egress firewall (Phase 9A R3/T3); current workspace has no worker or disk capacity (§11.1). |
+| 5 | Source/version storage and preview hosting | 5 | UNRESOLVED | No object storage, no disks, no separate origin, no CSP (§11.1, S2). `artifact_key` abstraction from Phase 9A makes storage a later swap. |
+| 6 | UI redesign and educational expansion | 6 | PARTIAL | Two-panel workspace done (`cd26eef`); preview is artifact-only. Eight renderer families "planned" in `contracts.py`. |
+
+### 21.3 Recommended milestones
+
+Milestone order extends Phase 9A §9 and preserves its exit gates; nothing here starts before
+the P0 deployment decisions (§20) are made.
+
+| Milestone | Scope | Gate |
+|---|---|---|
+| **M0.1 — Deployment repair (owner decision required)** | Turn off production auto-deploy (or repoint to `master`); reconcile branches via PR so CI covers the combined history; promote 8H fixes to production deliberately; production migration identity guard; staging-DB expiry decision | Production runs a CI-green commit; pushes can never deploy unattended |
+| **M0.2 = Phase 9B-0** | Infrastructure readiness assessment: builder hosting options (existing Render vs Render+external builder vs dedicated sandbox), egress, storage, preview origin, queueing, concurrency, cost, threat model | Written assessment with a recommendation; no implementation |
+| **M1 = Phase 9B** | Builder service skeleton (no secrets), template, additive migration (`kind`, app versions, file blobs), artifact store abstraction, signed preview serving | §7.2 #3 of Phase 9A on staging |
+| **M2 = Phase 9C** | Builder agent create-flow, edu context, read-only Code tab, sandboxed iframe preview | §7.2 #1–#4 |
+| **M3 = Phase 9D** | Conversational edits (`apply_patch`), repair loop, failure drills | §7.2 #5, #8 |
+| **M4 = Phase 9E** | Versions/restore parity, publish for apps, GC | §7.2 #6–#7, #9 |
+| **M5 = Phase 9F** | Hardening: egress policy, classifier moderation, cold-start/caching, editor | Production-readiness review |
 
 ---
 
