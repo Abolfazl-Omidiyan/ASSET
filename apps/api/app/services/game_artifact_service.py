@@ -45,7 +45,14 @@ def parse_game_artifact(artifact: Any) -> ParsedGameArtifact:
         try:
             typed = GameArtifactV2.model_validate(artifact)
         except ValidationError as exc:
-            raise ValueError("Invalid typed game artifact") from exc
+            # Keep the field-level diagnosis: callers log it and feed it back
+            # to the generator as retry guidance, so a bare "invalid" message
+            # would make the retry deterministic-blind.
+            details = "; ".join(
+                f"{'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
+                for err in exc.errors()[:3]
+            )
+            raise ValueError(f"Invalid typed game artifact: {details}") from exc
         entry = get_game_type(typed.game_type)
         if entry is None:
             raise ValueError(f"Unknown game type: {typed.game_type}")

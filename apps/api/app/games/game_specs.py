@@ -254,6 +254,10 @@ def generation_guidance(
         f"- Round shape: {spec.round_contract}\n"
         "- Put answer keys and points only inside each round's evaluation object.\n"
         "- Put learner-visible prompts, options, items and media in interaction.\n"
+        "- artifact must contain exactly these top-level keys: type, schema_version, "
+        "game_type, category, skill, title, instructions, rounds. Each round must "
+        "contain exactly: mechanic, prompt, interaction, evaluation (hint optional). "
+        "Do not add any other keys anywhere.\n"
     )
 
 
