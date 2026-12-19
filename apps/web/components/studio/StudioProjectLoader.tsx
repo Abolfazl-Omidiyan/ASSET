@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import {
   api,
@@ -12,6 +12,13 @@ import {
   type StudioVersionDetail,
 } from "@/lib/api";
 import Button from "@/components/ui/Button";
+import {
+  consumePendingPrompt,
+  DEFAULT_PROJECT_TITLE,
+  deriveProjectTitle,
+  isDefaultProjectTitle,
+} from "./projectTitle";
+import type { AgentActivityStage } from "./previewState";
 import { StudioWorkspace } from "./StudioWorkspace";
 
 function mergeMessage(prev: ChatMessage[], incoming: ChatMessage): ChatMessage[] {
@@ -37,9 +44,12 @@ function mergeMessage(prev: ChatMessage[], incoming: ChatMessage): ChatMessage[]
 export function StudioProjectLoader({
   projectId,
   onBack,
+  onOpenProject,
 }: {
   projectId: number;
   onBack: () => void;
+  /** Navigate to another project (history nav / new project). */
+  onOpenProject?: (project: StudioProject) => void;
 }) {
   const [project, setProject] = useState<StudioProject | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -54,6 +64,184 @@ export function StudioProjectLoader({
   const [versionsError, setVersionsError] = useState("");
   const [historicalVersion, setHistoricalVersion] =
     useState<StudioVersionDetail | null>(null);
+  const [projects, setProjects] = useState<StudioProject[]>([]);
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [projectsError, setProjectsError] = useState("");
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [jobActive, setJobActive] = useState(false);
+  const [activityStage, setActivityStage] = useState<AgentActivityStage>("idle");
+
+  const streamText = useCallback(
+    async (text: string, currentTitle: string | undefined) => {
+    // First request on a prompt-created project: derive its title from the
+    // request itself (best effort — the placeholder stays on failure, and
+    // explicit user titles are never overwritten).
+    if (isDefaultProjectTitle(currentTitle)) {
+      try {
+        const updated = await api.studio.updateProject(projectId, {
+          title: deriveProjectTitle(text),
+        });
+        setProject(updated);
+        setProjects((prev) =>
+          prev.map((row) => (row.id === updated.id ? updated : row)),
+        );
+      } catch {
+        // Non-fatal: generation proceeds with the placeholder title.
+      }
+    }
+    setJobActive(true);
+    setActivityStage("accepted");
+    let persisted = false;
+    let streamError = "";
+    const idempotencyKey =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `studio-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    try {
+      await api.studio.streamMessage(
+        projectId,
+        text,
+        {
+          onStatus: (status, data) => {
+            setAgentStatus(status);
+            const stage = typeof data?.stage === "string" ? data.stage : "";
+            setActivityStage(
+              stage.includes("plan")
+                ? "planning"
+                : stage.includes("generat")
+                  ? "generating"
+                  : "working",
+            );
+            const userId = data?.user_message_id;
+            if (typeof userId === "number" && !persisted) {
+              persisted = true;
+              setMessages((prev) =>
+                mergeMessage(prev, {
+                  id: userId,
+                  sender: "user",
+                  text,
+                }),
+              );
+            }
+          },
+          onDelta: (delta, data) => {
+            setAgentStatus("");
+            const messageId = data?.message_id;
+            setMessages((prev) =>
+              mergeMessage(prev, {
+                id: typeof messageId === "number" ? messageId : undefined,
+                sender: "ai",
+                text: delta,
+                kind: "studio_delta",
+              }),
+            );
+          },
+          onClarification: (data) => {
+            setAgentStatus("");
+            const messageId = data.message_id;
+            setMessages((prev) =>
+              mergeMessage(prev, {
+                id: typeof messageId === "number" ? messageId : undefined,
+                sender: "ai",
+                text: String(data.text ?? "Clarification needed."),
+                kind: "studio_clarification",
+              }),
+            );
+          },
+          onArtifact: () => {
+            setActivityStage("saving");
+            setAgentStatus("Artifact persisted. Preparing the preview…");
+          },
+          onVersion: () => {
+            setActivityStage("saving");
+            setAgentStatus("New artifact version saved…");
+          },
+          onPreviewReady: (data) => {
+            const moduleId = data.module_id;
+            if (typeof moduleId === "number") {
+              void api.content
+                .get(moduleId)
+                .then((loaded) => {
+                  setModule(loaded);
+                  setPreviewError("");
+                })
+                .catch(() => setPreviewError("Could not refresh the preview."));
+            }
+          },
+          onEvent: (event, data) => {
+            if (event === "plan") {
+              setActivityStage("planning");
+              setAgentStatus(
+                `Plan ready: ${String(data.title ?? data.module_type ?? "content plan")}`,
+              );
+            }
+          },
+          onError: (message, _code, data) => {
+            streamError = message;
+            setAgentStatus("");
+            const messageId = data?.message_id;
+            setMessages((prev) =>
+              mergeMessage(prev, {
+                id: typeof messageId === "number" ? messageId : undefined,
+                sender: "ai",
+                text: message,
+                kind: "studio_error",
+              }),
+            );
+          },
+          onEventId: (eventId) => {
+            if (typeof window === "undefined") return;
+            const jobId = eventId.includes(":")
+              ? eventId.split(":")[0]
+              : "current";
+            window.localStorage.setItem(`studio:lastEvent:${jobId}`, eventId);
+          },
+          onDone: () => {
+            setAgentStatus("");
+            void api.studio
+              .messages(projectId)
+              .then(setMessages)
+              .catch(() => undefined);
+            void api.studio
+              .versions(projectId)
+              .then(setVersions)
+              .catch(() => undefined);
+          },
+        },
+        idempotencyKey,
+      );
+    } finally {
+      setJobActive(false);
+      setActivityStage("idle");
+    }
+    if (!persisted) {
+      throw new Error(streamError || "The message was not saved.");
+    }
+    },
+    [projectId],
+  );
+
+  const handleNewProject = useCallback(async () => {
+    if (creatingProject) return;
+    setCreatingProject(true);
+    setProjectsError("");
+    try {
+      const created = await api.studio.createProject({
+        title: DEFAULT_PROJECT_TITLE,
+      });
+      setProjects((prev) => [
+        created,
+        ...prev.filter((row) => row.id !== created.id),
+      ]);
+      onOpenProject?.(created);
+    } catch {
+      setProjectsError("Could not create a new project.");
+    } finally {
+      setCreatingProject(false);
+    }
+    },
+    [creatingProject, onOpenProject],
+  );
 
   useEffect(() => {
     let active = true;
@@ -96,8 +284,23 @@ export function StudioProjectLoader({
           }
         }
 
+        setProjectsLoading(true);
+        void api.studio
+          .projects()
+          .then((rows) => {
+            if (active) setProjects(rows);
+          })
+          .catch(() => {
+            if (active) setProjectsError("Could not load project history.");
+          })
+          .finally(() => {
+            if (active) setProjectsLoading(false);
+          });
+
         const activeJob = await api.studio.activeJob(projectId).catch(() => null);
         if (active && activeJob) {
+          setJobActive(true);
+          setActivityStage("working");
           setAgentStatus("Reconnecting to the active Studio job…");
           const storageKey = `studio:lastEvent:${activeJob.id}`;
           void api.studio
@@ -131,12 +334,16 @@ export function StudioProjectLoader({
                 onError: (message) => {
                   if (active) {
                     setAgentStatus("");
+                    setJobActive(false);
+                    setActivityStage("idle");
                     setError(message);
                   }
                 },
                 onDone: () => {
                   if (!active) return;
                   setAgentStatus("");
+                  setJobActive(false);
+                  setActivityStage("idle");
                   void api.studio
                     .messages(projectId)
                     .then((rows) => {
@@ -156,8 +363,21 @@ export function StudioProjectLoader({
                 : undefined,
             )
             .catch(() => {
-              if (active) setAgentStatus("");
+              if (active) {
+                setAgentStatus("");
+                setJobActive(false);
+                setActivityStage("idle");
+              }
             });
+        }
+
+        // Prompt-first home flow: a stashed first request for this fresh
+        // project is sent exactly once here (cleared before sending).
+        if (active && !activeJob && loadedMessages.length === 0) {
+          const pending = consumePendingPrompt(projectId);
+          if (pending) {
+            void streamText(pending, loadedProject.title);
+          }
         }
       } catch (err) {
         if (active) {
@@ -176,7 +396,7 @@ export function StudioProjectLoader({
     return () => {
       active = false;
     };
-  }, [projectId]);
+  }, [projectId, streamText]);
 
   if (loading) {
     return (
@@ -263,112 +483,16 @@ export function StudioProjectLoader({
         }
       }}
       onSendMessage={async (text) => {
-        let persisted = false;
-        let streamError = "";
-        const idempotencyKey =
-          typeof crypto !== "undefined" && "randomUUID" in crypto
-            ? crypto.randomUUID()
-            : `studio-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        await api.studio.streamMessage(projectId, text, {
-          onStatus: (status, data) => {
-            setAgentStatus(status);
-            const userId = data?.user_message_id;
-            if (typeof userId === "number" && !persisted) {
-              persisted = true;
-              setMessages((prev) =>
-                mergeMessage(prev, {
-                  id: userId,
-                  sender: "user",
-                  text,
-                }),
-              );
-            }
-          },
-          onDelta: (delta, data) => {
-            setAgentStatus("");
-            const messageId = data?.message_id;
-            setMessages((prev) =>
-              mergeMessage(prev, {
-                id: typeof messageId === "number" ? messageId : undefined,
-                sender: "ai",
-                text: delta,
-                kind: "studio_delta",
-              }),
-            );
-          },
-          onClarification: (data) => {
-            setAgentStatus("");
-            const messageId = data.message_id;
-            setMessages((prev) =>
-              mergeMessage(prev, {
-                id: typeof messageId === "number" ? messageId : undefined,
-                sender: "ai",
-                text: String(data.text ?? "Clarification needed."),
-                kind: "studio_clarification",
-              }),
-            );
-          },
-          onArtifact: () => {
-            setAgentStatus("Artifact persisted. Preparing the preview…");
-          },
-          onVersion: () => {
-            setAgentStatus("New artifact version saved…");
-          },
-          onPreviewReady: (data) => {
-            const moduleId = data.module_id;
-            if (typeof moduleId === "number") {
-              void api.content
-                .get(moduleId)
-                .then((loaded) => {
-                  setModule(loaded);
-                  setPreviewError("");
-                })
-                .catch(() => setPreviewError("Could not refresh the preview."));
-            }
-          },
-          onEvent: (event, data) => {
-            if (event === "plan") {
-              setAgentStatus(
-                `Plan ready: ${String(data.title ?? data.module_type ?? "content plan")}`,
-              );
-            }
-          },
-          onError: (message, _code, data) => {
-            streamError = message;
-            setAgentStatus("");
-            const messageId = data?.message_id;
-            setMessages((prev) =>
-              mergeMessage(prev, {
-                id: typeof messageId === "number" ? messageId : undefined,
-                sender: "ai",
-                text: message,
-                kind: "studio_error",
-              }),
-            );
-          },
-          onEventId: (eventId) => {
-            if (typeof window === "undefined") return;
-            const jobId = eventId.includes(":")
-              ? eventId.split(":")[0]
-              : "current";
-            window.localStorage.setItem(`studio:lastEvent:${jobId}`, eventId);
-          },
-          onDone: () => {
-            setAgentStatus("");
-            void api.studio
-              .messages(projectId)
-              .then(setMessages)
-              .catch(() => undefined);
-            void api.studio
-              .versions(projectId)
-              .then(setVersions)
-              .catch(() => undefined);
-          },
-        }, idempotencyKey);
-        if (!persisted) {
-          throw new Error(streamError || "The message was not saved.");
-        }
+        await streamText(text, project.title);
       }}
+      activityStage={activityStage}
+      jobActive={jobActive}
+      projects={projects}
+      projectsLoading={projectsLoading}
+      projectsError={projectsError}
+      creatingProject={creatingProject}
+      onOpenProject={onOpenProject ? (row) => onOpenProject(row) : undefined}
+      onNewProject={onOpenProject ? handleNewProject : undefined}
     />
   );
 }
