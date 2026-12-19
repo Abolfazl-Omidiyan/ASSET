@@ -16,6 +16,7 @@ import json
 import uuid
 
 import pytest
+
 from app.agents import orchestrator
 from app.agents.orchestrator import PipelineOutcome
 from app.agents.planner import ModulePlan
@@ -91,7 +92,7 @@ def _game_artifact() -> dict:
         rounds.append(
             {
                 "mechanic": "matching",
-                "prompt": f"What does '{word}' mean?",
+                "prompt": "What does %s mean?" % word,
                 "interaction": {
                     "left_items": [{"id": "left", "text": word}],
                     "right_items": [
@@ -226,7 +227,7 @@ def test_exact_journey_state_after_every_message():
     assert final.item_count == 5
     assert final.target_words == WORDS
     assert final.definitions_requested is True
-    assert final.html_export_requested is True
+    assert final.html_export_requested is True  # asked for, then answered honestly
     assert "duolingo_style" in final.presentation
     assert "mobile_friendly" in final.presentation
     for mechanic in (
@@ -292,10 +293,12 @@ def test_repeated_prompt_never_enters_a_clarification_loop():
 
     for _ in range(3):
         assert (
-            decide_action(state, module_type="game", text=EXACT_JOURNEY[4]) == "confirm"
+            decide_action(state, module_type="game", text=EXACT_JOURNEY[4])
+            == "confirm"
         )
         assert (
-            decide_action(state, module_type="game", text=EXACT_JOURNEY[3]) == "confirm"
+            decide_action(state, module_type="game", text=EXACT_JOURNEY[3])
+            == "confirm"
         )
 
 
@@ -306,19 +309,18 @@ def test_small_edit_still_revisions_the_existing_artifact():
     state.last_generated_fp = state.fingerprint()
 
     assert (
-        decide_action(state, module_type="game", text="Change the title to Trip words.")
-        == "revise"
-    )
-    # An incremental content edit keeps the fingerprint (see the count test) and
-    # is applied through the editor instead of regenerating the whole artifact.
-    assert (
         decide_action(
-            state,
-            module_type="game",
-            text="Add one more travel word with a short definition.",
+            state, module_type="game", text="Change the title to Trip words."
         )
         == "revise"
     )
+    # An incremental content edit keeps the fingerprint (see count test) and is
+    # applied through the editor instead of regenerating the whole artifact.
+    assert decide_action(
+        state,
+        module_type="game",
+        text="Add one more travel word with a short definition.",
+    ) == "revise"
 
 
 def test_explicit_type_change_regenerates():
@@ -359,7 +361,9 @@ def test_select_game_type_only_applies_to_games():
 
 
 def test_select_game_type_follows_explicit_mechanics():
-    synonym = RequirementState().merge("Make a game about synonyms with progress bar")
+    synonym = RequirementState().merge(
+        "Make a game about synonyms with progress bar"
+    )
     assert select_game_type(synonym) == "vocab.synonym_challenge"
     no_fit = RequirementState().merge("Make a game about famous scientists")
     # No vocabulary signal: fall back to the legacy path instead of forcing a
@@ -414,8 +418,10 @@ async def test_exact_five_message_journey_in_one_project(
         row = db.get(StudioProject, project_id)
         assert row.content_module_id is not None
         module = db.get(ContentModule, row.content_module_id)
-        # ONE module, full history: three versions (initial, game rebuild,
-        # word-list rebuild) - not a new module and not a lost earlier version.
+        # The project keeps ONE module and its whole version history: three
+        # versions (initial, game rebuild, word-list rebuild), not a new module.
+        from app.services import version_service
+
         versions = version_service.list_versions(db, module.id)
         assert sorted(v.version_number for v in versions) == [1, 2, 3]
         assert module.module_type == "game"
@@ -424,6 +430,7 @@ async def test_exact_five_message_journey_in_one_project(
         assert artifact["type"] == "game"
         assert artifact["schema_version"] == 2
         assert len(artifact["rounds"]) == 5
+        # The exact requested words and their definitions are in the artifact.
         blob = json.dumps(artifact).lower()
         for word in WORDS:
             assert word in blob, word
@@ -486,6 +493,7 @@ async def test_no_turn_reasks_an_answered_question(
                 asked.append(str(payload.get("text", "")))
 
     assert asked == []
+    # And the clarification counter never advanced past the first message.
     state = _state(project_id)
     assert state.clarification_rounds == 0
     assert state.approved_defaults is True
@@ -497,6 +505,8 @@ async def test_no_turn_reasks_an_answered_question(
 async def test_provider_failure_is_durable_and_the_retry_succeeds(
     client, teacher_token, monkeypatch
 ):
+    from app.agents.providers import AgentError
+
     calls: list[dict] = []
     failures = {"left": 1}
 
@@ -571,9 +581,7 @@ async def test_stream_signals_reconnect_while_the_job_is_still_running(
     names = [name for name, _ in events]
     assert "done" not in names
     assert "stream_reconnect" in names
-    reconnect = next(
-        payload for name, payload in events if name == "stream_reconnect"
-    )
+    reconnect = [payload for name, payload in events if name == "stream_reconnect"][0]
     assert reconnect["job_id"].startswith("sj_")
     # The header names the durable job before the first event.
     assert res.headers.get("x-studio-job-id") == reconnect["job_id"]

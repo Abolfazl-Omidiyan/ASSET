@@ -572,7 +572,8 @@ def _revision(
     project: StudioProject,
     actor: User,
     text: str,
-    correlation_id: str | None,
+    correlation_id: str | None = None,
+    state: RequirementState | None = None,
 ) -> StudioGenerationResult:
     module = db.get(ContentModule, project.content_module_id)
     if (
@@ -674,6 +675,12 @@ def _revision(
         f"Revised the artifact. Version {version_number or version_id} is ready "
         "in the preview; earlier versions remain available."
     )
+
+    # Persist requirement state fingerprint after revision
+    state.last_generated_fp = state.fingerprint()
+    project.requirements_json = state.to_json()
+    db.commit()
+    _mark_generated(db, project, state, result)
     message_id = _save_assistant(db, project, summary, "studio_revision")
     return StudioGenerationResult(
         kind="revision",
@@ -723,7 +730,7 @@ def process_message(
             # A repeated complete prompt: confirm what is already applied
             # instead of clarifying again or generating a duplicate version.
             return _confirm(db, project, state, module)
-        return _revision(db, project, actor, text, correlation_id)
+        return _revision(db, project, actor, text, correlation_id, state)
     except Exception as exc:
         # Never let a desynchronized connection's rollback failure mask the
         # original error: invalidate it so the pool cannot reuse it.

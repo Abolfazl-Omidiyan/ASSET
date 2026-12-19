@@ -411,14 +411,28 @@ _VOCABULARY_SIGNAL = re.compile(
 
 
 def select_game_type(state: RequirementState) -> str | None:
-    """Pick the playable catalogue game that fits the resolved requirements."""
-    if state.effective_type() != "game":
-        return None
+    """Pick the playable catalogue game that fits the resolved requirements.
+
+    Crucially, if the user has pinned target words (e.g. "5 words: ...") or the
+    haystack contains a vocabulary signal, we default to vocab.word_matching even
+    when effective_type() is not yet "game" — this supports 5-word vocab game
+    specs that don't include the explicit word "game" in the free-text request.
+    """
     haystack = " ".join(
         part
         for part in (state.topic or "", " ".join(state.mechanics), state.objective)
         if part
     )
+    # If the user has pinned at least two target words (e.g. "5 words:
+    # itinerary, boarding pass, …") default to vocab.word_matching even when
+    # effective_type() is not yet "game". This is the fix for the P0 production
+    # failure: 5-word vocabs free‑text without the word "game" previously caused
+    # effective_type() → None → approved_defaults → "quiz" mismatch → LLM
+    # pipeline failure → generic "generation_failed".
+    if state.target_words and len(state.target_words) >= 2:
+        return "vocab.word_matching"
+    if state.effective_type() != "game":
+        return None
     for game_type, pattern in _GAME_TYPE_RULES:
         if pattern.search(haystack):
             return game_type
