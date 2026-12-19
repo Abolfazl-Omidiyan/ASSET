@@ -419,3 +419,59 @@ def test_terminal_job_cannot_be_reclaimed_or_resurrected():
         finished = db.get(StudioJob, job_id)
         assert finished.status == "succeeded"
         assert finished.error_code is None
+
+
+# --- Typed game artifact diagnostics -------------------------------------------
+# Staging (2026-12-19) showed the exact B1 matching request failing with the
+# opaque verifier message "Invalid typed game artifact", which also starved
+# the orchestrator's error-feedback retry of any actionable detail.
+
+
+def _matching_round(left: str, right: str) -> dict:
+    return {
+        "mechanic": "matching",
+        "prompt": f"Match: {left}",
+        "interaction": {
+            "left_items": [{"id": "l1", "text": left}],
+            "right_items": [{"id": "r1", "text": right}],
+        },
+        "evaluation": {"correct_matches": {"l1": "r1"}, "points": 1},
+    }
+
+
+def _valid_word_matching_artifact() -> dict:
+    return {
+        "type": "game",
+        "schema_version": 2,
+        "game_type": "vocab.word_matching",
+        "category": "vocabulary",
+        "skill": "Vocabulary",
+        "title": "Travel words",
+        "instructions": "Match each word to its definition.",
+        "rounds": [
+            _matching_round("itinerary", "a planned route"),
+            _matching_round("luggage", "bags for travel"),
+            _matching_round("destination", "the place you go to"),
+        ],
+    }
+
+
+def test_typed_game_parse_error_includes_field_detail():
+    from app.services.game_artifact_service import parse_game_artifact
+
+    artifact = _valid_word_matching_artifact()
+    artifact["scoring"] = "legacy extra key"  # extra="forbid" must be reported
+    with pytest.raises(ValueError) as excinfo:
+        parse_game_artifact(artifact)
+    message = str(excinfo.value)
+    assert "Invalid typed game artifact" in message
+    assert "scoring" in message  # field-level diagnosis preserved
+
+
+def test_valid_word_matching_artifact_passes_parse_and_content_validation():
+    from app.games.game_specs import validate_game_content_for_type
+    from app.services.game_artifact_service import parse_game_artifact
+
+    parsed = parse_game_artifact(_valid_word_matching_artifact())
+    assert parsed.typed is not None
+    validate_game_content_for_type(parsed.typed, "vocab.word_matching")
