@@ -417,6 +417,20 @@ def _initial_generation(
             plan=plan,
         )
     if not outcome.verification.passed:
+        # Preserve the verifier's own diagnosis in server logs (issues are
+        # structural messages, never payload content) so a verification
+        # failure is diagnosable after the fact.
+        logger.warning(
+            "Studio generation failed verification",
+            extra={
+                "project_id": project.id,
+                "verification_score": outcome.verification.score,
+                "verification_issues": [
+                    {**issue, "message": str(issue.get("message", ""))[:300]}
+                    for issue in outcome.issues
+                ],
+            },
+        )
         return _safe_error(
             db,
             project,
@@ -594,6 +608,17 @@ def _regenerate(
             plan=plan,
         )
     if not outcome.verification.passed:
+        logger.warning(
+            "Studio regeneration failed verification",
+            extra={
+                "project_id": project.id,
+                "verification_score": outcome.verification.score,
+                "verification_issues": [
+                    {**issue, "message": str(issue.get("message", ""))[:300]}
+                    for issue in outcome.issues
+                ],
+            },
+        )
         return _safe_error(
             db,
             project,
