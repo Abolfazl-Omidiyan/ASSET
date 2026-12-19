@@ -33,6 +33,8 @@ class StudioProjectOut(BaseModel):
     chat_session_id: str
     title: str
     status: str
+    # Accumulated requirement state (owner-scoped, read-only).
+    requirements: dict | None = None
     created_at: datetime
     updated_at: datetime
 

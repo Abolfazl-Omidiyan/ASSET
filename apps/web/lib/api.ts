@@ -312,6 +312,8 @@ export interface StudioProject {
   chat_session_id: string;
   title: string;
   status: string;
+  /** Accumulated requirement state (owner-scoped, read-only). */
+  requirements?: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
 }
@@ -361,6 +363,13 @@ export interface StudioJob {
   updated_at: string;
   started_at: string | null;
   completed_at: string | null;
+}
+
+export interface StudioJobEvent {
+  seq: number;
+  event_type: string;
+  payload: Record<string, unknown>;
+  created_at: string;
 }
 
 export interface StudioProjectInput {
@@ -765,6 +774,21 @@ export interface LessonPlanInfo {
 
 const API = "/api/v1";
 
+/** Options for one SSE request, including resume coordinates for Studio jobs. */
+interface StreamOptions {
+  lastEventId?: string;
+  totalMs?: number;
+  /**
+   * Durable Studio job this stream belongs to. When the stream ends without a
+   * terminal event the client resumes *that* job (replaying only the events it
+   * missed) instead of reporting a cut-off reply or starting a duplicate job.
+   */
+  reconnect?: { jobId?: string; projectId?: number };
+}
+
+/** How many times one send may resume its durable job before giving up. */
+const STREAM_RESUME_ATTEMPTS = 4;
+
 /**
  * POST an SSE request and dispatch parsed events. EventSource can't POST or set
  * an Authorization header, so we read the response body stream ourselves.
@@ -772,17 +796,21 @@ const API = "/api/v1";
  * Liveness rules (figure 10: "keeps thinking; no response"):
  * - The server pings SSE comments every few seconds while the model thinks, so
  *   any real silence here means the connection is dead: abort and surface it.
- * - A stream that ends WITHOUT a done/error event (proxy cut, hiccup) is an
- *   error, never a silent success — a silent end used to leave the bubble
- *   spinning forever.
+ * - A stream that ends WITHOUT a done/error event (proxy cut, hiccup) is never
+ *   treated as a silent success. For durable Studio jobs it resumes the same
+ *   job from Last-Event-ID (no duplicates, no new job) and only then reports
+ *   that job's durable outcome; a plain chat stream still surfaces the cut-off.
  */
 async function streamRequest(
   path: string,
   body: unknown,
   handlers: StreamHandlers,
-  options: { lastEventId?: string; totalMs?: number } = {},
+  options: StreamOptions = {},
 ): Promise<void> {
   const tokens = getTokens();
+  const authHeader: Record<string, string> = tokens?.access_token
+    ? { Authorization: `Bearer ${tokens.access_token}` }
+    : {};
   const controller = new AbortController();
   const requestId = beginChatRequest();
   handlers.onRequestId?.(requestId);
@@ -791,13 +819,22 @@ async function streamRequest(
   // job completion (and pings while waiting), so an arbitrary client-side
   // total cap only aborts legitimate long generations.
   const TOTAL_MS = options.totalMs ?? 8 * 60 * 1000;
-  const state = { startedAt: Date.now(), lastBytesAt: Date.now(), terminated: false };
+  const state = {
+    startedAt: Date.now(),
+    lastBytesAt: Date.now(),
+    terminated: false,
+    sawTerminator: false,
+    jobId: options.reconnect?.jobId ?? "",
+    projectId: options.reconnect?.projectId,
+    lastEventId: options.lastEventId ?? "",
+    resumes: 0,
+  };
 
-  const finish = (message: string): void => {
+  const finish = (message: string, code?: string): void => {
     if (state.terminated) return;
     state.terminated = true;
     controller.abort();
-    handlers.onError?.(message);
+    handlers.onError?.(message, code);
   };
 
   const watchdog = setInterval(() => {
@@ -809,108 +846,232 @@ async function streamRequest(
     }
   }, 4_000);
 
-  try {
-    const res = await fetch(path, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "text/event-stream",
-        // Same id the backend uses in its chat_turn timing log.
-        "X-Request-ID": requestId,
-        ...(options.lastEventId ? { "Last-Event-ID": options.lastEventId } : {}),
-        ...(tokens?.access_token ? { Authorization: `Bearer ${tokens.access_token}` } : {}),
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-
-    if (!res.ok || !res.body) {
-      let detail = `Request failed (${res.status})`;
-      try {
-        const payload = await res.json();
-        if (payload?.detail !== undefined) detail = describeError(payload.detail, res.status);
-      } catch {
-        /* not JSON */
+  /** Dispatch one event frame; shared by the live stream and recovery. */
+  const dispatch = (
+    eventName: string,
+    data: Record<string, unknown>,
+    eventId: string,
+  ): void => {
+    if (typeof data.job_id === "string" && data.job_id) state.jobId = data.job_id;
+    if (eventId) state.lastEventId = eventId;
+    // A parsed event frame: comment heartbeats never reach this point.
+    markChatEvent(requestId, "first_sse_event");
+    if (eventName === "status") handlers.onStatus?.(String(data.text ?? ""), data);
+    else if (eventName === "delta") {
+      // Only real assistant text counts, never a status or heartbeat.
+      if (String(data.text ?? "").trim()) {
+        markChatEvent(requestId, "first_assistant_content");
       }
-      if (res.status === 401) {
+      handlers.onDelta?.(String(data.text ?? ""), data);
+    }
+    else if (eventName === "quiz") handlers.onQuiz?.(data as unknown as PublicQuiz);
+    else if (eventName === "plan") handlers.onPlan?.(data as unknown as LessonPlanInfo);
+    else if (eventName === "clarification") handlers.onClarification?.(data);
+    else if (eventName === "artifact") handlers.onArtifact?.(data);
+    else if (eventName === "version") handlers.onVersion?.(data);
+    else if (eventName === "preview_ready") handlers.onPreviewReady?.(data);
+    else if (eventName === "done") {
+      state.sawTerminator = true;
+      handlers.onDone?.(String(data.text ?? ""));
+    } else if (eventName === "error") {
+      state.sawTerminator = true;
+      handlers.onError?.(
+        String(data.detail ?? "Agent error"),
+        data.code as string | undefined,
+        data,
+      );
+    }
+    handlers.onEvent?.(eventName, data);
+    if (eventId) handlers.onEventId?.(eventId);
+  };
+
+  /** Job id to resume: from events/headers, else the project's active job. */
+  const resolveJobId = async (): Promise<string> => {
+    if (state.jobId) return state.jobId;
+    if (state.projectId == null) return "";
+    try {
+      const res = await fetch(
+        `${API}/studio/projects/${state.projectId}/jobs/active`,
+        { headers: { Accept: "application/json", ...authHeader }, signal: controller.signal },
+      );
+      if (res.ok) {
+        const job = (await res.json()) as StudioJob | null;
+        if (job?.id) {
+          state.jobId = job.id;
+          return job.id;
+        }
+      }
+    } catch {
+      /* the connection is already gone; the caller reports it */
+    }
+    return "";
+  };
+
+  /**
+   * Last-resort recovery: replay the events this stream never received (they
+   * are seq-ordered in the database, so nothing is duplicated), then report the
+   * job's own durable terminal state instead of a generic "stream cut off".
+   * Returns true once a terminal event has been dispatched.
+   */
+  const recoverFromJob = async (jobId: string): Promise<boolean> => {
+    const after = Number(state.lastEventId.split(":").pop() ?? "0") || 0;
+    try {
+      const res = await fetch(
+        `${API}/studio/jobs/${encodeURIComponent(jobId)}/events?after=${after}`,
+        { headers: { Accept: "application/json", ...authHeader }, signal: controller.signal },
+      );
+      if (res.ok) {
+        const events = (await res.json()) as StudioJobEvent[];
+        for (const event of Array.isArray(events) ? events : []) {
+          dispatch(event.event_type, event.payload ?? {}, `${jobId}:${event.seq}`);
+          if (state.sawTerminator) return true;
+        }
+      }
+    } catch {
+      /* fall through to the durable status below */
+    }
+    try {
+      const res = await fetch(`${API}/studio/jobs/${encodeURIComponent(jobId)}`, {
+        headers: { Accept: "application/json", ...authHeader },
+        signal: controller.signal,
+      });
+      if (!res.ok) return false;
+      const job = (await res.json()) as StudioJob;
+      if (job.status === "succeeded" || job.status === "awaiting_clarification") {
+        handlers.onDone?.("");
+        return true;
+      }
+      if (job.status === "failed") {
+        // The real, durable failure — never a generic cut-off message.
+        handlers.onError?.(
+          job.error_message || "Generation failed. Please retry.",
+          job.error_code ?? undefined,
+        );
+        return true;
+      }
+      return false; // queued/running: still no terminal state to report
+    } catch {
+      return false;
+    }
+  };
+
+  let nextPath = path;
+  let nextBody = body;
+  let nextLastEventId = options.lastEventId;
+
+  try {
+    for (;;) {
+      const res = await fetch(nextPath, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+          // Same id the backend uses in its chat_turn timing log.
+          "X-Request-ID": requestId,
+          ...(nextLastEventId ? { "Last-Event-ID": nextLastEventId } : {}),
+          ...authHeader,
+        },
+        body: nextBody == null ? undefined : JSON.stringify(nextBody),
+        signal: controller.signal,
+      });
+      // The server names the durable job before the first event, so a stream
+      // that dies immediately can still be resumed instead of duplicated.
+      const headerJobId = res.headers.get("x-studio-job-id");
+      if (headerJobId) state.jobId = headerJobId;
+
+      if (!res.ok || !res.body) {
+        let detail = `Request failed (${res.status})`;
+        try {
+          const payload = await res.json();
+          if (payload?.detail !== undefined) detail = describeError(payload.detail, res.status);
+        } catch {
+          /* not JSON */
+        }
+        if (res.status === 401) {
+          state.terminated = true;
+          clearInterval(watchdog);
+          clearSession();
+          if (typeof window !== "undefined") window.location.href = "/login";
+          return;
+        }
         state.terminated = true;
         clearInterval(watchdog);
-        clearSession();
-        if (typeof window !== "undefined") window.location.href = "/login";
+        handlers.onError?.(detail);
         return;
       }
-      state.terminated = true;
-      clearInterval(watchdog);
-      handlers.onError?.(detail);
-      return;
-    }
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    let sawTerminator = false;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
 
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      state.lastBytesAt = Date.now();
-      buffer += decoder.decode(value, { stream: true });
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        state.lastBytesAt = Date.now();
+        buffer += decoder.decode(value, { stream: true });
 
-      const frames = buffer.split("\n\n");
-      buffer = frames.pop() ?? "";
-      for (const frame of frames) {
-        let eventName = "message";
-        let eventId = "";
-        let dataLine = "";
-        for (const line of frame.split("\n")) {
-          if (line.startsWith("event:")) eventName = line.slice(6).trim();
-          else if (line.startsWith("id:")) eventId = line.slice(3).trim();
-          else if (line.startsWith("data:")) dataLine += line.slice(5).trim();
-        }
-        if (!dataLine) continue;
-        let data: Record<string, unknown> = {};
-        try {
-          data = JSON.parse(dataLine) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-        // A parsed event frame: comment heartbeats never reach this point.
-        markChatEvent(requestId, "first_sse_event");
-        if (eventName === "status") handlers.onStatus?.(String(data.text ?? ""), data);
-        else if (eventName === "delta") {
-          // Only real assistant text counts, never a status or heartbeat.
-          if (String(data.text ?? "").trim()) {
-            markChatEvent(requestId, "first_assistant_content");
+        const frames = buffer.split("\n\n");
+        buffer = frames.pop() ?? "";
+        for (const frame of frames) {
+          let eventName = "message";
+          let eventId = "";
+          let dataLine = "";
+          for (const line of frame.split("\n")) {
+            if (line.startsWith("event:")) eventName = line.slice(6).trim();
+            else if (line.startsWith("id:")) eventId = line.slice(3).trim();
+            else if (line.startsWith("data:")) dataLine += line.slice(5).trim();
           }
-          handlers.onDelta?.(String(data.text ?? ""), data);
+          if (!dataLine) continue;
+          let data: Record<string, unknown> = {};
+          try {
+            data = JSON.parse(dataLine) as Record<string, unknown>;
+          } catch {
+            continue;
+          }
+          dispatch(eventName, data, eventId);
+          if (state.sawTerminator) return;
         }
-        else if (eventName === "quiz") handlers.onQuiz?.(data as unknown as PublicQuiz);
-        else if (eventName === "plan") handlers.onPlan?.(data as unknown as LessonPlanInfo);
-        else if (eventName === "clarification") handlers.onClarification?.(data);
-        else if (eventName === "artifact") handlers.onArtifact?.(data);
-        else if (eventName === "version") handlers.onVersion?.(data);
-        else if (eventName === "preview_ready") handlers.onPreviewReady?.(data);
-        else if (eventName === "done") {
-          sawTerminator = true;
-          handlers.onDone?.(String(data.text ?? ""));
-        } else if (eventName === "error") {
-          sawTerminator = true;
-          handlers.onError?.(
-            String(data.detail ?? "Agent error"),
-            data.code as string | undefined,
-            data,
-          );
-        }
-        handlers.onEvent?.(eventName, data);
-        if (eventId) handlers.onEventId?.(eventId);
       }
-    }
 
-    if (!sawTerminator) {
-      finish("The reply stream was cut off before it finished — please try again.");
+      if (state.sawTerminator) return;
+
+      // The stream ended without a terminal event: resume the durable job.
+      state.resumes += 1;
+      const jobId = await resolveJobId();
+      if (jobId && state.resumes <= STREAM_RESUME_ATTEMPTS) {
+        // Last-Event-ID replays only what is missing — no duplicates, and no
+        // second job is created for the same message.
+        nextPath = `${API}/studio/jobs/${encodeURIComponent(jobId)}/stream`;
+        nextBody = null;
+        nextLastEventId = state.lastEventId || undefined;
+        state.lastBytesAt = Date.now();
+        continue;
+      }
+      if (jobId) {
+        const recovered = await recoverFromJob(jobId);
+        if (recovered) {
+          state.terminated = true;
+          return;
+        }
+      }
+      finish(
+        state.jobId
+          ? "The connection dropped before the reply finished. Refresh the page to load it, or send the message again."
+          : "The reply stream was cut off before it finished — please try again.",
+      );
+      return;
     }
   } catch (err) {
     if (!state.terminated) {
+      // A resume attempt that could not connect still owns a durable job:
+      // replay its events before reporting anything.
+      if (state.resumes > 0 && state.jobId) {
+        const recovered = await recoverFromJob(state.jobId).catch(() => false);
+        if (recovered) {
+          state.terminated = true;
+          return;
+        }
+      }
       finish(`Connection error: ${(err as Error)?.message ?? String(err)}`);
     }
   } finally {
@@ -1127,6 +1288,14 @@ export const api = {
     activeJob(projectId: number): Promise<StudioJob | null> {
       return request<StudioJob | null>(`${API}/studio/projects/${projectId}/jobs/active`);
     },
+    job(jobId: string): Promise<StudioJob> {
+      return request<StudioJob>(`${API}/studio/jobs/${encodeURIComponent(jobId)}`);
+    },
+    jobEvents(jobId: string, after = 0): Promise<StudioJobEvent[]> {
+      return request<StudioJobEvent[]>(
+        `${API}/studio/jobs/${encodeURIComponent(jobId)}/events?after=${after}`,
+      );
+    },
     streamMessage(
       projectId: number,
       text: string,
@@ -1137,7 +1306,10 @@ export const api = {
         `${API}/studio/projects/${projectId}/stream`,
         { text, idempotency_key: idempotencyKey ?? null },
         handlers,
-        { totalMs: Number.POSITIVE_INFINITY },
+        {
+          totalMs: Number.POSITIVE_INFINITY,
+          reconnect: { projectId },
+        },
       );
     },
     streamJob(
@@ -1149,7 +1321,11 @@ export const api = {
         `${API}/studio/jobs/${encodeURIComponent(jobId)}/stream`,
         {},
         handlers,
-        { lastEventId, totalMs: Number.POSITIVE_INFINITY },
+        {
+          lastEventId,
+          totalMs: Number.POSITIVE_INFINITY,
+          reconnect: { jobId },
+        },
       );
     },
   },

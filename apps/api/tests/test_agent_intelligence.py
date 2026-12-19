@@ -80,6 +80,44 @@ def test_timeout_is_transient_but_rate_limit_wins_over_auth():
     assert llm._is_transient_error(_http_error(403)) is False
 
 
+def test_provider_retry_after_header_is_honored(monkeypatch):
+    sleeps: list[float] = []
+    calls: list[int] = []
+    request = httpx.Request("POST", "https://provider.example/v1/chat/completions")
+    busy = httpx.HTTPStatusError(
+        "503",
+        request=request,
+        response=httpx.Response(
+            503, request=request, headers={"Retry-After": "7"}
+        ),
+    )
+
+    def fake_complete(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise busy
+        return '{"ok": true}', 1, 1
+
+    monkeypatch.setattr(llm, "complete", fake_complete)
+    monkeypatch.setattr(llm.time, "sleep", lambda s: sleeps.append(s))
+
+    result = llm.complete_json("system", "user")
+    assert result.data == {"ok": True}
+    assert sleeps and sleeps[0] >= 7.0  # provider hint beats the tiny backoff
+
+
+def test_provider_error_codes_are_stable():
+    assert llm.provider_error_code(_http_error(503)) == "provider_capacity"
+    assert (
+        llm.provider_error_code(
+            llm.AgentError("LLM provider error: queue max_wait_ms limit reached")
+        )
+        == "provider_capacity"
+    )
+    assert llm.provider_error_code(_http_error(429)) == "provider_rate_limited"
+    assert llm.provider_error_code(_http_error(401)) is None
+
+
 def test_unparseable_output_retries_with_thinking_disabled(monkeypatch):
     seen: list[bool] = []
 

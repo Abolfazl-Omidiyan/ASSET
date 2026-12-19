@@ -60,6 +60,7 @@ def generate(
     level: str,
     module_type: str,
     game_type: str | None = None,
+    item_count: int | None = None,
     extra_guidance: str | None = None,
 ) -> tuple[AgentPayload, LLMResult]:
     """Generate a module payload from a plan."""
@@ -67,6 +68,11 @@ def generate(
     task = _INSTRUCTION.get(module_type, "a learning activity")
     if module_type == "game" and game_type:
         opening = f"Produce {task} using the selected mini-game contract below.\n"
+    elif item_count:
+        # The user pinned an item count ("5 travel words"): honour it exactly
+        # instead of the planner's default question count.
+        unit = {"flashcard": "cards", "game": "rounds"}.get(module_type, "questions")
+        opening = f"Produce {task} with exactly {item_count} {unit}.\n"
     else:
         opening = f"Produce {task} with exactly {plan.question_count} questions.\n"
     user_prompt = (
@@ -76,7 +82,7 @@ def generate(
         + f"Original teacher request: {prompt}\n"
     )
     if module_type == "game" and game_type:
-        user_prompt += generation_guidance(game_type)
+        user_prompt += generation_guidance(game_type, item_count)
     if extra_guidance:
         user_prompt += f"\nA previous attempt was rejected. Fix these issues: {extra_guidance}\n"
 

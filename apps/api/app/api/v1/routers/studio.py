@@ -12,6 +12,8 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user, get_db
+from app.db.session import SessionLocal
+from app.models.studio_job import StudioJob
 from app.models.user import User
 from app.schemas.chat import ChatMessageOut
 from app.schemas.studio import (
@@ -65,6 +67,19 @@ def _after_sequence(last_event_id: str | None, job_id: str) -> int:
         return 0
 
 
+def _job_is_terminal(job_id: str) -> bool:
+    """True when the durable job already reached a terminal state."""
+    try:
+        with SessionLocal() as db:
+            job = db.get(StudioJob, job_id)
+            if job is None:
+                return True
+            return job.status in studio_job_service.TERMINAL_STATES
+    except Exception:  # noqa: BLE001 - a probe must never break the stream
+        logger.exception("Studio job status probe failed", extra={"job_id": job_id})
+        return False
+
+
 def _job_stream_response(
     job_id: str, project_id: int, after: int = 0
 ) -> StreamingResponse:
@@ -86,6 +101,8 @@ def _job_stream_response(
                 events.put(None)
 
         threading.Thread(target=produce, daemon=True).start()
+        last_seq = after
+        delivered_terminator = False
         while True:
             try:
                 item = events.get(timeout=_STREAM_PING_SECONDS)
@@ -93,9 +110,31 @@ def _job_stream_response(
                 yield ": ping\n\n"
                 continue
             if item is None:
+                # The producer stopped (stream deadline reached, worker
+                # disconnect or transient DB error). A job that is still
+                # running and whose terminal event was never delivered is
+                # recoverable: tell the browser where to resume instead of
+                # letting it report a cut-off reply.
+                if not delivered_terminator and not _job_is_terminal(job_id):
+                    yield _sse(
+                        "stream_reconnect",
+                        {
+                            "project_id": project_id,
+                            "job_id": job_id,
+                            "after": last_seq,
+                            "detail": (
+                                "The stream ended while this job is still "
+                                "running; reconnect to keep receiving events."
+                            ),
+                        },
+                        event_id=f"{job_id}:{last_seq}",
+                    )
                 return
             seq, event_type, payload = item
+            last_seq = seq
             event_id = f"{job_id}:{seq}"
+            if event_type in ("done", "error"):
+                delivered_terminator = True
             yield _sse(
                 event_type,
                 {
@@ -114,6 +153,10 @@ def _job_stream_response(
             "Cache-Control": "no-cache, no-transform",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
+            # Name the durable job before the first event so a browser whose
+            # stream dies immediately can resume this job instead of creating
+            # a duplicate one.
+            "X-Studio-Job-ID": job_id,
         },
     )
 

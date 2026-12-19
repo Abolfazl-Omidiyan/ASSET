@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,6 +18,8 @@ from app.schemas.content import ModuleOut, QuestionOut
 from app.schemas.publication import PublishedModuleSnapshot
 from app.services import publication_snapshot
 from app.services.artifact_projection import learner_safe_artifact
+
+logger = logging.getLogger("asset.content")
 
 
 def _load_artifact(raw: str | None) -> dict[str, Any] | None:
@@ -205,12 +208,18 @@ def create_module(
 
     db.commit()
     db.refresh(module)
-    # Initial immutable version snapshot.
+    # Initial immutable version snapshot. A failure here leaves the module
+    # without a current version; callers that link projects to the result
+    # (AI Studio) must check ``current_version_id`` and refuse the link.
+    # Never swallow this silently: the traceback is the only evidence.
     try:
         from app.services import version_service
         version_service.create_version(db, module.id, module.artifact_json, description="Initial version", created_by=teacher_id)
     except Exception:
-        pass
+        logger.exception(
+            "Initial version creation failed for module",
+            extra={"module_id": module.id},
+        )
     return _serialize(module, include_answers=True)
 
 

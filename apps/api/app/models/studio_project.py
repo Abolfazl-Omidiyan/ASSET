@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -37,7 +38,24 @@ class StudioProject(Base):
     chat_session_id: Mapped[str] = mapped_column(String(100), nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="draft", nullable=False)
+    # Accumulated requirement state (JSON) for the clarification policy.
+    # Nullable so existing rows migrate without a backfill.
+    requirements_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=_utcnow, onupdate=_utcnow, nullable=False
     )
+
+    @property
+    def requirements(self) -> dict | None:
+        """Parsed requirement state (owner-scoped observability for the UI).
+
+        Read-only: the decision logic always works from ``requirements_json``.
+        """
+        if not self.requirements_json:
+            return None
+        try:
+            parsed = json.loads(self.requirements_json)
+        except (TypeError, ValueError):
+            return None
+        return parsed if isinstance(parsed, dict) else None

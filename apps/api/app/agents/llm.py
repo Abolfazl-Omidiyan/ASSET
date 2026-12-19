@@ -93,13 +93,27 @@ def _is_missing_model(exc: Exception) -> bool:
     return "404" in text and "not found" in text.lower()
 
 
+def _chain(exc: BaseException):
+    """The exception and its cause/context chain, without cycles."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__ or current.__context__
+
+
 def _status_code(exc: BaseException) -> int | None:
-    status = getattr(exc, "status_code", None)
-    if isinstance(status, int):
-        return status
-    response = getattr(exc, "response", None)
-    code = getattr(response, "status_code", None)
-    return code if isinstance(code, int) else None
+    """The first HTTP status found on the exception or its chain."""
+    for current in _chain(exc):
+        status = getattr(current, "status_code", None)
+        if isinstance(status, int):
+            return status
+        response = getattr(current, "response", None)
+        code = getattr(response, "status_code", None)
+        if isinstance(code, int):
+            return code
+    return None
 
 
 def _is_transient_error(exc: BaseException) -> bool:
@@ -110,23 +124,71 @@ def _is_transient_error(exc: BaseException) -> bool:
     chain is inspected because ``complete`` wraps provider errors in
     ``AgentError``.
     """
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
+    for current in _chain(exc):
         if isinstance(
             current,
             (httpx.TimeoutException, httpx.TransportError, TimeoutError, ConnectionError),
         ):
             return True
-        code = _status_code(current)
-        if code is not None:
-            return code in (408, 429) or code >= 500
         message = str(current).lower()
         if "timed out" in message or "timeout" in message or "temporarily unavailable" in message:
             return True
-        current = current.__cause__ or current.__context__
+    code = _status_code(exc)
+    if code is not None:
+        return code in (408, 429) or code >= 500
     return False
+
+
+# Substrings the provider uses for "capacity right now", not "broken".
+_CAPACITY_MARKERS = ("queue max_wait", "at capacity", "overloaded")
+
+
+def provider_error_code(exc: BaseException) -> str | None:
+    """Stable, user-safe code for a provider failure (None = generic).
+
+    Lets callers show an honest, recoverable message for capacity/rate
+    limiting instead of a generic failure, without leaking provider internals.
+
+    An explicit HTTP status anywhere on the cause chain always wins over
+    message text: a 429 whose body mentions capacity is rate limiting, not
+    saturation, and must be reported (and retried) as such.
+    """
+    status = _status_code(exc)
+    if status == 429:
+        return "provider_rate_limited"
+    if status == 503:
+        return "provider_capacity"
+    if status == 408:
+        return "provider_timeout"
+    if status is not None and status >= 500:
+        return "provider_unavailable"
+    # No usable status: fall back to the provider's own wording across the
+    # whole cause chain (``complete`` wraps failures in AgentError).
+    text = " ".join(str(current) for current in _chain(exc)).lower()
+    if any(marker in text for marker in _CAPACITY_MARKERS):
+        return "provider_capacity"
+    if "rate limit" in text or "rate_limited" in text or "too many requests" in text:
+        return "provider_rate_limited"
+    return None
+
+
+def _retry_after_seconds(exc: BaseException | None) -> float | None:
+    """The provider's Retry-After hint (seconds), when it sent one."""
+    if exc is None:
+        return None
+    for current in _chain(exc):
+        response = getattr(current, "response", None)
+        headers = getattr(response, "headers", None)
+        if not headers:
+            continue
+        raw = headers.get("Retry-After") or headers.get("retry-after")
+        if raw is None:
+            continue
+        try:
+            return max(0.0, float(raw))
+        except (TypeError, ValueError):
+            return None
+    return None
 
 
 def _retry_delay(attempt: int) -> float:
@@ -381,14 +443,20 @@ def complete_json(
             last_exc = exc
             logger.warning("agent step failed (attempt %s/%s): %s", attempt, attempts, exc)
         except Exception as exc:
-            wrapped = AgentError(f"LLM provider error: {exc}")
             if not _is_transient_error(exc):
-                raise wrapped from exc
-            last_exc = wrapped
+                raise AgentError(f"LLM provider error: {exc}") from exc
+            # Keep the original exception: its cause chain carries the
+            # provider status and Retry-After header for the next sleep.
+            last_exc = exc
             logger.warning("agent step failed (attempt %s/%s): %s", attempt, attempts, exc)
 
         if attempt < attempts:
             delay = _retry_delay(attempt)
+            retry_after = _retry_after_seconds(last_exc)
+            if retry_after is not None:
+                # Honor the provider's own backoff hint, bounded so a bad
+                # header cannot stall the request for minutes.
+                delay = max(delay, min(retry_after, 60.0))
             control = current_turn_control()
             remaining = control.remaining() if control is not None else None
             if remaining is not None:
@@ -401,7 +469,9 @@ def complete_json(
     # returning the last answer instead of raising after retries.
     if last_result is not None:
         return last_result
-    raise last_exc or AgentError("LLM call failed after retries.")
+    if last_exc is not None:
+        raise AgentError(f"LLM provider error: {last_exc}") from last_exc
+    raise AgentError("LLM call failed after retries.")
 
 
 def stream(

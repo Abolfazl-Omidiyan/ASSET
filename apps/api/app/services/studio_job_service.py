@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.db.session import SessionLocal
+from app.db.session import SessionLocal, safe_rollback
 from app.models.chat import ChatHistory
 from app.models.content import ContentModule
 from app.models.content_version import ContentModuleVersion
@@ -530,14 +530,36 @@ def _execute_job(job_id: str, worker_id: str) -> None:
                 project.content_module_id if project else None
             )
             version_id = result.version_id
-            if version_id is None and module_id:
+            if version_id is None and module_id and result.kind != "unchanged":
                 module = db.get(ContentModule, module_id)
                 version_id = module.current_version_id if module else None
 
             events: list[tuple[str, dict]] = []
             if result.plan:
                 events.append(("plan", result.plan))
-            if result.kind == "clarification":
+            # Non-negotiable: success events only after the artifact (and its
+            # version) are actually persisted and linked. A generation result
+            # without a module/version is a persistence failure, not success.
+            persistence_failed = result.kind in ("artifact", "revision") and (
+                module_id is None or version_id is None
+            )
+            finish_error_code = result.error_code
+            finish_error_message = result.text if result.kind == "error" else None
+            if persistence_failed:
+                events.append(
+                    (
+                        "error",
+                        {
+                            "message_id": result.message_id,
+                            "detail": "The generated artifact could not be saved completely. Please retry.",
+                            "code": "artifact_persistence_failed",
+                        },
+                    )
+                )
+                status_value = FAILED
+                finish_error_code = "artifact_persistence_failed"
+                finish_error_message = "Artifact or version was not persisted"
+            elif result.kind == "clarification":
                 events.append(
                     (
                         "clarification",
@@ -580,6 +602,16 @@ def _execute_job(job_id: str, worker_id: str) -> None:
                     ]
                 )
                 status_value = SUCCEEDED
+            elif result.kind == "unchanged":
+                # Requirements already applied: a durable confirmation, never a
+                # clarification loop and never a duplicate version.
+                events.append(
+                    (
+                        "delta",
+                        {"message_id": result.message_id, "text": result.text},
+                    )
+                )
+                status_value = SUCCEEDED
             else:
                 events.append(
                     (
@@ -601,12 +633,18 @@ def _execute_job(job_id: str, worker_id: str) -> None:
                 events=events,
                 result_module_id=module_id,
                 result_version_id=version_id,
-                error_code=result.error_code,
-                error_message=result.text if status_value == FAILED else None,
+                error_code=finish_error_code,
+                error_message=finish_error_message if status_value == FAILED else None,
             )
-        except Exception:
-            db.rollback()
+        except Exception as exc:
+            safe_rollback(db)
             logger.exception("Studio job execution failed", extra={"job_id": job_id})
+            # Classify with the same taxonomy as process_message so durable
+            # error events keep the meaningful category instead of collapsing
+            # every infra failure into job_failed.
+            job_error_code, job_error_message = (
+                studio_generation_service._classify_generation_error(exc)
+            )
             try:
                 job_row = db.get(StudioJob, job_id)
                 if job_row is None:
@@ -626,18 +664,18 @@ def _execute_job(job_id: str, worker_id: str) -> None:
                         (
                             "error",
                             {
-                                "detail": "The Studio agent could not complete the job. The last valid preview is unchanged.",
-                                "code": "job_failed",
+                                "detail": f"{job_error_message} The last valid preview is unchanged.",
+                                "code": job_error_code,
                             },
                         )
                     ],
                     result_module_id=module_id,
                     result_version_id=version_id,
-                    error_code="job_failed",
-                    error_message="Unhandled job execution failure",
+                    error_code=job_error_code,
+                    error_message=job_error_message,
                 )
             except Exception:
-                db.rollback()
+                safe_rollback(db)
                 logger.exception(
                     "Studio job failure reconciliation failed",
                     extra={"job_id": job_id},
