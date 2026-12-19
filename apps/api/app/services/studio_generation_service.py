@@ -7,6 +7,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Literal
 
+import httpx
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.agents import moderation, orchestrator
@@ -106,6 +108,141 @@ def _safe_error(
     )
 
 
+_PROVIDER_MESSAGES = {
+    "provider_capacity": "The AI provider is at capacity right now. Please retry in a moment.",
+    "provider_rate_limited": "The AI provider has rate-limited this request. Please retry in a moment.",
+    "provider_timeout": "The AI provider timed out. Please retry.",
+    "provider_unavailable": "The AI provider is temporarily unavailable. Please retry.",
+    "provider_invalid_response": "The AI provider returned an invalid response. Please retry.",
+}
+
+_CAPACITY_MARKERS = ("queue max_wait", "max_wait_ms", "at capacity", "overloaded")
+
+
+def _exception_chain(exc: BaseException):
+    """The exception and its cause/context chain, without cycles."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__ or current.__context__
+
+
+def _chain_text(exc: BaseException) -> str:
+    return " ".join(str(current) for current in _exception_chain(exc)).lower()
+
+
+def _typed_provider_error(exc: BaseException) -> tuple[str, str] | None:
+    """Classify by exception *type* first (timeout before transport: several
+    httpx timeouts are also transport errors, and timeout is the more
+    specific diagnosis). Returns None when no typed provider failure is
+    present anywhere on the chain."""
+    for current in _exception_chain(exc):
+        if isinstance(current, (httpx.TimeoutException, TimeoutError)):
+            return ("provider_timeout", _PROVIDER_MESSAGES["provider_timeout"])
+        if isinstance(current, (httpx.TransportError, ConnectionError)):
+            return (
+                "provider_unavailable",
+                _PROVIDER_MESSAGES["provider_unavailable"],
+            )
+    return None
+
+
+def _message_provider_error(text: str) -> tuple[str, str] | None:
+    """Message-text fallback for provider failures, most specific first.
+    Bare status numbers (``429``/``503`` substrings) are deliberately not
+    matched here: they produce false positives in unrelated messages
+    (ports, counts, ids) and a real status is already handled earlier."""
+    if any(marker in text for marker in _CAPACITY_MARKERS):
+        return ("provider_capacity", _PROVIDER_MESSAGES["provider_capacity"])
+    if "rate limit" in text or "rate_limited" in text or "too many requests" in text:
+        return (
+            "provider_rate_limited",
+            _PROVIDER_MESSAGES["provider_rate_limited"],
+        )
+    if "timed out" in text or "timeout" in text:
+        return ("provider_timeout", _PROVIDER_MESSAGES["provider_timeout"])
+    if "unparseable" in text or "invalid response" in text or "empty response" in text:
+        return (
+            "provider_invalid_response",
+            _PROVIDER_MESSAGES["provider_invalid_response"],
+        )
+    if "connection" in text or "connect" in text or "network" in text:
+        return (
+            "provider_unavailable",
+            _PROVIDER_MESSAGES["provider_unavailable"],
+        )
+    return None
+
+
+def _classify_provider_error(exc: Exception) -> tuple[str | None, str] | None:
+    """Classify provider exceptions into structured error codes and messages.
+
+    Typed exceptions win first, then the HTTP status on the cause chain
+    (via ``provider_error_code``), then message matching as a fallback.
+    Returns (error_code, error_message) tuple, or None if the exception
+    doesn't match any classified category. Preserves the original exception
+    and never exposes credentials or prompt details.
+    """
+    typed = _typed_provider_error(exc)
+    if typed is not None:
+        return typed
+    code = provider_error_code(exc)
+    if code is not None:
+        return (code, _PROVIDER_MESSAGES.get(code, _PROVIDER_MESSAGES["provider_unavailable"]))
+    return _message_provider_error(_chain_text(exc))
+
+
+def _classify_generation_error(exc: BaseException) -> tuple[str, str]:
+    """Map any generation failure to one explicit, user-safe error category.
+
+    Precedence is deliberate and tested:
+    1. SQLAlchemy failures are database failures even when their messages
+       contain "connection"/"503" — never provider errors.
+    2. Typed provider transport/timeout exceptions.
+    3. Provider HTTP status (status beats message text).
+    4. ValueError anywhere on the chain is artifact validation.
+    5. Message fallbacks, most specific first: moderation, verification,
+       then provider wording.
+    6. Anything else is an unexpected internal error — never guessed.
+    """
+    if any(isinstance(current, SQLAlchemyError) for current in _exception_chain(exc)):
+        return (
+            "database_transaction_failed",
+            "A database issue interrupted the generation. Please retry.",
+        )
+    typed = _typed_provider_error(exc)
+    if typed is not None:
+        return typed
+    code = provider_error_code(exc)
+    if code is not None:
+        return (code, _PROVIDER_MESSAGES.get(code, _PROVIDER_MESSAGES["provider_unavailable"]))
+    if any(isinstance(current, ValueError) for current in _exception_chain(exc)):
+        return (
+            "artifact_validation_failed",
+            "The generated artifact failed validation and was not saved.",
+        )
+    text = _chain_text(exc)
+    if "moderation" in text or "content_policy" in text:
+        return (
+            "moderation_rejected",
+            "That request was flagged by content moderation and was not generated.",
+        )
+    if "verification" in text or "could not produce a verified artifact" in text:
+        return (
+            "verification_failed",
+            "I could not produce a verified artifact from that request. Please make the learning goal or format more specific.",
+        )
+    provider_message = _message_provider_error(text)
+    if provider_message is not None:
+        return provider_message
+    return (
+        "unexpected_internal_error",
+        "The Studio agent could not complete that request. Please try again.",
+    )
+
+
 def _deterministic_initial(
     db: Session,
     project: StudioProject,
@@ -154,10 +291,20 @@ def _deterministic_initial(
         status="pending",
         verification=verification,
     )
+    version_id, version_number = _version_info(db, created.current_version_id)
+    if created.current_version_id is None or version_id is None:
+        # create_module commits the module before its initial version; if
+        # that version is missing the project must not be linked to an
+        # artifact that was never completely persisted.
+        return _safe_error(
+            db,
+            project,
+            "The generated artifact could not be saved completely and was not linked to this project. Please retry.",
+            code="artifact_persistence_failed",
+            plan=plan,
+        )
     project.content_module_id = created.id
     db.commit()
-
-    version_id, version_number = _version_info(db, created.current_version_id)
     summary = (
         f"Generated a {brief.module_type} artifact for this project. "
         f"Version {version_number or version_id or 'initial'} is ready in the preview."
@@ -301,12 +448,21 @@ def _initial_generation(
         },
         artifact=outcome.payload.artifact,
     )
+    version_id, version_number = _version_info(db, created.current_version_id)
+    if created.current_version_id is None or version_id is None:
+        # Same false-success guard as the deterministic path: never link a
+        # project to a module whose initial version was not persisted.
+        return _safe_error(
+            db,
+            project,
+            "The generated artifact could not be saved completely and was not linked to this project. Please retry.",
+            code="artifact_persistence_failed",
+            plan=plan,
+        )
     project.content_module_id = created.id
     state.last_generated_fp = state.fingerprint()
     project.requirements_json = state.to_json()
     db.commit()
-
-    version_id, version_number = _version_info(db, created.current_version_id)
     summary = (
         f"Generated a {module_type} artifact for this project. "
         f"Version {version_number or version_id or 'initial'} is ready in the preview."
@@ -676,11 +832,12 @@ def _revision(
         "in the preview; earlier versions remain available."
     )
 
-    # Persist requirement state fingerprint after revision
-    state.last_generated_fp = state.fingerprint()
-    project.requirements_json = state.to_json()
-    db.commit()
-    _mark_generated(db, project, state, result)
+    # Persist the requirement-state fingerprint after a successful revision
+    # so the next message is judged against what is actually applied.
+    if state is not None:
+        state.last_generated_fp = state.fingerprint()
+        project.requirements_json = state.to_json()
+        db.commit()
     message_id = _save_assistant(db, project, summary, "studio_revision")
     return StudioGenerationResult(
         kind="revision",
@@ -737,20 +894,16 @@ def process_message(
         safe_rollback(db)
         logger.exception(
             "Studio generation failed",
-            extra={"project_id": project.id, "error_code": provider_error_code(exc)},
+            extra={"project_id": project.id},
         )
-        if provider_error_code(exc) == "provider_capacity":
-            # The provider is temporarily saturated - an honest, recoverable
-            # message beats a generic failure.
-            return _safe_error(
-                db,
-                project,
-                "The AI provider is at capacity right now. Please retry in a moment.",
-                code="provider_capacity",
-            )
+        # Structured error classification: typed exceptions and HTTP status
+        # outrank message matching, and database failures can never be
+        # mistaken for provider failures. The full traceback stays in the
+        # server log above; only the safe category message reaches the user.
+        error_code, error_message = _classify_generation_error(exc)
         return _safe_error(
             db,
             project,
-            "The Studio agent could not complete that request. Please try again.",
-            code="generation_failed",
+            error_message,
+            code=error_code,
         )

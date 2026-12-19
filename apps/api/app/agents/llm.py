@@ -148,12 +148,26 @@ def provider_error_code(exc: BaseException) -> str | None:
 
     Lets callers show an honest, recoverable message for capacity/rate
     limiting instead of a generic failure, without leaking provider internals.
+
+    An explicit HTTP status anywhere on the cause chain always wins over
+    message text: a 429 whose body mentions capacity is rate limiting, not
+    saturation, and must be reported (and retried) as such.
     """
     status = _status_code(exc)
-    text = str(exc).lower()
-    if status == 503 or any(marker in text for marker in _CAPACITY_MARKERS):
-        return "provider_capacity"
     if status == 429:
+        return "provider_rate_limited"
+    if status == 503:
+        return "provider_capacity"
+    if status == 408:
+        return "provider_timeout"
+    if status is not None and status >= 500:
+        return "provider_unavailable"
+    # No usable status: fall back to the provider's own wording across the
+    # whole cause chain (``complete`` wraps failures in AgentError).
+    text = " ".join(str(current) for current in _chain(exc)).lower()
+    if any(marker in text for marker in _CAPACITY_MARKERS):
+        return "provider_capacity"
+    if "rate limit" in text or "rate_limited" in text or "too many requests" in text:
         return "provider_rate_limited"
     return None
 
