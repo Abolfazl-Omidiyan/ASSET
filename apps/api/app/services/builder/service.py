@@ -1,0 +1,365 @@
+"""Builder orchestration service (Phase 9C-1 foundation).
+
+Owns the app-project lifecycle around the executor: file-set assembly
+(stub agent for now — the real LLM agent arrives in 9C-2), validation,
+build execution, and version persistence. A version row is created and the
+project's current pointer moved **only after** a successful build, in one
+commit — failed builds leave no version and no pointer movement
+(false-success prevention, mirroring the artifact pipeline's Phase 8H guards).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+
+from fastapi import HTTPException
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.models.studio_app import StudioAppFileBlob, StudioAppVersion
+from app.models.studio_job import StudioJob
+from app.models.studio_project import StudioProject
+from app.models.user import User
+from app.services import chat_service
+from app.services.builder.executor import get_executor
+from app.services.builder.types import (
+    ERR_BUILDER_UNAVAILABLE,
+    TEMPLATE_VERSION,
+    BuilderError,
+    BuildRequest,
+    content_hash,
+    validate_files,
+)
+
+logger = logging.getLogger("asset.studio.builder")
+
+TEMPLATE_DEPENDENCIES = {"react": "^19.3.1", "react-dom": "^19.3.1"}
+
+
+@dataclass
+class BuilderJobOutcome:
+    kind: str  # "artifact" (built) | "error"
+    text: str
+    message_id: int
+    version_id: int | None = None
+    version_number: int | None = None
+    artifact_key: str | None = None
+    preview_ref: str | None = None
+    error_code: str | None = None
+    plan: dict | None = None
+    files: list[str] | None = None
+    build: dict | None = None
+
+
+def _app_tsx(request_text: str, *, edit_note: str = "") -> str:
+    return (
+        'import "./index.css";\n\n'
+        f"// Request: {request_text[:200]}\n"
+        + (f"// {edit_note}\n" if edit_note else "")
+        + f"const REQUEST = {json.dumps(request_text[:500])};\n\n"
+        "export default function App() {\n"
+        "  return (\n"
+        '    <main style={{ fontFamily: "system-ui", padding: "2rem" }}>\n'
+        "      <h1>ASSET Studio application</h1>\n"
+        "      <p>{REQUEST}</p>\n"
+        "    </main>\n"
+        "  );\n"
+        "}\n"
+    )
+
+
+def template_files(request_text: str) -> dict[str, str]:
+    """The golden Vite+React+TS template file set (foundation stub content)."""
+    return {
+        "index.html": (
+            "<!doctype html>\n<html lang=\"en\">\n  <head>\n"
+            "    <meta charset=\"UTF-8\" />\n    <title>ASSET Studio App</title>\n"
+            "  </head>\n  <body>\n    <div id=\"root\"></div>\n"
+            "    <script type=\"module\" src=\"/src/main.tsx\"></script>\n"
+            "  </body>\n</html>\n"
+        ),
+        "package.json": json.dumps(
+            {
+                "name": "asset-app",
+                "private": True,
+                "type": "module",
+                "dependencies": TEMPLATE_DEPENDENCIES,
+                "scripts": {"build": "tsc -b && vite build"},
+            },
+            indent=2,
+        )
+        + "\n",
+        "src/main.tsx": (
+            'import React from "react";\nimport { createRoot } from "react-dom/client";\n'
+            'import App from "./App";\n\n'
+            'createRoot(document.getElementById("root")!).render(\n'
+            "  <React.StrictMode><App /></React.StrictMode>,\n);\n"
+        ),
+        "src/App.tsx": _app_tsx(request_text),
+        "src/index.css": "body { margin: 0; font-family: system-ui, sans-serif; }\n",
+    }
+
+
+def _stub_file_set(base_files: dict[str, str], text: str) -> dict[str, str]:
+    """Deterministic foundation agent: create from template, edit App.tsx."""
+    if not base_files:
+        return template_files(text)
+    files = dict(base_files)
+    files["src/App.tsx"] = _app_tsx(text, edit_note=f"edit: {text[:120]}")
+    return files
+
+
+def _load_version_files(db: Session, version: StudioAppVersion) -> dict[str, str]:
+    manifest: dict = json.loads(version.manifest_json or "{}")
+    files: dict[str, str] = {}
+    for path, meta in manifest.items():
+        blob = db.get(StudioAppFileBlob, meta.get("sha256", ""))
+        if blob is None:
+            raise BuilderError("invalid_files", f"Missing stored file content for {path}")
+        files[path] = blob.content
+    return files
+
+
+def _current_version(db: Session, project: StudioProject) -> StudioAppVersion | None:
+    if project.current_app_version_id is None:
+        return None
+    version = db.get(StudioAppVersion, project.current_app_version_id)
+    if version is None or version.project_id != project.id:
+        return None
+    return version
+
+
+def _already_built(db: Session, job: StudioJob) -> StudioAppVersion | None:
+    """Crash-recovery idempotency: a version built by this job already exists."""
+    return db.scalar(
+        select(StudioAppVersion).where(
+            StudioAppVersion.project_id == job.project_id,
+            StudioAppVersion.description.like(f"builder:{job.id}:%"),
+        )
+    )
+
+
+def _save_assistant(db: Session, project: StudioProject, text: str, kind: str) -> int:
+    row = chat_service.add_message(
+        db, project.owner_id, project.chat_session_id, "agent", text, kind=kind
+    )
+    return row.id
+
+
+def _error_outcome(db, project, message, code, user_text):
+    message_id = _save_assistant(
+        db, project, message, "studio_error"
+    )
+    return BuilderJobOutcome(
+        kind="error", text=message, message_id=message_id, error_code=code
+    )
+
+
+def execute_app_job(
+    db: Session, job: StudioJob, project: StudioProject, owner: User, text: str
+) -> BuilderJobOutcome:
+    """Build (or rebuild) the app for one job. Persists a version only on success."""
+    existing = _already_built(db, job)
+    if existing is not None:
+        executor = get_executor()
+        return BuilderJobOutcome(
+            kind="artifact",
+            text="Recovered a completed build. The preview is ready.",
+            message_id=_save_assistant(
+                db, project, "Recovered a completed build from an interrupted job.", "studio_artifact"
+            ),
+            version_id=existing.id,
+            version_number=existing.version_number,
+            artifact_key=existing.artifact_key,
+            preview_ref=executor.publish_preview(
+                project.id, existing.version_number, existing.artifact_key or ""
+            ),
+        )
+
+    if not settings.studio_builder_enabled:
+        return _error_outcome(
+            db, project,
+            "The application builder is currently disabled. Please try again later.",
+            ERR_BUILDER_UNAVAILABLE, text,
+        )
+
+    current = _current_version(db, project)
+    try:
+        base_files = _load_version_files(db, current) if current else {}
+    except BuilderError as exc:
+        return _error_outcome(db, project, "The saved application files are incomplete. Please start a new project.", exc.code, text)
+
+    files = _stub_file_set(base_files, text)
+    try:
+        manifest = validate_files(files)
+    except BuilderError as exc:
+        return _error_outcome(
+            db, project,
+            "The generated application files were invalid and were not built.",
+            exc.code, text,
+        )
+
+    try:
+        executor = get_executor()
+    except BuilderError as exc:
+        return _error_outcome(
+            db, project,
+            "The application builder is unavailable right now. Please try again later.",
+            exc.code, text,
+        )
+
+    request = BuildRequest(
+        job_id=job.id,
+        project_id=project.id,
+        owner_id=owner.id,
+        files=files,
+        dependencies=dict(TEMPLATE_DEPENDENCIES),
+    )
+    result = executor.execute(request)
+    plan = {
+        "title": project.title,
+        "module_type": "app",
+        "executor": result.executor,
+        "files": sorted(files),
+    }
+    if not result.ok:
+        logger.warning(
+            "Studio app build failed",
+            extra={"project_id": project.id, "error_code": result.error_code},
+        )
+        message = {
+            "build_failed": "The application failed to build and was not saved. Please rephrase the request.",
+            "dependency_install_failed": "The application dependencies could not be installed. Please try again.",
+            "smoke_failed": "The built application failed its smoke test and was not saved.",
+        }.get(result.error_code or "", "The application could not be built. Please try again.")
+        outcome = _error_outcome(db, project, message, result.error_code or "build_failed", text)
+        outcome.plan = plan
+        outcome.files = sorted(files)
+        outcome.build = {"status": "failed", "error_code": result.error_code, "executor": result.executor}
+        return outcome
+
+    # Persist blobs (dedup by hash, owner-scoped rows) + version + pointer atomically.
+    for content in files.values():
+        digest = content_hash(content)
+        if db.get(StudioAppFileBlob, digest) is None:
+            db.add(StudioAppFileBlob(
+                content_hash=digest,
+                owner_id=owner.id,
+                content=content,
+                size_bytes=len(content.encode("utf-8")),
+            ))
+    next_number = (
+        db.scalar(
+            select(func.max(StudioAppVersion.version_number)).where(
+                StudioAppVersion.project_id == project.id
+            )
+        )
+        or 0
+    ) + 1
+    action = "created" if current is None else "edited"
+    version = StudioAppVersion(
+        project_id=project.id,
+        version_number=next_number,
+        manifest_json=json.dumps(manifest, sort_keys=True),
+        template_version=TEMPLATE_VERSION,
+        artifact_key=result.artifact_key,
+        build_status="succeeded",
+        build_log=(result.logs or "")[-65536:] or None,
+        description=f"builder:{job.id}: {action} app",
+        created_by=owner.id,
+    )
+    db.add(version)
+    db.flush()
+    project.current_app_version_id = version.id
+    db.commit()
+    db.refresh(version)
+
+    preview_ref = executor.publish_preview(project.id, version.version_number, result.artifact_key or "")
+    message_id = _save_assistant(
+        db, project,
+        f"Built the application. Version {version.version_number} is ready in the preview.",
+        "studio_artifact",
+    )
+    return BuilderJobOutcome(
+        kind="artifact",
+        text=f"Built the application. Version {version.version_number} is ready in the preview.",
+        message_id=message_id,
+        version_id=version.id,
+        version_number=version.version_number,
+        artifact_key=result.artifact_key,
+        preview_ref=preview_ref,
+        plan=plan,
+        files=sorted(files),
+        build={"status": "succeeded", "artifact_key": result.artifact_key, "executor": result.executor},
+    )
+
+
+def list_app_versions(db: Session, project: StudioProject) -> list[StudioAppVersion]:
+    return list(
+        db.scalars(
+            select(StudioAppVersion)
+            .where(StudioAppVersion.project_id == project.id)
+            .order_by(StudioAppVersion.version_number.desc())
+        ).all()
+    )
+
+
+def get_app_version(db: Session, project: StudioProject, version_id: int) -> StudioAppVersion:
+    version = db.get(StudioAppVersion, version_id)
+    if version is None or version.project_id != project.id:
+        raise HTTPException(status_code=404, detail="App version not found")
+    return version
+
+
+def get_app_file(db: Session, project: StudioProject, version_id: int, path: str) -> dict:
+    version = get_app_version(db, project, version_id)
+    manifest: dict = json.loads(version.manifest_json or "{}")
+    meta = manifest.get(path)
+    if meta is None:
+        raise HTTPException(status_code=404, detail="File not found in this version")
+    blob = db.get(StudioAppFileBlob, meta.get("sha256", ""))
+    if blob is None or blob.owner_id != project.owner_id:
+        raise HTTPException(status_code=404, detail="File not found in this version")
+    return {
+        "path": path,
+        "sha256": blob.content_hash,
+        "size_bytes": blob.size_bytes,
+        "content": blob.content,
+    }
+
+
+def restore_app_version(
+    db: Session, project: StudioProject, owner: User, version_id: int
+) -> StudioAppVersion:
+    """Restore = append a new version copying the target manifest (never mutate history)."""
+    target = get_app_version(db, project, version_id)
+    if project.current_app_version_id == target.id:
+        raise HTTPException(status_code=409, detail="That version is already current")
+    next_number = (
+        db.scalar(
+            select(func.max(StudioAppVersion.version_number)).where(
+                StudioAppVersion.project_id == project.id
+            )
+        )
+        or 0
+    ) + 1
+    restored = StudioAppVersion(
+        project_id=project.id,
+        version_number=next_number,
+        manifest_json=target.manifest_json,
+        template_version=target.template_version,
+        artifact_key=target.artifact_key,
+        build_status="succeeded",
+        build_log=target.build_log,
+        description=f"Restored from v{target.version_number}",
+        created_by=owner.id,
+    )
+    db.add(restored)
+    db.flush()
+    project.current_app_version_id = restored.id
+    db.commit()
+    db.refresh(restored)
+    return restored

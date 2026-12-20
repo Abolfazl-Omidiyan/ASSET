@@ -86,6 +86,10 @@ class Settings(BaseSettings):
     studio_job_lease_seconds: int = 900
     studio_job_heartbeat_seconds: int = 30
     studio_job_stream_timeout_seconds: int = 900
+    # Phase 9C builder foundation: "mock" deterministic executor for now;
+    # "sandbox" (Render Sandboxes) is reserved for 9C-2 and fails closed.
+    studio_builder_enabled: bool = True
+    studio_builder_executor: str = "mock"
 
     # --- Login rate limiting (failed attempts per window) ---
     login_rate_limit: int = 10

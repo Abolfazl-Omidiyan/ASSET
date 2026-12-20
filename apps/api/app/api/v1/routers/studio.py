@@ -17,6 +17,8 @@ from app.models.studio_job import StudioJob
 from app.models.user import User
 from app.schemas.chat import ChatMessageOut
 from app.schemas.studio import (
+    StudioAppFileOut,
+    StudioAppVersionOut,
     StudioJobEventOut,
     StudioJobOut,
     StudioMessageCreate,
@@ -35,6 +37,7 @@ from app.services import (
     studio_project_service,
     studio_version_service,
 )
+from app.services.builder import service as studio_builder_service
 
 router = APIRouter(prefix="/studio", tags=["studio"])
 logger = logging.getLogger("asset.studio")
@@ -268,6 +271,74 @@ def restore_project_version(
     db: Session = Depends(get_db),
 ) -> StudioVersionRestoreOut:
     return studio_version_service.restore_version(db, project_id, version_id, user)
+
+
+@router.get(
+    "/projects/{project_id}/app/versions",
+    response_model=list[StudioAppVersionOut],
+)
+def list_project_app_versions(
+    project_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[StudioAppVersionOut]:
+    project = studio_project_service.get_project(db, project_id, user)
+    return [
+        StudioAppVersionOut(
+            id=v.id,
+            project_id=v.project_id,
+            version_number=v.version_number,
+            template_version=v.template_version,
+            artifact_key=v.artifact_key,
+            build_status=v.build_status,
+            description=v.description,
+            is_current=v.id == project.current_app_version_id,
+            created_at=v.created_at,
+        )
+        for v in studio_builder_service.list_app_versions(db, project)
+    ]
+
+
+@router.get(
+    "/projects/{project_id}/app/versions/{version_id}/files/{path:path}",
+    response_model=StudioAppFileOut,
+)
+def get_project_app_file(
+    project_id: int,
+    version_id: int,
+    path: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StudioAppFileOut:
+    project = studio_project_service.get_project(db, project_id, user)
+    return StudioAppFileOut(
+        **studio_builder_service.get_app_file(db, project, version_id, path)
+    )
+
+
+@router.post(
+    "/projects/{project_id}/app/versions/{version_id}/restore",
+    response_model=StudioAppVersionOut,
+)
+def restore_project_app_version(
+    project_id: int,
+    version_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StudioAppVersionOut:
+    project = studio_project_service.get_project(db, project_id, user)
+    restored = studio_builder_service.restore_app_version(db, project, user, version_id)
+    return StudioAppVersionOut(
+        id=restored.id,
+        project_id=restored.project_id,
+        version_number=restored.version_number,
+        template_version=restored.template_version,
+        artifact_key=restored.artifact_key,
+        build_status=restored.build_status,
+        description=restored.description,
+        is_current=True,
+        created_at=restored.created_at,
+    )
 
 
 @router.post("/projects/{project_id}/stream")

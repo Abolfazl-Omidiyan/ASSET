@@ -10,4 +10,4 @@ class Base(DeclarativeBase):
 
 
 # Import every model module so tables register on ``Base.metadata``.
-from app.models import chat, content, progress, user  # noqa: E402,F401
+from app.models import chat, content, progress, studio_app, user  # noqa: E402,F401

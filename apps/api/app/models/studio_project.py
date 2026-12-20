@@ -35,6 +35,18 @@ class StudioProject(Base):
     content_module_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("content_modules.id"), nullable=True
     )
+    # Phase 9C-1: 'artifact' (existing pipeline) or 'app' (builder pipeline).
+    # Additive with a Python-side default so pre-migration rows stay artifacts.
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="artifact")
+    current_app_version_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "studio_app_versions.id",
+            name="fk_studio_projects_current_app_version_id",
+            use_alter=True,
+        ),
+        nullable=True,
+    )
     chat_session_id: Mapped[str] = mapped_column(String(100), nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="draft", nullable=False)
