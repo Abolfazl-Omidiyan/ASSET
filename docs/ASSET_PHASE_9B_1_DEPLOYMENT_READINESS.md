@@ -1,134 +1,156 @@
-# ASSET — Phase 9B-1: Deployment Safety Readiness
+# ASSET — Phase 9B-1: Deployment Safety Readiness (re-verification)
 
-**Date:** 2026-12-19 · **Classification:** VERIFIED · UNKNOWN · REQUIRES ACTION
+**Date:** 2026-12-20 (supersedes the 2026-12-19 version at `fdf2106`, retained in Git
+history; Strategy A has since been executed through PR #6 — see §3)
+**Classification:** VERIFIED · UNKNOWN · REQUIRES ACTION
 **Scope:** Read-only re-verification and planning. No Render settings, deployments,
-databases, DNS, Git history or application code were changed. No `.env` or credential
-values were read. **Strategy A has NOT been executed.** This document is the execution
-plan, waiting for explicit owner authorization.
-**Inputs:** `docs/ASSET_DEPLOYMENT_SAFETY_DECISION.md` (M0.1), `docs/ASSET_BUILDER_INFRASTRUCTURE_ASSESSMENT.md` (9B-0),
+databases, DNS, Git history, pushes, merges, or code were changed. No `.env` or
+credential/environment values read. `apps/web/AGENTS.md` verified unmodified.
+**Inputs:** `docs/ASSET_DEPLOYMENT_SAFETY_DECISION.md` (M0.1, re-verified same day),
+`docs/ASSET_BUILDER_INFRASTRUCTURE_ASSESSMENT.md` (9B-0, re-verified same day),
 `docs/ASSET_PROJECT_ENGINEERING_HANDOVER.md` (M0), live Git/GitHub/Render APIs (read-only).
 
 ---
 
-## 1. Re-verified current state (2026-12-19)
-
-### 1.1 Git (VERIFIED)
+## 1. Git state re-verified (VERIFIED, 2026-12-20)
 
 | Item | State |
 |---|---|
-| Working tree | Clean |
-| Local `feature/ai-studio-projects-foundation` | `216ccb3` — **9 commits ahead** of remote (`524724f`): `437b26a`, `17685fe`, `c88d180` (8H), `93ca9bc` (9A), `cd26eef` (9B UI), `ce35f18` + `2e73095` + `4a2c78f` + `216ccb3` (docs) |
-| Local `master` | `5076fd8`, **identical to remote** |
-| Remote `docs/engineering-handover` | `ce35f18` — **exists on GitHub** (backed up) |
-| **Local-only commits** | `2e73095`, `4a2c78f`, `216ccb3` — **on no remote branch** (verified by ancestry check against all remote-tracking refs) |
-| CI | Latest: green ×3 on `master` (`5076fd8` newest); keep-alive/self-improve crons still failing as documented |
+| Branch / HEAD | `feature/ai-studio-projects-foundation` @ `fdf2106` |
+| Working tree | **Not clean**: 2 modified docs (`ASSET_BUILDER_INFRASTRUCTURE_ASSESSMENT.md`, `ASSET_DEPLOYMENT_SAFETY_DECISION.md` — the 2026-12-20 re-verifications) + 2 untracked docs (`ASSET_PHASE_9B_2_INTEGRATION_RECONCILIATION.md`, `ASSET_PHASE_9B_3_RELEASE_VALIDATION.md`). All four are Phase 9B assessment artifacts from the fork lineage — **must be preserved** (§4). Nothing else modified; `AGENTS.md` clean. |
+| `github/master` | `da08fbe` (PR #6 merge, 2026-12-20) — **contains `fdf2106` and every doc commit** (`ce35f18`, `2e73095`, `4a2c78f`, `216ccb3`, `fdf2106`, plus `cd26eef`, `93ca9bc` — ancestry-checked individually, all ✓) |
+| Local `master` | `5076fd8`, **behind remote by 8** — stale pointer, harmless (nothing tracks local refs) |
+| Remote branches | `integration/phase8h-9b` = `docs/engineering-handover` = `fdf2106`; remote `feature/…` = `524724f` (stale, tracked by nothing); `release/phase-2b-rc1` untouched |
+| Divergence | Local HEAD vs `github/master`: **0 ahead / 4 behind** (the 3 empty Phase 8H merges + `da08fbe`). Content divergence: none — `da08fbe` tree == `fdf2106` tree. |
+| Open PRs | **0**. Latest master CI: `50542371410` @ `da08fbe` success. Keep-alive cron on `da08fbe`: mixed success/failure (not a gate). |
 
-### 1.2 Render (VERIFIED)
+The original "four local documentation commits at risk" problem is **already resolved**
+for `ce35f18…fdf2106` (merged to master via PR #6). The at-risk set today is the four
+uncommitted docs in the working tree (§4).
 
-| Item | State (unchanged since M0.1) |
-|---|---|
-| `ASSET` (production) | branch `feature/ai-studio-projects-foundation`, **autoDeploy=yes**, free plan, live `524724f` |
-| `asset-staging` | branch `master`, autoDeploy=no, free plan, live `5076fd8` |
-| `asset-staging-db` | free Postgres 16, no HA, 0 replicas, **expires 2027-01-14** |
+## 2. Render configuration re-verified (VERIFIED, read-only API)
 
-## 2. Production Neon backup and recovery metadata (UNKNOWN)
+| Service | Branch | autoDeploy | Live deploy | Live commit |
+|---|---|---|---|---|
+| `ASSET` (production) | `master` | **`no`** | `dep-dcj1cg3l550s73bcpoo0` | `524724f4329e` |
+| `asset-staging` | `master` | **`no`** | `dep-dcjfjgc0916s73aku8gg` | `da08fbe0372d` |
+| `asset-staging-db` | — | — | free Postgres, **expires 2027-01-14T20:22:03Z**, status available | — |
 
-- Production DB is **not on Render**; it is external (Neon per `docs/DEPLOY_RENDER.md:52`).
-- No Neon API key or project access was provided; the connection string exists only as an
-  environment variable (never read) and possibly as a GitHub secret referenced by the
-  documented schema-drift workflow (`NEON_DATABASE_URL`, name only — `docs/DEPLOY_RENDER.md:234`;
-  no such workflow exists in `.github/workflows/` today).
-- **Backup posture, PITR availability, plan tier, storage/compute limits: UNKNOWN.**
-  REQUIRES ACTION (owner, ~10 minutes in the Neon console): record — project/org id, plan
-  tier, whether PITR/history is included, last successful backup/restore test, connection
-  limit. Do not paste secrets; metadata only.
+Plan tier fields were inconsistent across API payload shapes this pass (**PARTIAL** —
+free tier per M0/9B-0 evidence; not re-evidenced here). No disks/object storage/workers
+exist. No setting was changed by this assessment; both services remain not-suspended.
 
-## 3. Staging PostgreSQL expiry (VERIFIED) and replacement options (planned)
+## 3. Strategy A — exact steps, current disposition
 
-Expiry: 2027-01-14 (VERIFIED via Render API). Options:
+| Step | Content | Disposition |
+|---|---|---|
+| A1 | Retarget production to `master`, `autoDeploy=no` | **DONE (VERIFIED)** — executed after the original 9B-1 doc; prod currently `master`/`no`, live commit unchanged by the retarget itself |
+| A2 | Back up local-only doc commits to a remote docs branch | **DONE (exceeded)** — docs commits reached `integration/phase8h-9b` + `docs/engineering-handover` remotes, then merged |
+| A3 | PR integration → CI → merge | **DONE** — PR #6 merged as `da08fbe` (true merge commit); PR CI 50521065262 green; master CI 50542371410 green |
+| A4 | Manual staging deploy + acceptance | **DONE with caveat** — staging live at `da08fbe`; acceptance PARTIAL: UI/history/restore/error/recovery PASS, live generation BLOCKED by provider HTTP 400 (9B-3 C4) |
+| A5 | Manual production deploy of same SHA | **PENDING — halted by owner decision** (9B-3 C5) until provider recovers and C4 generation items pass; then explicit GO per 9B-3 resume instruction |
+| A6 | Hygiene | **PENDING** — staging-DB decision (deadline 2027-01-14), Neon metadata (§5), token rotation, retire stale remote feature branch + refresh stale local `master`, optional staging autoDeploy (only deliberately) |
 
-| Option | Steps | Cost | Trade-offs |
-|---|---|---|---|
-| **S1: Upgrade the existing free DB (RECOMMENDED)** | Render dashboard → `asset-staging-db` → change plan (e.g. Starter ~$7/mo) | ~$7/mo | Keeps hostname, users, data; no migration; expiry removed. Note: on free plan the instance is suspended at expiry — upgrade **before** the date |
-| S2: New paid DB + dump/restore | Create paid Postgres; `pg_dump` free DB → restore → swap `DATABASE_URL` (staging guard requires `STAGING_EXPECTED_*` update too) | ~$7/mo + effort | More steps; only needed if plan upgrade is unavailable |
-| S3: Recreate free (does NOT stop expiry) | Delete+recreate free DB resets the 30-day clock | $0 | Expires again; data loss on swap; not recommended for the acceptance environment |
-| S4: Point staging at a second Neon project | Create Neon project; dump/restore; update env | Free tier possible | Consolidates externally; two vendors to manage |
+## 4. Preserving and integrating the remaining local documentation (REQUIRES ACTION)
 
-## 4. Strategy A — exact implementation steps (planned; REQUIRES ACTION + AUTHORIZATION)
+Current at-risk set (all Phase 9B assessment artifacts, none on any remote):
+`ASSET_PHASE_9B_2_INTEGRATION_RECONCILIATION.md` (untracked),
+`ASSET_PHASE_9B_3_RELEASE_VALIDATION.md` (untracked),
+`ASSET_DEPLOYMENT_SAFETY_DECISION.md` (modified),
+`ASSET_BUILDER_INFRASTRUCTURE_ASSESSMENT.md` (modified), and this document.
 
-Order matters: **detach production from the feature branch before anything is pushed to it.**
+Safest integration path (plan only — not executed here):
+1. **Coordinate first (REQUIRES ACTION):** a parallel/original session owns this repo's
+   mainline work. Before committing, confirm it is not mid-edit on the same docs;
+   committing from a fork without coordination risks divergent doc commits.
+2. Commit the four files on a **docs-only branch** based on current `github/master`
+   (`da08fbe`) — e.g. reuse `docs/engineering-handover` fast-forwarded to `da08fbe`,
+   or a fresh `docs/phase-9b-assessments` branch. **Never** commit them directly to
+   `master`, and never push to `feature/ai-studio-projects-foundation` (stale ref;
+   although nothing deploys from it now, keeping the habit clean avoids accidents).
+3. Push that docs branch (deploy-safe: no service tracks it, autoDeploy off everywhere),
+   open a docs-only PR → CI runs (no-op for docs, still proves the gate) → merge commit.
+4. Checkpoint: `git ls-remote` shows all four files on `master` via the merge; working
+   tree clean. Rollback: revert the docs merge commit (docs-only, zero runtime effect).
+5. Refresh stale local refs in the same step (`git fetch`, fast-forward local `master`
+   to `da08fbe`+) so nobody acts on the stale `5076fd8` pointer.
 
-**Step A1 — Retarget production (Render, no code involved)**
-- `PATCH /v1/services/srv-dbag948m7kps738o7vfg` with `{"branch":"master","autoDeploy":"no"}` (or dashboard: Settings → Branch → `master`; Auto-Deploy → Off).
-- Checkpoint 1: Render API shows `branch=master, autoDeploy=no`. **No deploy is triggered by this change.**
-- Rollback: PATCH back to `feature/ai-studio-projects-foundation` / `yes` (restores old behavior; no deploy occurs on the PATCH itself).
+## 5. Production Neon metadata / backup (UNKNOWN)
 
-**Step A2 — Preserve the three local-only doc commits (REQUIRES ACTION, 2 pushes)**
-- Push `docs/engineering-handover` update: `git push github 216ccb3:refs/heads/docs/engineering-handover` (fast-forward: remote tip `ce35f18` is the parent). Zero deploy risk — no service tracks this branch.
-- Checkpoint 2: `git ls-remote` shows `216ccb3`; all four doc commits are then remote-backed.
-- Rollback: none needed (append-only branch).
+Re-verified limits of knowledge: production DB is external PostgreSQL; repo docs name
+only "Neon, Supabase or equivalent" (`docs/DEPLOY_RENDER.md:10,52,143`); **no workflow
+file references any Neon secret/key** (grep of `.github/` — empty; a `NEON_DATABASE_URL`
+name appears in docs prose only). No access was used or sought; no DB connection was made.
+**UNKNOWN — owner to record (metadata only, ~10 min in Neon console):** vendor/project,
+plan tier, storage/compute/connection limits, PITR/backup inclusion + retention,
+last restore-test date. Until answered: no migration-bearing production deploy
+(the pending `da08fbe` promotion has none — unaffected). For reference, Render's own
+paid Postgres offers PITR (3 days Hobby / 7 days Pro+) per pricing docs — irrelevant
+until the production vendor is confirmed.
 
-**Step A3 — Integrate feature work into `master` via PR (CI-gated, staging-safe)**
-- Push the feature branch content to a new remote branch (e.g. `integration/phase8h-9b`) — **not** to `feature/ai-studio-projects-foundation` (production no longer tracks it after A1, but keeping the habit clean avoids accidents).
-- Open PR → CI runs automatically (pull_request trigger). Review: expect green (HEAD passes locally 533/533 and staging CI at `c88d180`); the PR also brings `93ca9bc`+`cd26eef` (9B UI, never CI-tested) under test for the first time — **its web/e2e results are the real gate here**.
-- Merge to `master` only on green. Checkpoint 3: CI green on the merge commit.
-- Rollback: revert commit on `master` (no auto-deploy anywhere; nothing deploys until step A5).
+## 6. Staging PostgreSQL expiry (VERIFIED date; decision REQUIRES ACTION)
 
-**Step A4 — Verify staging**
-- Trigger staging deploy (`POST /v1/services/srv-dcgq4sq9lscs73dkvnm0/deploys`). Watch health (`/health`, `/health/ready`).
-- Run the Phase 8H staging acceptance journey (generation, revision → version appears, restore, failure drill).
-- Checkpoint 4: staging on the new `master` commit, acceptance pass, **and Alembic at head with no unexpected migration** (these commits carry none — verified `git show --stat`: only `apps/web/*` and docs).
-- Rollback: redeploy previous staging commit (`dep-dcja1dmq1p3s73fohmt0` / `5076fd8`) via API.
+`asset-staging-db` (free, 1GB cap, no backups/pooling on free tier per Render docs)
+**expires 2027-01-14T20:22:03Z**, with a 14-day post-expiry grace before deletion
+(Render free-Postgres docs). Options, cheapest first:
+- **S1 (recommended): upgrade the existing DB in place** — paid Postgres from
+  $6/mo (`0.1c-256mb`, 256MB RAM/100 conn) or $19/mo (`0.5c-1g`) per current Render
+  pricing; keeps hostname/data, removes expiry. Do before 2027-01-14.
+- S2: create paid DB + dump/restore + swap `DATABASE_URL` (and staging-guard expected
+  identity values) — more moving parts, only if S1 unavailable.
+- S3: recreate free — resets the 30-day clock only; data loss on swap; not recommended.
+- S4: second Neon project for staging — viable consolidation, vendor count +1.
 
-**Step A5 — Promote production deliberately**
-- Manual deploy of the same `master` commit to `ASSET` (API or dashboard). Boot-time migration guard: **none exists in production** — but this changeset has no migrations, so the migration risk is nil for this promotion; the guard (§6) still matters for the future.
-- Checkpoint 5: production live commit = staging commit; smoke test on `assetaihub.ir` (login, Companion, Studio generation, a revision producing a **version** — the exact fix being shipped).
-- Rollback: redeploy prior commit `524724f` via API. Code rollback is clean; schema untouched.
-
-**Step A6 — Optional hygiene (can defer)**
-- Delete the retired `feature/ai-studio-projects-foundation` remote branch (after confirming nothing references it — Render will no longer track it). Keep local until cleanup is agreed.
-- Enable staging autoDeploy (`yes` on `asset-staging`) so staging always equals green `master`.
-- Rotate the GitHub/Render tokens shared in chat.
-
-## 5. Production deployment/migration risk register (planning-level)
+## 7. Production deployment & migration risk register
 
 | # | Risk | Class | Mitigation in this plan |
 |---|---|---|---|
-| PR1 | Push to feature branch deploys production mid-preparation | REQUIRES ACTION (avoid) | A1 removes the trigger **first**; until then, no push to that branch |
-| PR2 | 9B UI commit (`cd26eef`) has never run CI | VERIFIED | A3 puts it under CI before any merge; web+e2e jobs are the gate |
-| PR3 | Production boot-time migration with no identity guard | VERIFIED (structural) | Nil for this changeset (no migrations — VERIFIED via `git show --stat`); permanent fix = production guard mirroring `staging_guard.py`, scheduled after this phase |
-| PR4 | Neon backup unknown → no restore path if promotion goes wrong at data level | UNKNOWN (§2) | This changeset does not touch schema/data; owner completes §2 before *any* future migration-bearing deploy |
-| PR5 | Staging DB expiry mid-acceptance | VERIFIED (2027-01-14) | §3 S1 before the next staging acceptance cycle |
-| PR6 | Staging/promotion divergence (environments on different branches) | VERIFIED | A1–A5 converge both onto `master` |
-| PR7 | Rollback of a bad promotion | PARTIAL (code-only) | A5 rollback path (redeploy `524724f`); data rollback blocked by PR4 |
-| PR8 | Keep-alive cron failing ~30% → cold production | VERIFIED | Not addressed here (free-plan limitation; documented in 9B-0 §5) |
+| PR1 | Accidental production deploy via push | VERIFIED RESOLVED | `autoDeploy=no` both services + both track `master` (§2); pushes deploy nothing |
+| PR2 | Production promotes an unverified SHA | VERIFIED (controlled) | A5 gated on staging-verified SHA + explicit owner GO (9B-3 C5/C6) |
+| PR3 | Boot-time migration against wrong/unverified DB (no prod identity guard) | **REQUIRES ACTION** before any migration-bearing deploy | Nil for pending `da08fbe` (no migrations — verified). Add prod guard mirroring `staging_guard.py` + rehearsal (§5) |
+| PR4 | Neon backup/restore unknown → no data-level rollback | UNKNOWN | Owner metadata (§5); code rollback remains available (redeploy prior SHA) |
+| PR5 | Staging DB expiry mid-cycle (2027-01-14) | REQUIRES ACTION | §6 S1 before deadline |
+| PR6 | Fork/parallel-session doc divergence (§4) | REQUIRES ACTION (coordination) | Docs-branch-only landing path; no direct commits to mainline refs |
+| PR7 | Provider HTTP 400 blocks C4 re-verification and hence A5 | VERIFIED (external) | Owner provider-dashboard check; resume per 9B-3 |
+| PR8 | Stale refs (`master` local behind 8, remote feature stale) mislead a future operator | PARTIAL | §4 step 5 refresh + §8 hygiene |
+| PR9 | Keep-alive cron flakiness → cold prod/staging | VERIFIED (known) | Free-tier limitation; paid plans fix (out of scope here) |
 
-## 6. Execution plan summary with gates
+## 8. Execution plan (remaining steps; checkpoints + rollback)
 
 ```
-GATE 0 (owner): authorize this plan + complete §2 Neon metadata + decide §3 staging option
-  → A1 retarget production (checkpoint 1)
-  → A2 push docs branch (checkpoint 2)
-  → A3 PR + CI + merge (checkpoint 3)
-  → A4 staging deploy + acceptance (checkpoint 4)
-  → A5 production deploy + smoke test (checkpoint 5)
-  → A6 hygiene (optional)
+GATE 0 (owner): authorize §4 docs landing + §6 S1 DB decision + §5 Neon metadata
+  → D1 commit 4 docs on docs branch off da08fbe, push docs branch only
+       checkpoint: ls-remote shows docs; tree clean locally
+       rollback: delete docs branch (nothing merged/deployed yet)
+  → D2 docs PR → CI → merge commit
+       checkpoint: master contains all four files; CI green (docs-only expected)
+       rollback: revert docs merge (zero runtime effect)
+  → P1 provider health probe (one staging generation; 9B-3 C4 re-run: generation + LLM revision→version)
+       checkpoint: both succeed on staging at current master SHA
+       halt: if 400 persists → stop; do not proceed to P2
+  → P2 (separate GO) manual production deploy of staging-verified SHA + smoke (9B-3 C6)
+       checkpoint: prod live == verified SHA; revision creates a version
+       rollback: redeploy 524724f (dep-dcj1cg3l550s73bcpoo0)
+  → H1 hygiene when ready: staging DB S1 before 2027-01-14 · prod migration guard +
+       downgrade rehearsal (before any migration-bearing deploy) · token rotation ·
+       retire stale remote feature branch · refresh local refs
 ```
 
-Total changes: 1 Render service config change, 3 Git pushes, 1 PR merge, 2 manual deploys,
-0 migrations, 0 code edits, 0 data changes.
+Total remaining change surface for D1–D2: 4 docs, 0 code, 0 migrations, 0 settings.
+P2 and H1 each require their own explicit authorization.
 
-## 7. Authorization status
+## 9. Authorization status
 
-- Everything in §4 is **REQUIRES ACTION** and requires the owner's explicit GO for Phase 9B-1
-  execution (per the M0.1/9B-0 NO-GO-while-unauthorized rule). Nothing has been executed.
-- Phase 9B implementation (builder skeleton) remains gated on checkpoints 1–3 per the 9B-0
-  assessment.
+**STOP — awaiting explicit authorization.** This re-verification changed nothing.
+The next executable step is D1 (§8), which requires: (a) owner GO, and (b) coordination
+confirmation with the original session per §4 step 1. Phase 9B implementation
+(builder/UI beyond what exists) remains gated on D1–D2, P1, and the 9B-3 C5/C6 decisions.
 
 ---
 
-**Evidence index:** Git ancestry (`merge-base --is-ancestor` against every remote-tracking
-ref, 2026-12-19); `git show --stat` for `437b26a`/`17685fe`/`c88d180`/`cb7d326` (no migration
-files); GitHub API (`actions/runs`, `ls-remote`); Render API (`/v1/services`, `/v1/services/{id}/deploys`,
-`/v1/postgres` — `expiresAt 2027-01-14`, `highAvailabilityEnabled=false`, 0 replicas).
-No writes to any system.
+**Evidence index:** Git (`status -sb`, `branch -vv`, `log --graph --all`, `ls-remote`,
+per-commit ancestry vs `github/master`, ahead/behind counts) 2026-12-20; Render API
+(services branch/autoDeploy/live deploy+commit, Postgres expiry) — read-only;
+GitHub API (open PRs 0, master runs incl. keep-alive noise); `.github/` grep for Neon
+references (none); `docs/DEPLOY_RENDER.md` Neon mentions (lines cited).
+No writes to any system other than this document (left uncommitted for the owning session).

@@ -1,276 +1,325 @@
 # ASSET — Phase 9B-0: Builder Infrastructure Assessment
 
-**Date:** 2026-12-19 · **Classification scheme:** VERIFIED · PARTIAL · UNKNOWN · REQUIRES EXPERIMENT
-**Scope:** Read-only assessment and this document. Nothing was provisioned or modified: no
-Render settings, DNS, databases, storage, deployments, Git pushes, migrations or code. No
-`.env` or credential values were read. Strategy A (M0.1) was **not** executed — it requires
-separate authorization.
-
-**Inputs:** `docs/AI_STUDIO_BUILD_MODE_ARCHITECTURE.md` (9A), `docs/ASSET_PROJECT_ENGINEERING_HANDOVER.md` (M0),
-`docs/ASSET_DEPLOYMENT_SAFETY_DECISION.md` (M0.1), live Render/GitHub APIs (read-only),
-Render official docs (fetched 2026-12-19: `/docs/free`, `/docs/compute-plans.md`, `/docs/disks`,
-`/docs/private-services`, `/pricing`).
+**Date:** 2026-12-20 (supersedes the 2026-12-19 version at `216ccb3`, retained in Git
+history; material changes: Render **Sandboxes** discovered in official docs, Strategy A
+executed, PR #6 merged, staging at `da08fbe`, production promotion halted at 9B-3 C5)
+**Classification:** VERIFIED · PARTIAL · UNKNOWN · REQUIRES EXPERIMENT
+**Scope:** Assessment and this document only. Nothing was provisioned or modified: no
+Render settings, DNS, databases, storage, deployments, pushes, merges, migrations, or
+code. No `.env` or credential values read. Evidence: Render + GitHub APIs (read-only),
+official Render docs fetched 2026-12-20 (`/docs/free`, `/docs/compute-plans.md`,
+`/docs/disks.md`, `/docs/sandboxes.md`, `/pricing.md`), repo inspection, Phase 9A spike
+measurements (local, §11 of 9A doc), Phase 9B-3 staging evidence.
 
 ---
 
 ## 1. Verified current-state inventory
 
-### 1.1 Render workspace (VERIFIED via API, 2026-12-19)
+### 1.1 Render workspace (VERIFIED via API, 2026-12-20)
 
-| Resource | Facts |
-|---|---|
-| `ASSET` (production) | Web service, branch `feature/ai-studio-projects-foundation`, **autoDeploy=yes**, plan **free** (0.1 CPU / 512 MB, spins down after 15 min idle), Oregon, 1 instance, root `Dockerfile`, domains `assetaihub.ir` + `www.` verified |
-| `asset-staging` | Web service, branch `master`, autoDeploy=no, plan **free**, Oregon, 1 instance |
-| `asset-staging-db` | Render Postgres 16.16, free, **expires 2027-01-14** |
-| Production DB | **Not on Render** — external (Neon per docs). Metadata/backup: UNKNOWN (§9) |
-| Everything else | No disks, no object storage, no Redis/Key Value, no workers, no private services, no third service. No IaC (`render.yaml` absent) |
+| Resource | ID | Facts |
+|---|---|---|
+| `ASSET` (production) | `srv-dbag948m7kps738o7vfg` | Web service, branch **`master`**, **`autoDeploy=no`**, plan **free** (0.1 CPU / 512 MB), live `524724f4329e` (`dep-dcj1cg3l550s73bcpoo0`) |
+| `asset-staging` | `srv-dcgq4sq9lscs73dkvnm0` | Web service, branch **`master`**, **`autoDeploy=no`**, plan **free**, live `da08fbe0372d` (`dep-dcjfjgc0916s73aku8gg`) |
+| `asset-staging-db` | `dpg-dcgq2qom7kps739itk60` | Render Postgres, plan **free**, status available, **expires 2027-01-14T20:22:03Z** |
+| Production DB | — | **Not on Render.** External (docs say "Neon, Supabase or equivalent" — vendor not pinned). Metadata/backup: §2 |
+| Everything else | — | No disks, no object storage, no Key Value, no workers/private services, no sandboxes yet, no third service, no IaC (`render.yaml` absent) |
 
-### 1.2 Render platform capabilities (VERIFIED from official docs)
+Platform facts for existing services (VERIFIED, official docs):
+- Free web services: spin down after 15 min idle, ~1 min spin-up, ephemeral filesystem
+  (lost on redeploy/restart/spin-down), 750 free instance-hours/workspace/month,
+  single instance only, no disks/shell/scaling, cannot receive private-network traffic.
+  Observed live this phase: staging root request timed out at 30s during a cold start.
+- Free Postgres: 1 GB, **expires 30 days after creation** (+14-day grace, then deletion),
+  **no backups, no managed pooling** on free tier.
+- One Docker image per service (Next standalone + FastAPI grafted, UID 1000) — see
+  `Dockerfile`, `docker/space/start.sh`. CI (`.github/workflows/ci.yml`): API pytest on
+  Postgres 16 + Alembic `upgrade head`/`check`; web lint/typecheck/vitest/Playwright/build;
+  three Docker builds. Latest relevant runs: PR #6 `50521065262` ✓, master `50542371410` ✓.
 
-| Capability | Evidence |
-|---|---|
-| Compute tiers | free 0.1 CPU/512 MB; Starter 0.5c/512 MB ($7/mo); Standard 1c/2 GB ($25/mo); Pro 2c/4 GB ($85/mo); up to 12c/96 GB. Same tiers for **background workers** |
-| Free-tier spin-down | 15 min idle → ~1 min spin-up; 750 free instance-hours/workspace/month; no disks, no shell, no scale, SMTP ports blocked |
-| Persistent disks | **Paid plans only**; $0.25/GB/mo; SSD, encrypted, 7-day snapshots; a service with a disk **cannot scale past one instance** and loses zero-downtime deploys |
-| Background workers | Can **initiate** network requests but cannot receive any (no inbound, not even private). Ideal pull-model job consumers |
-| Private services | Not publicly reachable; reachable only from same-region services on the private network |
-| **Outbound (egress) control** | **No egress firewall/host-restriction product found in the official docs.** The security/private-services pages document inbound topology only; nothing documents restricting outbound hosts per service. This confirms Phase 9A risk R3 rather than assuming it: **REQUIRES EXPERIMENT** for enforcement options; today egress control is policy-by-construction only (allowlist + `--ignore-scripts` + lockfile) |
-| Inbound IP allowlists | Available on web services (both existing services show `0.0.0.0/0` today) |
-| Object storage | Render offers **none** (not on pricing page). Storage = disks or external S3/R2 |
+### 1.2 Response-header posture (VERIFIED by live fetch)
 
-### 1.3 Existing jobs/SSE infrastructure (VERIFIED in code — `studio_job_service.py`, `studio.py`)
+- `https://assetaihub.ir/` → 200 with **CSP, X-Frame-Options, X-Content-Type-Options all ABSENT**.
+- Staging root timed out (cold start) in this pass — treat identically to prod per code
+  (`next.config.ts` has no `headers()`; M0 S2).
+- Implication: the main app itself needs a headers decision independent of the builder;
+  the *preview* origin (§5) must ship its own strict CSP regardless.
+
+### 1.3 Existing jobs/SSE substrate (VERIFIED in code)
+
+Reusable as-is for builder orchestration: durable `StudioJob` rows, idempotent create
+(project-row lock), one-active-job constraint, monotonic `(job_id, seq)` events,
+claim+lease (900s)+heartbeat (30s), lease-expiry re-claim, `recover_jobs()` on boot,
+`_reconcile_before_execution` (no double-execution after crash), SSE keepalive +
+`stream_reconnect` + `Last-Event-ID` resume, client resume ×4 then event replay,
+all proven live in Phase 8H.
+
+Gaps (VERIFIED):
+- **Cancellation: absent.** Only a `CANCELLED` state constant exists — no cancel endpoint,
+  no worker-side cancel check (grep: single hit at `studio_job_service.py:36`). A started
+  job runs to completion/failure. Builder needs cancel (user stop, timeout kill) — new work.
+- **Retries: PARTIAL.** Lease re-claim retries *crashed* jobs (`attempt_count`); there is
+  no deliberate job-level retry/backoff policy (provider-level backoff exists in `llm.py`).
+  Builder must add its own bounded policy (build retry ≠ re-claim).
+- **Worker model:** in-process daemon threads inside the API container — correct for LLM
+  jobs, **unusable for builds** (trusted process must never exec generated code; API has
+  zero `subprocess`/`os.system`/`Popen` — re-grepped this pass).
+
+### 1.4 Agent Core readiness (VERIFIED — M0 §7, re-grepped)
+
+No tools exist: no file read/write, shell, install, build, or test execution anywhere in
+`apps/api/app`. Provider transport = OpenAI-compatible `complete_json` with retries/failover;
+native tool-calling support is model-dependent (**REQUIRES EXPERIMENT E1**, 9A §10).
+Moderation is a local denylist (weak, known). Provider separation is model-name-only on one
+shared key/endpoint (M0 §8 discrepancy stands).
+
+---
+
+## 2. Production database (external) — UNKNOWN
+
+Production Postgres is **not** on Render. In-repo docs name only "Neon, Supabase or
+equivalent" (`docs/DEPLOY_RENDER.md:10,52,143`). No access was used or sought; no
+credential values were read. **UNKNOWN (owner to supply metadata only):** vendor exactly,
+plan tier, storage/compute/connection limits, backup/PITR inclusion + retention, last
+restore-test date. Consequences already recorded in M0.1 (§6): no migration-bearing
+production deploy until answered + downgrade/restore rehearsed on staging; the pending
+`da08fbe` promotion carries no migrations and is unaffected. Free-tier Render Postgres
+facts above apply only to staging DB (which itself expires 2027-01-14 — decision open).
+
+---
+
+## 3. Can Render isolate builds and restrict egress? (the pivotal question)
+
+Two distinct Render mechanisms, very different answers:
+
+### 3.1 Ordinary services (web/private/background worker) — PARTIAL/NO
+- Service boundary is real (separate container/process, own env), so a builder worker can
+  hold **zero secrets** — achievable and enforceable by construction (VERIFIED pattern).
+- **Egress control: NONE documented.** Official docs describe inbound topology (private
+  networking same-region, inbound IP rules on paid tiers for datastores/services) and
+  abuse mitigations (free-tier suspension for "uncommonly high" service-initiated traffic).
+  No per-service outbound allowlist product was found in `/docs/free`, `/docs/compute-plans.md`,
+  `/docs/disks.md`, or pricing pages. Conclusion: on a plain Render worker, egress
+  restriction is **policy-by-construction only** (`--ignore-scripts`, template lockfile,
+  dependency allowlist) — anything a malicious install script wants to reach, it can reach.
+  This confirms 9A risk R3 with primary evidence. **Do not assume otherwise.**
+- Background workers: initiate outbound, receive none (ideal pull-model consumers);
+  plans identical to web (Starter 0.5c/512MB $7 → Standard 1c/2GB $25 → Pro 2c/4GB $85).
+- Persistent disks: paid only, $0.25/GB/mo, single-instance only, kills zero-downtime
+  deploys, inaccessible during build/pre-deploy/one-off jobs — wrong tool for build output.
+
+### 3.2 Render Sandboxes (public beta) — VERIFIED from official docs, REQUIRES EXPERIMENT
+`https://render.com/docs/sandboxes.md` (fetched 2026-12-20):
+- **Isolated VMs for untrusted code** ("AI agents, code interpreters, builds, tests"),
+  ephemeral filesystem (deleted on terminate), custom Docker images, file upload/download
+  (whole directories), snapshots ($0.08/GB/mo) for reusable prepared state.
+- **Network controls: "Control outbound traffic with allowlists"** + unique public HTTPS
+  URLs per exposed port. This is the egress enforcement missing from §3.1 — documented,
+  but must be proven in our spike (E2) before being relied on.
+- Compute pay-per-use: 1c-2g $0.12/active-CPU-hour + $0.038/hr provisioned RAM; scaling to
+  32c-128g. **Nothing charged while suspended.** Concurrency: 100/group (Hobby),
+  5,000 (Pro), 10,000 (Scale); max session length unlimited; idle-suspend available.
+- SDKs: Python (`render>=1.10.0`, sync+async) and TypeScript (`@renderinc/sdk>=1.9.0`) —
+  the Python SDK fits the existing FastAPI codebase with no new service/language.
+- **Beta caveats (VERIFIED):** public beta — "APIs, defaults, and limits might change";
+  explicitly **no private networking** to other Render services/datastores yet (for the
+  builder this is acceptable, even desirable: sandboxes must not reach the DB);
+  per-group concurrency limits can be raised on request.
+
+Verdict on the pivotal question: **Render can isolate builds safely only via Sandboxes**
+(isolated VM + egress allowlist + no private-network path to datastores by design).
+A plain worker service cannot provide egress enforcement and must not be the production
+answer for untrusted builds.
+
+---
+
+## 4. Storage options for sources and build output
+
+| Store | Fit | Evidence/notes |
+|---|---|---|
+| PostgreSQL TEXT/BYTEA (sources) | **Recommended for sources** (9A §5.6): content-addressed blobs deduped by sha256, manifests per version. Sizes are tiny (spike sources ~10KB; cap 2MB/project). Free staging PG is 1GB — ample for staging; prod Neon limits UNKNOWN (§2) once answered, size accordingly. | VERIFIED pattern (existing artifact_json practice) |
+| Render persistent disk | Not recommended for artifacts: single-instance, no zero-downtime deploys, inaccessible at build time, $0.25/GB/mo | VERIFIED (disks docs) |
+| Sandbox snapshots | Good for *cache* (preinstalled `node_modules` template snapshot → cuts install time), $0.08/GB/mo; not a serving store | VERIFIED (sandboxes docs/pricing) |
+| External object storage (S3/R2-compatible) | **Recommended for built artifacts** (`dist.tar.gz` by content hash): ~70KB gzip/bundle (spike-measured), so even 100k versions ≈ 7GB ≈ low single-digit $/mo at typical ~$0.015/GB-mo (ESTIMATE — verify vendor pricing at adoption). Render offers none natively. | ESTIMATE pricing; mechanism VERIFIED unnecessary on Render |
+| Render static sites (free, CDN+TLS) | Viable preview host for *published* bundles if per-version path routing fits; custom domains + managed TLS included. Per-project dynamic signed URLs still need an app-layer gate in front. | VERIFIED (free docs: static sites free, custom domains, managed TLS) |
+
+## 5. Separate preview domain, TLS, sandboxing, CSP, expiring access
+
+- **Origin separation (VERIFIED feasible):** Render provides custom domains with managed
+  automatic TLS on web services and static sites (free docs + pricing: 2 domains included
+  on Hobby, then $0.25/domain/mo). A dedicated preview hostname (e.g. `preview.<domain>`
+  or a `*.onrender.com` static site for staging) puts generated JS on an origin that
+  shares **no cookies/storage** with `assetaihub.ir` — this, not iframe attrs alone, is
+  the tenant-isolation boundary (9A §5.4.2).
+- **Iframe sandbox:** `sandbox="allow-scripts allow-modals"` (no `allow-same-origin`),
+  `referrerpolicy="no-referrer"`. Main-app header absence (§1.2) does not transfer:
+  preview responses must ship CSP (`default-src 'self'; connect-src 'none'; frame-ancestors <app origins>`),
+  `X-Content-Type-Options` — set by the preview server, verified in the E2 spike by header inspection.
+- **Expiring access:** app-level HMAC signed URLs (owner+project+version, ≤1h) for drafts;
+  revocable `share_token` for published (mirrors today's publishing). TLS is Render-managed
+  on the hostname; expiry is ours to enforce in the signing layer (build-time verification).
+- **Runtime permission surface:** v1 generated apps get no mic/camera/geolocation grants
+  (no `allow=` attributes), consistent with 9A §5.4.2; Google's `requestFramePermissions`
+  analogue is a later, explicit decision.
+
+---
+
+## 6. Architecture comparison
+
+### A. Entirely on Render
+- **A1 — Background worker service** (plain container, pull model): cheapest to stand up,
+  same CI/deploy patterns; **no egress enforcement** (§3.1) and no kernel/OS isolation
+  between builder runtime and build scripts. Suitable only as a throwaway spike.
+  Cost: Starter $7/mo (0.5c/512MB — `npm ci` will be slow/OOM-risky), Standard $25/mo
+  (1c/2GB realistic floor), Pro $85/mo (2c/4GB).
+- **A2 — Render Sandboxes** (recommended evolution of A): per-job isolated VM, custom
+  image (template baked in), **documented outbound allowlists**, snapshots for install
+  caching, Python SDK (no new service/language), pay-per-active-use (no idle cost),
+  concurrency 100+/group. Beta churn risk is the main counterweight.
+  Extra cost vs today: sandbox usage only (§8) + optionally workspace Pro $25/mo if
+  concurrency/limits require (Hobby's 100/group already exceeds our 20-concurrent target).
+
+### B. Render control plane + external isolated workers
+- Control plane unchanged (Render web/API/DB, disposable jobs); builds on Cloud Run Jobs /
+  Fly machines / similar per-execution VMs with provider egress policy.
+- Strongest isolation/egress story available today without beta dependence; per-second
+  billing suits bursty classroom load; but adds a second vendor, cross-cloud auth
+  (signed job tokens), artifact-transfer path, second deploy pipeline. Cost at current
+  scale is comparable to A2 (ESTIMATE, §8) — the premium buys maturity, not capacity.
+
+### C. Dedicated isolated builder infrastructure
+- Self-managed VM/host (Firecracker/gVisor, egress NetworkPolicy, object storage, static
+  preview server). Full control; full operational burden (patching, capacity, monitoring)
+  for tens of builds/day. Over-provisioned now; revisit only on data-residency or
+  provider-limit triggers.
+
+| Criterion | A1 worker | A2 sandboxes | B external | C dedicated |
+|---|---|---|---|---|
+| Build isolation | Service boundary | **VM + ephemeral fs** | VM/job | VM |
+| Egress enforcement | **None** | **Allowlist (documented)** | Yes (provider) | Yes (ours) |
+| Private access to ASSET data | None by construction (no creds) | None possible (no private net in beta) | None by construction | None by construction |
+| Maturity risk | Low | **Beta/API churn** | Low–Med | Low |
+| Idle cost | $7–25/mo always-on | **~$0 idle** | ~$0 idle | Fixed VM |
+| Ops burden | Lowest | Low | Medium | Highest |
+
+---
+
+## 7. Recommended architecture (delta from 9A §5.4)
+
+Adopt **A2 (Render Sandboxes) for the PoC and staging**, with **B held as the production
+hardening path** decided at the E2 gate:
+
+1. **Builder execution:** API-side orchestrator (existing job substrate) creates one sandbox
+   per build/edit job from a versioned template snapshot (preinstalled deps → fast cold starts);
+   uploads only the job's file ops; runs `npm ci --ignore-scripts` only when the manifest's
+   lockfile changed, then `tsc -b && vite build` + smoke check; downloads `dist` tarball;
+   terminates sandbox regardless of outcome. Network policy: registry-only egress during
+   install, **no egress** during build/test steps (allowlist per phase — prove in E2).
+2. **No builder service to operate** on Render: the Python SDK is called from the existing
+   API process, but *execution* happens inside the sandbox VM — the trusted-process
+   invariant (9A principle 3) holds: API holds no exec surface, sandbox holds no secrets,
+   no DB route (beta has no private networking — verified feature, not a gap here).
+3. **Artifacts** to object storage by content hash (§4); **sources** to Postgres blobs (9A §5.6);
+   **preview** from a separate-origin static host with signed URLs + strict CSP (§5).
+4. **Production gate:** if the E2 spike shows beta instability or allowlist enforcement
+   gaps, promote B (external workers) before any production builder traffic; A2 remains
+   valid for staging/PoC either way. Revisit at 9C exit, not before.
+
+## 8. Cost & capacity estimates — **ESTIMATES** (assumptions stated)
+
+Build-time model (from 9A spike, local warm-cache): `tsc+vite build` ≈ 4s; `npm ci` dominates
+cold builds. Planning assumption: **90s sandbox-alive per cold build, 30s warm (snapshot)**,
+avg CPU 0.6 during install-heavy phases. All figures ±2× until E2 measures on Render.
+
+Sandbox 1c-2g pricing: CPU $0.12/active-CPU-hr + RAM $0.038/hr provisioned.
+Per cold build ≈ 0.12×0.6×(90/3600) + 0.038×(90/3600) ≈ **$0.0026**; warm ≈ $0.001.
+
+| Concurrent builds | A2 Sandboxes (1c-2g) | A1 Worker Standard 1c-2g $25/mo | B Cloud Run Jobs (ESTIMATE) |
+|---|---|---|---|
+| 1 | ~$0.003/build pay-per-use; latency ~90s cold | Queue of 1: ~90s at 1 CPU (npm thrash risk) | ~$0.003–0.01/build, ~60–120s |
+| 5 | Parallel VMs; same per-build cost; latency unchanged | Shared 1 CPU: ~5–8 min for last to finish | Parallel; same per-build cost |
+| 10 | Parallel (limit 100/group Hobby); unchanged latency | ~15 min tail — interactive UX fails | Parallel; unchanged |
+| 20 | Parallel (limit 100/group Hobby); unchanged latency | Unusable interactively; needs 2c-4g $85 ×2 slots, still queued | Parallel; unchanged |
+
+Monthly at classroom scale (ESTIMATE: 30 builds/day avg, sandbox A2): ~900 builds × ~$0.002
+blended ≈ **$2/mo** + optional Pro workspace $25/mo if limits/features require.
+Object storage at 70KB/version: negligible (<$1/mo until ~50k versions).
+Worker-hosted A1 is cheaper only at trivial volume and fails the concurrency/egress
+requirements above 1–2 concurrent builds.
+
+## 9. Security threat model (builder-specific delta to 9A §6)
+
+| # | Threat | Mitigation in recommended design | Class |
+|---|---|---|---|
+| T1 | Malicious build/install scripts | Sandbox VM isolation; `--ignore-scripts`; template-owned configs; deps allowlist + pinned lockfile regenerated only inside sandbox | VERIFIED design; enforcement = E2 |
+| T2 | Egress abuse (exfiltration, mining, SSRF to metadata) | Sandbox outbound allowlist (registry-only in install phase; none in build phase — to be proven) | REQUIRES EXPERIMENT (docs claim allowlists; beta) |
+| T3 | Cross-tenant file/artifact access | Owner checks on all endpoints (existing pattern); sandbox receives only its job's files; signed preview URLs; published shares revocable | VERIFIED pattern |
+| T4 | Preview-origin attacks on Studio session | Separate origin; sandboxed iframe w/o `allow-same-origin`; CSP `connect-src 'none'`; no ASSET cookies on preview origin; postMessage origin-checked | VERIFIED design (9A §5.4.2) |
+| T5 | Resource exhaustion / cost runs | Per-job timeouts (sandbox runtime timeout), group concurrency caps, per-user 1 active job (existing), workspace size caps (9A §5.3) | PARTIAL (caps to implement) |
+| T6 | Supply-chain poisoning | Pinned template lockfile; allowlisted deps only; audit summary stored per build | PARTIAL |
+| T7 | Prompt-injected harmful apps | Existing denylist moderation on input+sources; publish gate deferred to 9E (classifier TODO) | PARTIAL (known weakness) |
+| T8 | Secrets in generated code | Agent context contains no platform secrets; source scan rejects token patterns at intake | PARTIAL |
+| T9 | Beta API churn (Sandboxes) | Isolate SDK calls behind one adapter module; B-path fallback decision at E2 gate | REQUIRES EXPERIMENT |
+
+## 10. Missing capabilities & dependencies
 
 | Capability | Status |
 |---|---|
-| Durable job rows, monotonic events, replay from any `seq` | VERIFIED |
-| Worker claim + lease (900 s) + heartbeat (30 s), lease-expiry re-claim, `recover_jobs()` on boot, `_reconcile_before_execution` (no double-generation) | VERIFIED |
-| SSE: keepalive pings, `stream_reconnect`, `Last-Event-ID` resume, client resume ×4 + `recoverFromJob`, idempotency keys, one-active-job constraint | VERIFIED |
-| **Cancellation** | **UNRESOLVED** — no cancel endpoint or worker-cancel check exists; a job runs to completion/failure once started |
-| Retry policy | PARTIAL — lease re-claim retries a crashed job (attempt_count), but there is no deliberate retry/backoff policy at the job level (provider-level backoff exists) |
-| Worker model | In-process daemon threads inside the API container — **not usable for builds** (M0 §14.4: the trusted API must never execute generated code) |
+| Job cancellation (stop button / timeout kill at API level) | **Missing** — constant only; must be built (API marks job, sandbox terminate called) |
+| Job-level retry/backoff policy for builds | **Missing** — lease-reclaim only; builder adds bounded policy |
+| Agent tools (read/write/patch/install/build/log) | **Missing** — design in 9A §5.7; tool transport = E1 |
+| Golden template + lockfile + snapshot | **Missing** — spike proves mechanics; snapshot build is 9B work |
+| Object storage for artifacts | **Missing** (vendor choice at 9B; keys abstracted from day one) |
+| Preview origin + signed URLs + error bridge | **Missing** — design §5; main-app headers also absent today (§1.2) |
+| App-version/file-blob schema | **Missing** — additive migration designed 9A §5.6; gated by Neon answers only for *production* |
+| Staging DB survival past 2027-01-14 | **Blocked decision** (R4 in M0.1 doc) |
+| Provider generation health (HTTP 400 since 9B-3) | **Blocked externally** — unrelated to infra choice; re-verify before 9C demos |
 
-Conclusion: the job/event/SSE substrate is reusable as-is for builder orchestration; the
-*executor* must move out of the API process.
+## 11. Implementation sequence (post-assessment; none started)
 
-### 1.4 Agent Core readiness (VERIFIED — M0 §7)
+1. **E2 spike (staging, disposable):** Python SDK sandbox create → upload template snapshot →
+   allowlist-egress `npm ci` → build → download dist → terminate; header/CSP check on a
+   preview path; record cold/warm timings + per-build cost. Gate for everything below.
+2. **E1 spike:** provider tool-calling vs JSON-envelope reliability (20-turn smoke).
+3. **9B skeleton:** additive migration (staging first), template in repo, builder adapter
+   (sandbox calls behind one module), build-only job type, artifact store (staging: filesystem
+   volume/object bucket per §4 decision), Code tab read-only + iframe preview behind `kind=app`.
+4. **9C agent create-flow** for the exact §7 PoC request; bounded repair loop; failure drills.
+5. **9D edits** (`apply_patch`, cancel endpoint, retry policy), **9E** publish/restore/GC,
+   **9F** hardening (classifier moderation, main-app CSP), **9G+** gated expansion (9A §9).
 
-The agent layer has no tools: no file read/write, no shell, no dependency install, no build,
-no test execution; zero `subprocess`/`exec` in the API. Tool transport is undecided
-(Phase 9A experiment E1: native OpenAI tool-calling vs JSON envelopes). Provider separation
-is model-name-only on one shared key/endpoint.
+## 12. GO / NO-GO
 
----
+**GO (conditional) for the E1/E2 spikes and the 9B skeleton on staging.** Rationale:
+isolation+egress requirements are satisfiable on Render via Sandboxes (documented,
+pay-per-use, no idle cost, no new service to operate); all other pieces reuse verified
+substrate; no production surface is touched.
 
-## 2. Architecture comparison
+**Conditions:** (1) E2 must prove outbound allowlist enforcement + beta stability on a
+disposable staging sandbox group before any user-triggered build; failure ⇒ fall back to
+Option B decision before proceeding. (2) No production builder traffic until the A2-vs-B
+gate is re-decided with spike data. (3) Staging-DB decision before 2027-01-14.
+(4) Migration-bearing production deploys still gated on Neon answers (M0.1 §6).
 
-### A. Entirely on Render
+**NO-GO for:** plain-worker builds in production (no egress control — §3.1);
+in-process builds in the API under any option; treating sandbox beta limits as contractual.
 
-Builder = a Render **background worker** (or private service) running a Node image; API
-dispatches signed jobs; builder pulls work, builds in ephemeral workspaces, uploads artifacts.
+## 13. Unresolved questions & experiments
 
-| Aspect | Assessment |
-|---|---|
-| Isolation | PARTIAL — separate service, separate image, **zero secrets in the builder** (achievable, enforced by us). But build process runs in the same container/namespace as the builder runtime: no kernel-level sandbox between generated `npm ci`/`tsc` and the builder process itself |
-| Egress | VERIFIED UNRESOLVED — no Render egress firewall exists; a malicious dependency's install script could reach arbitrary hosts during build. Mitigations are policy-by-construction (`--ignore-scripts`, lockfile, allowlist) |
-| Cost | Free tier: unusable (0.1 CPU, spin-down mid-build). Starter worker $7/mo is marginal for `npm ci`. Standard 1c/2 GB $25/mo is the realistic floor |
-| Latency | Worker on free/starter has no spin-down (workers always on) — actually **better** than web services for build latency |
-| Concurrency | 1 instance per worker service; a disk-backed service cannot scale beyond 1; queue depth bounded by build time |
-| Storage/preview | No object storage; disks only on paid plans and force single-instance; preview hosting would need a second static web service or path on the builder (free web service spins down) |
-| Ops | Lowest: same vendor, same CI patterns, same deploy model |
-| Verdict | **Feasible for PoC/staging; inadequate enforcement for untrusted production builds** |
-
-### B. Render control plane + external isolated build workers (RECOMMENDED)
-
-Keep web/API/DB on Render; run the builder on infrastructure that provides real isolation
-and egress control. Candidates: Fly.io (per-build VMs/microVMs, egress policies), Cloudflare
-Workers/Containers, Google Cloud Run jobs (per-execution containers, no inbound by default),
-or a small self-managed VM with Firecracker/gVisor + network policy.
-
-| Aspect | Assessment |
-|---|---|
-| Isolation | Strong — per-job VM/microVM or gVisor sandbox; build cannot see builder runtime |
-| Egress | Enforceable — VPC/firewall/allowlist per provider (e.g., Cloud Run VPC egress, Fly egress rules) — specifics REQUIRES EXPERIMENT per provider |
-| Cost | Cloud Run: ~free at classroom scale (scale-to-zero, seconds-per-build CPU billing); Fly: ~$2–5/mo shared VM; both cheaper than a Render Standard worker |
-| Latency | Cloud Run cold start ~seconds; acceptable vs 1-min Render web spin-down |
-| Complexity | Highest of the three: cross-cloud auth (signed job tokens), artifact upload path, a second deploy pipeline |
-| Verdict | **Best security-per-dollar once builds are untrusted; right target after PoC** |
-
-### C. Dedicated isolated builder infrastructure
-
-A small always-on VM (or k8s node) with Firecracker/gVisor, egress NetworkPolicy, object
-storage, and a static preview server. Full control, full responsibility: patching, capacity,
-monitoring. Over-provisioned for current scale (tens of builds/day); revisit if provider
-limits bite or data-residency requires it.
-
-### Comparison summary
-
-| Criterion | A: all-Render | B: Render + external builder | C: dedicated |
+| # | Question | Class | Resolution path |
 |---|---|---|---|
-| Build isolation | Medium (service boundary only) | High (per-job VM/sandbox) | High |
-| Egress enforcement | None available | Yes (provider-dependent) | Yes |
-| Secrets safety | VERIFIED achievable (builder with no DB/AI secrets) | Same | Same |
-| Cost at current scale | $7–32/mo | ~$0–10/mo | $20–40/mo |
-| Latency | Good (workers don't spin down) | Good | Best |
-| Ops burden | Lowest | Medium | Highest |
-| Time to first PoC | Fastest | Medium | Slowest |
-| Suits untrusted prod builds | **No** | **Yes** | Yes |
+| Q1 | Neon vendor/plan/backup/PITR/pooling (§2) | UNKNOWN | Owner metadata (10 min, Neon console) |
+| Q2 | Sandbox outbound allowlist actually enforced? Phase-dephaseable (install-only egress)? | REQUIRES EXPERIMENT | E2 spike with egress probes |
+| Q3 | Sandbox cold-start + snapshot-restore latency/cost on Render? | REQUIRES EXPERIMENT | E2 timings (replace §8 estimates) |
+| Q4 | Beta API stability/limits for our workload (100/group Hobby; timeouts; SDK ergonomics in FastAPI workers) | REQUIRES EXPERIMENT | E2 + SDK adapter design |
+| Q5 | Provider native tool-calling vs JSON envelopes | REQUIRES EXPERIMENT | E1 smoke suite |
+| Q6 | Object-storage vendor + preview hostname/TLS provisioning | PARTIAL | Decide at 9B; Render static site vs external bucket behind preview host |
+| Q7 | Provider HTTP 400 root cause (9B-3) — quota/model/config? | UNKNOWN (external) | Owner provider dashboard; re-run generation probe |
 
----
-
-## 3. Recommended architecture
-
-**Phased: start with A, graduate to B. Rationale:**
-
-1. **A unblocks the mechanics cheaply and immediately.** Phase 9A's PoC spike showed
-   `npm ci` + `tsc` + `vite build` in ~3.5 s warm on modest hardware; the real unknowns
-   (provider tool-calling reliability E1, multi-file generation success E3, install caching
-   E5) are cheaper to answer on a $7 Render worker than anywhere else. The builder holds no
-   secrets regardless of where it runs, so the PoC's blast radius is one ephemeral workspace.
-2. **B is the production gate, and the assessment now has evidence for why.** Render
-   verifiably offers no egress control (§1.2), and free/starter CPU makes npm installs slow.
-   The moment builds execute model-authored dependencies at classroom scale, builds must run
-   where egress can be enforced (B). The `artifact_key` + signed-job design from Phase 9A §5.4
-   makes this a swap of the executor, not a redesign — the API contract (POST signed jobs,
-   upload artifact, return report) is provider-neutral.
-3. **C is deferred** with explicit triggers: sustained >20 concurrent builds, data-residency
-   requirements, or a provider-egress gap.
-
-Target end-state (B): API stays the only secret-holder and job orchestrator; external
-builder pulls signed jobs (10-min HMAC expiry), builds in a fresh sandbox with registry-only
-egress, uploads `dist` tarball to object storage (S3/R2), returns a structured build report;
-preview is a separate origin serving signed-URL bundles; Render disks are not involved.
-
----
-
-## 4. Security threat model (extends Phase 9A §6 with verified evidence)
-
-| # | Threat | Status of mitigation today |
-|---|---|---|
-| T1 | Malicious build executes beside secrets | MITIGATED BY DESIGN — builder holds no DB/AI/user secrets; API gains no exec surface (VERIFIED zero `subprocess` in API today) |
-| T2 | Preview JS attacks Studio origin (token theft) | Mitigation designed (9A §5.4.2): separate origin, iframe `sandbox` w/o `allow-same-origin`, CSP `connect-src 'none'`, signed 1-h URLs. NOT IMPLEMENTED. Current `next.config.ts` has no CSP at all (M0 S2) |
-| T3 | **Build-time network egress (exfiltration, mining, SSRF)** | **VERIFIED UNRESOLVED on Render** — no egress-control product exists in Render docs. Policy-by-construction only (`npm ci --ignore-scripts`, pinned lockfile, dependency allowlist). Production gate = architecture B. REQUIRES EXPERIMENT: verify chosen B-provider's egress enforcement |
-| T4 | Resource exhaustion (fork bombs, infinite loops, huge builds) | PARTIAL — design exists (time/CPU/mem caps, queue concurrency 2, per-user in-flight=1); nothing implemented; free-tier 0.1 CPU makes caps doubly necessary |
-| T5 | Cross-tenant access to files/builds | Mitigated pattern exists (owner checks everywhere, VERIFIED); builder receives only the job's manifest; signed per-owner URLs designed, not implemented |
-| T6 | Supply-chain poisoning via npm | PARTIAL — pinned template lockfile + allowlist designed; `npm audit` per build designed; registry compromise remains industry-residual |
-| T7 | Prompt injection → harmful app content | PARTIAL — denylist moderation exists (weak, VERIFIED); classifier moderation deferred to 9F; preview-origin isolation bounds blast radius |
-| T8 | Secrets leaking into generated apps | Low by design (agent context has no secrets; v1 apps get no secret channel); source scanning designed, not implemented |
-| T9 | Preview URL sharing leaks private projects | Designed: 1-h owner-bound HMAC URLs; revocable share tokens. Not implemented |
-| T10 (new) | Builder worker impersonation / job forgery | Requires signed job payloads with short expiry + TLS; designed (9A §5.4.1), must be implemented from day one of B |
-
----
-
-## 5. Cost and capacity estimates (ESTIMATES — not verified by execution)
-
-Build profile from the Phase 9A local spike: warm build ≈ 3.5 s wall on a laptop CPU; `npm ci`
-dominates cold (≈19 s warm-cache). Assume pessimistically **30–90 s total per build** on a
-1-CPU cloud instance including cold installs and upload. Classroom scale today: tens of
-builds/day; concurrency need is low.
-
-### Option A sizing (Render)
-
-| Concurrent builds | Sizing | Monthly cost (ESTIMATE) | Notes |
-|---|---|---|---|
-| 1 | 1× Standard worker (1c/2 GB) | **$25** | queue ≤ a few minutes |
-| 5 | 1× Standard + queue (concurrency 2–3 in-process) or 2× Standard | **$25–50** | single instance caps at ~2–3 parallel builds comfortably |
-| 10 | 2–3× Standard workers (scale by instances; no disk attached) | **$50–75** | |
-| 20 | 4× Standard, or 2× Pro (2c/4 GB) | **$100–170** | + artifact storage needs solving (no object storage on Render) |
-
-Add $0.25/GB/mo if a disk is used for artifacts — but a disk forces single-instance, so it
-conflicts with >1 concurrency; another reason A caps out.
-
-### Option B sizing (ESTIMATE, Cloud Run jobs as reference)
-
-| Concurrent builds | Sizing | Monthly cost (ESTIMATE) |
-|---|---|---|
-| 1 | scale-to-zero jobs, 1 vCPU/2 GB, ~60 s/build | ~$0–2 (plus object storage cents) |
-| 5 | same, burst | ~$2–5 |
-| 10 | burst + concurrency 5 | ~$5–12 |
-| 20 | max-instances ~10 | ~$12–25 |
-
-Plus object storage: ~70 KB gzip bundle + ≤2 MB sources per version; even 10k versions ≈
-a few GB ≈ <$1/mo (S3/R2 ESTIMATE). Option C (dedicated VM with Firecracker): $20–40/mo
-anywhere in 1–20 range, idle capacity wasted below ~10.
-
-**Conclusion:** at every scale in range, B is equal or cheaper than A while being strictly
-more secure; A's advantage is implementation speed, not cost.
-
----
-
-## 6. Missing capabilities and dependencies
-
-| # | Missing | Blocks | Dependency |
-|---|---|---|---|
-| 1 | Builder service/executor anywhere | All | Phase 9B |
-| 2 | Agent file tools (`list/read/write/patch/set_dependencies/build/log`) | Create/edit flows | E1 tool-transport experiment |
-| 3 | Golden Vite+React+TS template with pinned lockfile | Builds | — |
-| 4 | Additive migration (`kind`, `studio_app_versions`, `studio_app_files`) | Persistence | M0.1 Strategy A first (safe deploy path) |
-| 5 | Object storage account + `artifact_key` store/load | Version restore, previews | Provider choice (S3 vs R2) |
-| 6 | Separate preview origin + TLS + sandbox/CSP + signed URLs | Safe preview | Domain control (owner); CSP headers (§4 T2) |
-| 7 | Job **cancellation** endpoint + worker cancel-check (§1.3 gap) | UX + stuck-job recovery | Small API/worker change |
-| 8 | Egress enforcement (T3) | Production builds | Architecture B + provider experiment |
-| 9 | Provider separation (Studio vs Companion key/endpoint) | Cost/blast-radius isolation | Owner decision + config change |
-| 10 | Production deployment safety (M0.1 Strategy A) + Neon backup confirmation | *Any* production deploy of builder work | Owner authorization |
-| 11 | Staging DB expiry decision (2027-01-14) | Staging acceptance of builder work | Owner decision |
-
-## 7. Implementation sequence (extends Phase 9A §9 / M0 §21.3; nothing starts without its gate)
-
-1. **Gate:** M0.1 Strategy A executed (owner authorization) — deployment safety first.
-2. **9B experiments (no prod impact, local/staging only):** E1 tool transport, E2 cold/warm
-   build timing on candidate executors (Render Standard worker vs Cloud Run job), E5 install
-   caching (npm ci vs cached store). These decide A-vs-B timing with data instead of estimates.
-3. **9B:** template + additive migration + builder skeleton (A) behind
-   `STUDIO_BUILDER_ENABLED=false` by default; signed jobs; artifact store abstraction against
-   local disk, S3-ready.
-4. **9C:** agent create-flow; read-only Code tab; sandboxed iframe preview with CSP.
-5. **9D:** conversational edits; cancellation (§6.7); repair-loop hardening.
-6. **9E:** versions/restore; publish-for-apps; object storage in production path.
-7. **Graduation to B:** swap executor to external isolated builder when builds become
-   production traffic — triggered by E2/E3 results, before 9F.
-8. **9F:** hardening — egress enforcement (B), classifier moderation, cold-start tuning.
-
-## 8. GO / NO-GO decision
-
-**GO for Phase 9B (builder skeleton + experiments), under the same conditions as the M0.1
-GO, plus:**
-
-1. M0.1 Strategy A remains a hard prerequisite for anything deployed beyond local/staging;
-   it has **not** been executed and requires separate owner authorization.
-2. The builder must hold **zero secrets** from its first line of code (enforced in code
-   review and by its Docker image).
-3. Builds stay policy-by-construction only (`--ignore-scripts`, lockfile, allowlist) until
-   architecture B provides enforced egress — production-facing builder execution is **NO-GO**
-   until then.
-4. Preview-origin work (domain, CSP, sandbox) requires owner involvement on DNS; do not
-   assume the `assetaihub.ir` zone allows a new subdomain — UNKNOWN until asked.
-
-**NO-GO for:** provisioning any infrastructure now; any production deploy; executing
-Strategy A as part of this phase; UI redesign or Builder implementation (this phase is
-assessment only).
-
-## 9. Unresolved questions and required experiments
-
-| # | Question | Class | Experiment |
-|---|---|---|---|
-| Q1 | Can the chosen B-provider enforce registry-only egress for build containers? | REQUIRES EXPERIMENT | Deploy a canary build job on Cloud Run/Fly; attempt non-registry egress; verify block |
-| Q2 | Real cold/warm build time on 0.5–1 vCPU cloud instances | REQUIRES EXPERIMENT | E2: 10 cold/warm builds each on Render Standard and one B candidate |
-| Q3 | npm install strategy: `npm ci` per job vs shared cache volume | REQUIRES EXPERIMENT | E5: time both (note: Render disks force single-instance; cache volume favors B providers) |
-| Q4 | Provider tool-calling reliability (native tools vs JSON envelopes) | REQUIRES EXPERIMENT | E1: 20 tool-call turns across create/edit/repair |
-| Q5 | Multi-file generation success rate + token cost across 8 families | REQUIRES EXPERIMENT | E3: 2 prompts/family through agent v0 |
-| Q6 | Production DB (Neon): plan, backups, PITR, connection limits | UNKNOWN | Owner reads Neon dashboard metadata (no credentials shared with me); document in a follow-up |
-| Q7 | DNS control for a separate preview subdomain (`preview.assetaihub.ir` or a second domain) | UNKNOWN | Owner confirms DNS provider access and wildcard TLS feasibility |
-| Q8 | Render free instance-hours math with a fourth service (750 h/mo/workspace cap shared) | PARTIAL | Calculate at provisioning time; trivially fine for one small always-on worker ($7 plan is unaffected by hour caps, but free services share the pool) |
-| Q9 | Iframe sandbox + `postMessage` error bridge across browsers | REQUIRES EXPERIMENT | E4 per Phase 9A |
-| Q10 | Staging-DB fate (upgrade vs rebuild) before 2027-01-14 | REQUIRES ACTION | Owner decision |
-
-## 10. Evidence index
-
-- Render API (read-only, 2026-12-19): services, deploys, custom-domains, postgres, owners,
-  projects — as recorded in M0 §11 and re-verified in M0.1 §1.
-- Render docs (fetched 2026-12-19): `/docs/free` (spin-down, 750 h, no disks on free),
-  `/docs/compute-plans.md` (CPU/RAM tiers), `/docs/disks` (paid-only, single-instance limit,
-  no zero-downtime), `/docs/private-services` (inbound topology only; **no egress control
-  documented**), `/pricing` ($7/$25/$85 tiers, $0.25/GB disk).
-- Code: `studio_job_service.py` (leases/heartbeat/recovery/replay; no cancellation),
-  `studio.py` (SSE/resume), zero-exec grep, `next.config.ts` (no CSP).
-- Phase 9A §11 spike: 3.5 s warm build, 69 KB gzip bundle.
-- M0/M0.1: CI evidence (524724f API failure; 5076fd8 green), topology, risks.
+**Evidence index:** Render API (services: branch/autoDeploy/plan/live deploy for both;
+Postgres list: free + expiry 2027-01-14T20:22:03Z — read-only, no env values);
+official docs fetched 2026-12-20 (`/docs/free`, `/docs/compute-plans.md`, `/docs/disks.md`,
+`/docs/sandboxes.md`, `/pricing.md` incl. sandbox/worker/Postgres pricing tables);
+code greps (zero `subprocess` in API; no cancel function in job service); live header
+fetch (prod: CSP/XFO/XCTO absent; staging: cold-start timeout); 9A spike measurements;
+Phase 9B-3 staging evidence. No writes to any system; only this document changed.
