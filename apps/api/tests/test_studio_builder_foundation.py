@@ -266,8 +266,13 @@ def test_mock_executor_source_has_no_execution_primitives():
     root = pathlib.Path(__file__).parent.parent / "app" / "services" / "builder"
     for path in root.glob("*.py"):
         source = path.read_text(encoding="utf-8")
-        for needle in ("subprocess", "os.system", "Popen(", "eval(", "exec("):
+        # Local execution primitives are forbidden everywhere in the package.
+        for needle in ("subprocess", "os.system", "Popen(", "eval("):
             assert needle not in source, f"{needle} found in {path.name}"
+        # Bare exec( is forbidden outside the sandbox adapter, whose whole
+        # purpose is calling exec() on the *remote sandbox* client.
+        if path.name != "sandbox_executor.py":
+            assert "exec(" not in source, f"exec( found in {path.name}"
 
 
 def test_mock_executor_build_is_deterministic_and_side_effect_free():

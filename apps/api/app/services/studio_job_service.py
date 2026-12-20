@@ -247,6 +247,47 @@ def create_or_get_job(
     return job, True
 
 
+def cancel_job(db: Session, job_id: str, user: User) -> StudioJob:
+    """Cancel a job that has not started yet (Phase 9C-3 cancellation design).
+
+    Only QUEUED jobs can be cancelled: the transition is a compare-and-swap
+    on status so a racing claim either wins first (cancel then 409s) or the
+    cancel wins and the claim can never take the job. Running jobs are not
+    cancellable in this phase — executor termination for running builds is
+    9C-3b work; terminal jobs are immutable (409).
+    """
+    job = _job_or_404(db, job_id, user)
+    if job.status != QUEUED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only a queued job can be cancelled in this phase",
+        )
+    now = _utcnow()
+    result = db.execute(
+        update(StudioJob)
+        .where(StudioJob.id == job_id, StudioJob.status == QUEUED)
+        .values(
+            status=CANCELLED,
+            active_key=None,
+            completed_at=now,
+            lease_owner=None,
+            lease_expires_at=None,
+            updated_at=now,
+        )
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only a queued job can be cancelled in this phase",
+        )
+    append_event(db, job_id, "status", {"stage": "cancelled", "text": "Job cancelled before it started."})
+    append_event(db, job_id, "done", {})
+    db.commit()
+    db.refresh(job)
+    return job
+
+
 def _claim_job(db: Session, job_id: str, worker_id: str) -> StudioJob | None:
     now = _utcnow()
     lease_until = now + timedelta(seconds=settings.studio_job_lease_seconds)

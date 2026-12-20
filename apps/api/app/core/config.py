@@ -90,6 +90,13 @@ class Settings(BaseSettings):
     # "sandbox" (Render Sandboxes) is reserved for 9C-2 and fails closed.
     studio_builder_enabled: bool = True
     studio_builder_executor: str = "mock"
+    # Phase 9C-3: real agent ("llm") vs deterministic stub ("stub", default).
+    studio_builder_agent: str = "stub"
+    # Phase 9C-3 safety gate: sandbox execution stays DISABLED until the E1
+    # live Render verification and E2 provider probe pass (see 9C-2 report).
+    studio_builder_sandbox_enabled: bool = False
+    # Local artifact store root for built bundles; empty = system temp dir.
+    studio_builder_artifact_dir: str = ""
 
     # --- Login rate limiting (failed attempts per window) ---
     login_rate_limit: int = 10
@@ -353,7 +360,11 @@ class Settings(BaseSettings):
                 pass
         if disable_thinking or self.ai_disable_thinking:
             kwargs = dict(body.get("chat_template_kwargs") or {})
-            kwargs.setdefault("thinking", False)
+            # Documented knob for the deployed NVIDIA-hosted Nemotron family
+            # is enable_thinking (Phase 9C-2 E2 evidence); providers ignoring
+            # unknown chat_template_kwargs keys tolerate either spelling, but
+            # only enable_thinking actually suppresses reasoning where supported.
+            kwargs.setdefault("enable_thinking", False)
             body["chat_template_kwargs"] = kwargs
         return body
 

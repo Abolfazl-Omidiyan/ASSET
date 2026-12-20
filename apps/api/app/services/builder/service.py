@@ -159,7 +159,8 @@ def _error_outcome(db, project, message, code, user_text):
 
 
 def execute_app_job(
-    db: Session, job: StudioJob, project: StudioProject, owner: User, text: str
+    db: Session, job: StudioJob, project: StudioProject, owner: User, text: str,
+    agent=None, artifact_store=None,
 ) -> BuilderJobOutcome:
     """Build (or rebuild) the app for one job. Persists a version only on success."""
     existing = _already_built(db, job)
@@ -192,7 +193,28 @@ def execute_app_job(
     except BuilderError as exc:
         return _error_outcome(db, project, "The saved application files are incomplete. Please start a new project.", exc.code, text)
 
-    files = _stub_file_set(base_files, text)
+    # Agent selection: explicit injection (tests) > settings ("llm") > stub.
+    agent_result = None
+    if agent is None and (settings.studio_builder_agent or "stub").strip().lower() == "llm":
+        from app.services.builder.agent import BuilderAgent
+
+        agent = BuilderAgent()
+    if agent is not None:
+        try:
+            agent_result = agent.run(
+                base_files=base_files, user_text=text,
+                job_id=job.id, project_id=project.id, owner_id=owner.id,
+            )
+            files = agent_result.files
+        except BuilderError as exc:
+            message = {
+                "build_failed": "The application could not be built successfully. Please rephrase the request.",
+                "provider_invalid_response": "The AI provider returned an invalid response. Please try again.",
+                "builder_unavailable": "The application builder is unavailable right now. Please try again later.",
+            }.get(exc.code, "The application could not be built. Please try again.")
+            return _error_outcome(db, project, message, exc.code, text)
+    else:
+        files = _stub_file_set(base_files, text)
     try:
         manifest = validate_files(files)
     except BuilderError as exc:
@@ -218,7 +240,17 @@ def execute_app_job(
         files=files,
         dependencies=dict(TEMPLATE_DEPENDENCIES),
     )
-    result = executor.execute(request)
+    # Reuse the agent's verified build when the final files are unchanged
+    # since its successful run_build (avoids a duplicate identical build).
+    manifest_hash = json.dumps(manifest, sort_keys=True)
+    if (
+        agent_result is not None
+        and agent_result.final_build is not None
+        and agent_result.build_manifest_hash == manifest_hash
+    ):
+        result = agent_result.final_build
+    else:
+        result = executor.execute(request)
     plan = {
         "title": project.title,
         "module_type": "app",
@@ -240,6 +272,14 @@ def execute_app_job(
         outcome.files = sorted(files)
         outcome.build = {"status": "failed", "error_code": result.error_code, "executor": result.executor}
         return outcome
+
+    # Persist the built artifact bytes (content-addressed store) before the
+    # version row references them.
+    if result.artifact_bytes:
+        from app.services.builder.storage import get_artifact_store
+
+        store = artifact_store or get_artifact_store(settings.studio_builder_artifact_dir or None)
+        store.put(result.artifact_bytes)
 
     # Persist blobs (dedup by hash, owner-scoped rows) + version + pointer atomically.
     for content in files.values():

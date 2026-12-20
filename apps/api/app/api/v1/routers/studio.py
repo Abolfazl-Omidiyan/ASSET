@@ -376,6 +376,15 @@ def get_active_project_job(
     return studio_job_service.active_job(db, project_id, user)
 
 
+@router.post("/jobs/{job_id}/cancel", response_model=StudioJobOut)
+def cancel_project_job(
+    job_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StudioJobOut:
+    return studio_job_service.cancel_job(db, job_id, user)
+
+
 @router.get("/jobs/{job_id}", response_model=StudioJobOut)
 def get_job(
     job_id: str,

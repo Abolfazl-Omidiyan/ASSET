@@ -46,6 +46,7 @@ class BuildRequest:
 class BuildOutcome:
     ok: bool
     artifact_key: str | None = None
+    artifact_bytes: bytes | None = None
     logs: str = ""
     errors: list[str] = field(default_factory=list)
     error_code: str | None = None

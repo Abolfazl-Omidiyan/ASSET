@@ -92,6 +92,7 @@ class BaseExecutor:
 
             return BuildOutcome(
                 ok=True, artifact_key=hashlib.sha256(artifact).hexdigest(),
+                artifact_bytes=artifact,
                 logs="\n".join(logs), smoke_checks=checks,
                 duration_ms=int((time.monotonic() - started) * 1000),
                 executor=self.name,
@@ -101,12 +102,26 @@ class BaseExecutor:
 
 
 def get_executor() -> BuildExecutor:
-    """Resolve the configured executor. Unknown/unavailable fails closed."""
+    """Resolve the configured executor. Unknown/unavailable fails closed.
+
+    "sandbox" additionally requires the explicit
+    ``studio_builder_sandbox_enabled`` gate (E1 live verification + E2 probe),
+    so real sandboxed execution cannot be switched on by accident.
+    """
     kind = (settings.studio_builder_executor or "mock").strip().lower()
     if kind == "mock":
         from app.services.builder.mock_executor import MockExecutor
 
         return MockExecutor()
+    if kind == "sandbox":
+        if not settings.studio_builder_sandbox_enabled:
+            raise BuilderError(
+                ERR_BUILDER_UNAVAILABLE,
+                "Sandbox builder is disabled pending E1/E2 verification gates.",
+            )
+        from app.services.builder.sandbox_executor import SandboxExecutor
+
+        return SandboxExecutor()
     raise BuilderError(
         ERR_BUILDER_UNAVAILABLE,
         f"Builder executor {kind!r} is not available in this milestone.",
