@@ -53,17 +53,24 @@ jobs:
           ls dist/assets/*.js >/dev/null && echo SMOKE_JS_OK
           sha256sum dist/assets/*.js | head -3
 
-      - name: Deny-all rebuild in network namespace (offline from cache)
+      - name: Deny-all rebuild (iptables DROP + offline from cache)
         working-directory: ${{ runner.temp }}/app
         run: |
-          echo "== inside netns: external network must be unreachable =="
-          unshare -rn bash -c 'ip link set lo up; curl -sS -m 5 -o /dev/null -w "%{http_code}" https://registry.npmjs.org/react && echo NETNS_UNEXPECTED_OK || echo NETNS_DENIED_OK'
+          trap 'sudo iptables -F OUTPUT || true' EXIT
+          sudo iptables -F OUTPUT || true
+          sudo iptables -A OUTPUT -o lo -j ACCEPT
+          sudo iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+          sudo iptables -A OUTPUT -j DROP
+          echo "== deny-all: registry must be unreachable =="
+          if curl -sS -m 5 -o /dev/null https://registry.npmjs.org/react; then echo DENYALL_UNEXPECTED_OK; exit 1; else echo DENYALL_BLOCKED_OK; fi
           echo "== offline rebuild with zero network (cache-seeded) =="
-          time unshare -rn bash -c 'ip link set lo up; npm ci --offline --ignore-scripts --no-audit --no-fund && npm run build' && echo OFFLINE_BUILD_OK || echo OFFLINE_BUILD_FAILED
+          time npm ci --offline --ignore-scripts --no-audit --no-fund && npm run build && echo OFFLINE_BUILD_OK || { echo OFFLINE_BUILD_FAILED; exit 1; }
 
       - name: Egress allowlist probes (iptables, registry-only) LAST STEP
+        if: always()
         working-directory: ${{ runner.temp }}/app
         run: |
+          trap 'sudo iptables -F OUTPUT || true' EXIT
           set +e
           NS=$(awk '/nameserver/{print $2; exit}' /etc/resolv.conf)
           echo "resolver: $NS"
