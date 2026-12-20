@@ -246,3 +246,78 @@ print(json.dumps(data["choices"][0]["message"].get("tool_calls"), indent=1)[:400
 9A spike build measurements (local). No sandbox was created, no resource provisioned,
 no code/config changed. Stopped after reporting — real executor implementation
 awaits the §1.3 owner action and separate authorization.
+
+---
+
+## 7. Addendum — 2026-12-20 execution results (Phase 9C-2A, free method)
+
+Owner direction: no paid provisioning (no money available). Two substitutions were
+authorized in-session: (E1) a **free ephemeral GitHub Actions runner** as the isolated
+execution environment, with egress enforced by explicit `iptables` rules (the runner
+blocks unprivileged user namespaces — `unshare -rn` fails with `uid_map: Operation not
+permitted`, measured run 50619217819 — so netns deny-all was replaced by iptables DROP,
+same semantics); (E2) docs-based assessment + ready-to-run owner probe (no key access).
+
+### 7.1 E1 substitute — EXECUTED, PASS (run 50620970605, branch `exp/9c2-e1` @ `352e40c`)
+
+Environment: GitHub-hosted Ubuntu runner (Node v24.24.0), workflow
+`.github/workflows/e1-sandbox-experiment.yml`, reference app = the 9A spike
+(`experiments/e1-app/`). **0 Render Sandboxes created; $0.00 spent;** runner VM
+destroyed by GitHub at job end (cleanup by construction) + iptables flushed via trap.
+
+| # | Test (brief mapping) | Result | Evidence (job log) |
+|---|---|---|---|
+| 1 | Baseline open egress | PASS | `example.com 200`, `registry 200` before restrictions |
+| 2 | Install (registry reachable) | PASS | `npm ci --ignore-scripts`: "added 28 packages in 3s" |
+| 3 | Production build (open) | PASS | `✓ built in 229ms`; `SMOKE_INDEX_OK`, `SMOKE_JS_OK`; `dist/assets` listed |
+| 4 | Egress allowlist (registry-only) | **PASS** | Registry `200`; `example.com`/`api.github.com`/`169.254.169.254` metadata all **BLOCKED_OK** (curl failures under DROP-after-allow rules) |
+| 5 | Deny-all | **PASS** | `DENYALL_BLOCKED_OK` — registry unreachable with OUTPUT DROP (loopback+established only) |
+| 6 | Offline build under deny-all | **PASS** | `npm ci --offline` + `npm run build` → `OFFLINE_BUILD_OK`, `✓ built in 142ms`, step wall 7s |
+| 7 | Cleanup verification | PASS | Ephemeral runner terminated by platform; in-job `trap … iptables -F OUTPUT` flushed rules; no leftover processes possible post-job |
+
+What this proves: a real React+Vite+TS app installs and builds in an isolated ephemeral
+Linux environment under (a) working registry-only egress, (b) total egress denial with
+cache-seeded offline rebuild — the exact semantics the 9C-3 SandboxExecutor needs
+(allow-list install → denied build/test → artifact out). What it does **not** prove:
+Render Sandbox provider behaviour itself (creation, snapshot restore, port URLs,
+provider-side allowlist enforcement) — that remains blocked on the §1.3 payment action,
+now with a priced, scripted, <15-minute rerun path (`e1_sandbox.py` + this workflow as
+the template). **E1 verdict: GO for 9C-3 design on these semantics; live Sandbox
+verification still REQUIRES the payment-method owner action.**
+
+### 7.2 E2 — tool calling: BLOCKED (owner execution required), instructions ready
+
+Not executed by the agent (would require reading the NVIDIA API key — forbidden).
+Docs verification (2026-12-20, §2): **Function Calling Supported, Structured Output
+Supported** for `nvidia/nemotron-3.5-super-vl-120b-a12b`; thinking knob is
+`enable_thinking`. To complete E2, the owner runs, in their own shell:
+
+```bash
+pip install --user httpx   # or use stdlib-only probe in §6.2 (no install needed)
+export NVIDIA_API_KEY=...   # owner's key, never shared with the agent
+python e2_probe.py          # script in §6.2 above, extended per its comments
+```
+
+and returns only the sanitized stdout (latencies, `usage`, tool-call JSON snippets).
+Expected measurements when run: native tool-call round-trip success/shape, multi-step
+file creation over ≤6 rounds, edit preservation diff, malformed-response behaviour,
+tokens + wall time per call. Until that evidence exists, E2 acceptance
+("real provider tool-call round trip demonstrated") is **NOT claimed**.
+
+### 7.3 Updated GO/NO-GO for Phase 9C-3
+
+- **GO** to implement `SandboxExecutor` against the documented SDK behind the 9C-1
+  Protocol (mock stays default; sandbox fails closed until enabled), including:
+  allow-list-only network policy (registry during install, deny during build/smoke),
+  snapshot-cached `node_modules`, `enable_thinking` alignment, structured
+  provider-error logging. The GitHub-runner evidence de-risks build semantics.
+- **NO-GO** for enabling the sandbox executor on any live traffic until (a) payment
+  method added + E1 live rerun passes on Render itself, and (b) E2 probe evidence
+  returned. Both are owner actions costing $0 now (card on file only gates metering).
+
+### 7.4 Cost record for this phase
+
+$0.00. No Render sandboxes provisioned (creation refused pre-provisioning; verified
+`list()` = 0 before and after). GitHub Actions run consumed free-tier minutes only
+(2 experiment runs, ~1 min each). Local WSL2 was evaluated and rejected (virtualization
+disabled in firmware — enabling it is an owner/BIOS action, not attempted).
