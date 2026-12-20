@@ -1,202 +1,199 @@
-# ASSET — M0.1 Deployment Safety Decision
+# ASSET — M0.1: Deployment Topology & Branch Safety
 
-**Date:** 2026-12-19 · **Author:** Principal DevOps Engineer (M0.1)
-**Scope:** Read-only assessment and this document. No pushes, merges, Render setting
-changes, deployments, migrations or code changes were made. Render environment variable
-values were never read. Evidence: local Git (`git verify` commands cited), GitHub API
-(workflow runs, job logs), Render API (services, deploys) — all read-only, 2026-12-19.
-
-**Classification:** VERIFIED · PARTIAL · UNKNOWN · REQUIRES ACTION.
+**Date:** 2026-12-20 (supersedes the 2026-12-19 version at commit `4a2c78f`;
+that version remains in Git history. Three of its load-bearing facts have since
+changed — Strategy A was executed, PR #6 was merged, staging moved — see §8.)
+**Author:** Principal DevOps Engineer (M0.1 re-verification)
+**Scope:** READ-ONLY assessment and this document. No push, merge, cherry-pick, rebase,
+reset, branch switch for deployment, Render setting change, deploy, migration, database
+change, or application-code change was made. No `.env` or credential/environment values
+were read (GitHub/Render APIs used read-only; tokens held in-process, never printed).
+`apps/web/AGENTS.md` verified unmodified. Working tree preserved (two pre-existing
+untracked docs from Phase 9B-2/9B-3 remain untouched).
+**Classification:** VERIFIED · PARTIAL · UNKNOWN · REQUIRES ACTION
 
 ---
 
-## 1. Verified Git and deployment topology
+## 1. Verified current Git topology (2026-12-20, live)
 
-### 1.1 Git state (VERIFIED)
-
-| Ref | Points at | Contains |
+| Ref | SHA | Notes |
 |---|---|---|
-| local `feature/ai-studio-projects-foundation` | `2e73095` | …→ `c88d180` → `93ca9bc` → `cd26eef` → `ce35f18` → `2e73095` |
-| remote `feature/ai-studio-projects-foundation` | `524724f` | merge of `cb7d326` + `d215c84` (old `master`) |
-| `master` (local = remote) | `5076fd8` | …→ `c88d180` → merge chain `ab941d6`/`0ebc7d0`/`5076fd8` |
-| `docs/engineering-handover` | remote `ce35f18` | local is **1 ahead** (`2e73095`, unpushed — Milestone M0 forbade push) |
-| Working tree | clean except nothing | `git status` clean after the docs commit |
+| local `feature/ai-studio-projects-foundation` (HEAD) | `fdf2106` | Working tree clean except two untracked docs (9B-2, 9B-3) |
+| `github/integration/phase8h-9b` | `fdf2106` | Identical tip to local feature |
+| `github/docs/engineering-handover` | `fdf2106` | Same tip again — all local work is remote-backed |
+| `github/master` (= `github/HEAD`) | `da08fbe` | PR #6 merge commit (2026-12-20, Phase 9B-3) |
+| local `master` | `5076fd8` | **Stale** — behind remote by 8 (the PR #6 merge + its 7 commits); harmless, nothing tracks local |
+| `github/feature/ai-studio-projects-foundation` | `524724f` | Stale; **no Render service tracks this branch any more** |
+| `github/release/phase-2b-rc1` | `efa1a7f` | Unrelated line; untouched |
 
-Merge-base of `feature…` and `master` is `c88d180`. The only content commits `master` lacks
-are the four on the local feature branch (`93ca9bc` 9A doc, `cd26eef` 9B UI, `ce35f18`,
-`2e73095` handover docs). The three commits `master` has that the feature branch lacks
-(`ab941d6`, `0ebc7d0`, `5076fd8`) are empty merge commits — no content divergence exists.
+Divergence, precisely: local feature is 7 ahead of `github/master` by commit count and
+`github/master` is 3 "ahead" by the empty Phase 8H staging merges — but content-wise
+there is **no divergence**: `da08fbe`'s tree equals `fdf2106`'s tree (verified Phase 9B-3),
+and `5076fd8`'s tree equals merge-base `c88d180`'s tree. `merge-base(master, integration)`
+= `fdf2106` itself after the merge; `merge-base(master, remote feature)` = `524724f`.
 
-### 1.2 Render topology (VERIFIED via Render API)
+**No service is exposed to an accidental push today (VERIFIED, §3):** both Render services
+track `master` with `autoDeploy=no`. The pre-9B-3 hazard — "push feature ⇒ production
+deploys" — is closed.
 
-| Service | Branch | autoDeploy | Plan | Live deploy | Live commit |
+## 2. Commit ancestry and the revision/version-history fix
+
+Ancestry checked individually (`merge-base --is-ancestor`); subjects/parents from `git log`.
+
+| Commit | Parents | Subject | In master | In remote feature | In integration |
 |---|---|---|---|---|---|
-| `ASSET` (production, `assetaihub.ir`) | `feature/ai-studio-projects-foundation` | **yes** | free | `dep-dcj1cg3l550s73bcpoo0` (2026-12-19 05:31Z) | `524724f` |
-| `asset-staging` | `master` | **no** (manual/API) | free | `dep-dcja1dmq1p3s73fohmt0` (2026-12-19 15:21Z) | `5076fd8` |
-| `asset-staging-db` | — | — | free Postgres 16, **expires 2027-01-14** | — | — |
+| `524724f` | `cb7d326` + `d215c84` | Merge remote-tracking branch 'github/master' into feature… | ✓ | ✓ (tip) | ✓ |
+| `cb7d326` | `d870106` | P0 production generation failure fix and regression | ✓ | ✓ | ✓ |
+| `437b326`→`437b26a` | `524724f` | Typed failure classification, **revision crash fix**, false-success guards | ✓ | ✗ | ✓ |
+| `17685fe` | `437b326`→`437b26a` | Verification-issue logging | ✓ | ✗ | ✓ |
+| `c88d180` | `17685fe` | Actionable V2 validation errors + contract prompt | ✓ | ✗ | ✓ |
+| `5076fd8` | `0ebc7d0` + `c88d180` | Empty staging-acceptance merge (tree == `c88d180`) | ✓ (tip parent chain) | ✗ | ✗ |
+| `2e73095` | `ce35f18` | Docs: Milestone 0 baseline update | ✓ (via PR #6) | ✗ | ✓ |
+| `fdf2106` | `216ccb3` | Docs: Phase 9B-1 readiness plan | ✓ (via PR #6) | ✗ | ✓ (tip) |
+| `da08fbe` | `5076fd8` + `fdf2106` | Merge pull request #6 (Phase 9B-3) | ✓ (tip) | ✗ | ✗ |
 
-No third service exists in the workspace. No disks, object storage, Redis or workers.
+**Revision/version-history fix status (VERIFIED):**
+- The defect: conversational revisions never created versions (`['status','status','error','done']`, no `version` event) — CI-proven at `524724f` (M0 §13.A, run 50447561242).
+- `cb7d326` (revision `RequirementState` persistence — part of the fix) **is in production's live commit** `524724f`.
+- The completing fixes (`437b26a` revision-crash guard `NameError: result`, classification, false-success guards; `17685fe`; `c88d180`) are **in staging** (live `da08fbe` tree proven end-to-end in Phase 8H/9B-3, incl. restore-chain v3/v4) and **on `master`**, but **not in production's live commit** and **not on the remote feature branch**.
+- Safest integration path already executed: PR #6 (integration → master, CI-gated, true merge). What remains is only the deliberate production promotion of `da08fbe`, currently **halted by owner decision** (Phase 9B-3 C5) because live generation is blocked by an external provider HTTP 400 — a provider-side condition identical for any deploy target, not a code or branch issue.
 
-### 1.3 CI gates (VERIFIED via GitHub API)
+## 3. Verified deployment topology (Render API, read-only, 2026-12-20)
 
-- `ci.yml` triggers on push to `main`/`master` and on **pull_request (any base)**. Pushes to
-  the feature branch do **not** run CI.
-- Latest runs: `master` green at `ab941d6`, `0ebc7d0`, `5076fd8`; **failure** on the PR run
-  of `524724f` (API job: `test_revision_creates_new_version_and_preserves_old`, run
-  50447561242, job 155658124557).
-- Branch protection is unavailable (private repo, free plan) — VERIFIED by API response.
+| Service | ID | Branch tracked | autoDeploy | Live deploy | Live commit |
+|---|---|---|---|---|---|
+| **ASSET** (production, `assetaihub.ir`) | `srv-dbag948m7kps738o7vfg` | **`master`** | **`no`** | `dep-dcj1cg3l550s73bcpoo0` | `524724f4329e` |
+| **asset-staging** | `srv-dcgq4sq9lscs73dkvnm0` | **`master`** | **`no`** | `dep-dcjfjgc0916s73aku8gg` | `da08fbe0372d` |
+| `asset-staging-db` | `dpg-dcgq2qom7kps739itk60` | — | — | free Postgres, **expires 2027-01-14T20:22:03Z** | — |
 
-### 1.4 How a push/merge/manual deploy affects each environment (VERIFIED)
+(Service plan tier was not re-evidenced in this pass's payloads — **PARTIAL**; M0 recorded free tier for both. No disks/object storage/workers exist per M0/9B-0; not re-inventoried here.)
 
-| Action | Effect |
+**Exact effect of each action today (VERIFIED):**
+
+| Action | Production effect | Staging effect |
+|---|---|---|
+| Push to `feature/ai-studio-projects-foundation` | **none** — no service tracks it, autoDeploy off everywhere | none |
+| Push/merge to `master` | CI runs; **no deploy** (autoDeploy=no) | CI runs; **no deploy** |
+| PR opened (any base) | CI runs only | CI runs only |
+| Manual/API deploy on a service | Deploys that service's tracked branch HEAD (`master`) — deliberate, auditable | Same, per-service |
+
+CI gates (`.github/workflows/ci.yml`, VERIFIED): push to `main`/`master` + pull requests.
+Latest evidence: PR #6 run **50521065262** success (all jobs); master push run
+**50542371410** on `da08fbe` success (all jobs). `Keep Render awake` cron runs are
+flaky by nature (mixed success/failure at `da08fbe`) and are not merge gates.
+Open PRs: **0** (PR #6 merged 2026-12-20). Branch protection: still unavailable on
+this plan (**PARTIAL** — protection is procedural: nobody can auto-deploy, merges are PRs).
+
+## 4. Production and staging deployment risks
+
+| # | Risk | Class | Evidence / status |
+|---|---|---|---|
+| R1 | Push deploys production unattended | **VERIFIED RESOLVED** | Both services `master` + `autoDeploy=no` (§3). The mechanism that caused the current prod/staging split is dismantled. |
+| R2 | Production runs `524724f`, whose CI API job failed; revision defect live for users | **VERIFIED OPEN** | Live deploy unchanged. Fix exists on master/staging; promotion halted at 9B-3 C5 pending provider recovery + owner GO. |
+| R3 | No branch protection (plan limit) — a direct push to `master` is possible, though it would only run CI + sit undeployed until manual deploy | PARTIAL | Procedural control only; blast radius now limited to CI noise, not deployment. |
+| R4 | `asset-staging-db` free Postgres **expires 2027-01-14** | REQUIRES ACTION (deadline) | Verified expiry timestamp. Decision (9B-1 §3: upgrade ~$7/mo recommended / rebuild / migrate) still open; needed before next staging acceptance cycle depends on it. |
+| R5 | Production boot-time migrations have **no identity guard** (staging has `staging_guard.py`; prod runs `alembic upgrade head` against whatever `DATABASE_URL` holds) | VERIFIED OPEN (structural) | Nil risk for the pending `da08fbe` promotion (zero migrations in PR #6 diff — verified 9B-2 §4). Must be fixed before any migration-bearing production deploy. |
+| R6 | Production database metadata/backup unverifiable (external DB; see §6) | UNKNOWN | Blocks migration-bearing deploys and any data-level rollback planning. |
+| R7 | Live generation currently broken environment-wide by provider HTTP 400 | VERIFIED (external) | Phase 9B-3 C4: deterministic 2/2 fast-fail on staging with a backend tree identical to earlier same-day successes. Not a topology/code risk; tracked here because it gates the R2 promotion. |
+| R8 | Local `master` ref stale (behind 8); remote feature branch stale | PARTIAL | Confusion risk only. Retire/align refs during hygiene (§7) so nobody acts on wrong pointers. |
+
+## 5. Target deployment strategies
+
+### Strategy A — Trunk-gated (RECOMMENDED; already implemented)
+- Production and staging both track `master`; `autoDeploy=no` on both; all changes via PR
+  (CI-gated); deploys are explicit manual/API actions of a verified SHA.
+- **Rationale (reaffirmed with evidence):** the dangerous action is now structurally
+  impossible — no push anywhere deploys anything (R1 closed, VERIFIED). Single trunk ends
+  the divergence class that produced R2. Promotion cost is one deliberate deploy call,
+  matching the project's own `docs/DEPLOY_RENDER.md` runbook. This strategy is no longer
+  a proposal; it is the running topology, and Phase 9B-3 executed its first cycle
+  (PR → CI → staging deploy) successfully.
+- Trade-off accepted: manual promotion latency; no branch protection (plan) — procedural.
+
+### Strategy B — Feature-branch tracking with autoDeploy off (not recommended)
+- Keep production on `feature/ai-studio-projects-foundation`, autoDeploy off, manual promotes.
+- Rejected: permanently divergent environments, manual sync forever, and it was the exact
+  ambiguity that let production drift onto a CI-failing commit. No benefit over A now that
+  A is already in place.
+
+### Strategy C — Environment (long-lived) branches (not recommended)
+- Separate `production` branch merged from `master` per release. Adds a third integration
+  surface and the same manual-sync failure mode as B. Rejected.
+
+## 6. Unresolved production-database (Neon) questions — UNKNOWN
+
+Production DB is external PostgreSQL. Repo docs say only "Neon, Supabase or equivalent"
+(`docs/DEPLOY_RENDER.md:10,52,143`) — vendor not even pinned down in-repo. No Neon access
+was used or sought in this assessment; no connection strings or env values were read.
+Owner must record (metadata only, no secrets):
+
+1. Vendor + project/org identity and plan tier; storage/compute limits.
+2. Backup/PITR availability, retention window, and last successful restore test.
+3. Connection limits/pooling mode (relevant to boot-time migrations + job threads).
+4. Whether an identity guard equivalent to `staging_guard.py` can/should be added for
+   production before the next migration-bearing deploy (R5).
+5. Confirm the `asset-staging-db` replacement decision before **2027-01-14** (R4).
+
+Until 1–3 are answered: **no migration-bearing production deploy** (the pending
+`da08fbe` promotion carries none, so it is unaffected).
+
+## 7. Prerequisites and rollback considerations (remaining moves)
+
+Already done (VERIFIED): A1 retarget (prod → master/no-autoDeploy); PR #6 merged with
+green CI; staging on `da08fbe`; local work remote-backed on `integration/phase8h-9b`.
+
+Remaining, in order — each REQUIRES ACTION/authorization, none performed here:
+
+1. **Provider recovery check** (R7): one successful staging generation proves the 400 cleared.
+2. **C4 re-run** (9B-3): generation + LLM revision→version on staging.
+3. **C6 production promotion** (owner GO): manual deploy of the staging-verified `master`
+   SHA only. Smoke: login, Companion, Studio generation, revision creating a version.
+   Rollback: redeploy `524724f` (deploy `dep-dcj1cg3l550s73bcpoo0`) — code-only, no schema.
+4. **Before any migration-bearing deploy:** Neon answers (§6) + downgrade/restore rehearsal
+   on staging + production identity guard (R5). Migrations remain forward-only in practice;
+   code rollback via redeploy does not roll back schema.
+5. **Hygiene:** staging-DB plan decision before 2027-01-14 (R4); refresh+push local `master`
+   or delete stale local ref; retire remote `feature/ai-studio-projects-foundation` once
+   nothing references it (nothing does); rotate chat-shared GitHub/Render tokens (R: M0 S14);
+   optionally enable staging autoDeploy (deploys latest green `master` — only with eyes open
+   that staging would then track trunk tip immediately).
+
+Rollback invariants: staging and production databases are separate; no staging action can
+corrupt production data; every deploy in this topology is an explicit, recorded action
+against a named SHA with a named previous deploy to return to.
+
+## 8. What changed since the 2026-12-19 version of this document (4a2c78f)
+
+| Then (reported) | Now (VERIFIED) |
 |---|---|
-| `git push github feature/ai-studio-projects-foundation` | **Production deploys immediately** (autoDeploy=yes), no CI, including a boot-time `alembic upgrade head` against the production DB |
-| Merge feature→`master` and push | CI runs on push; **staging does NOT deploy** (autoDeploy=no) — a manual/API deploy is a separate, deliberate step |
-| Manual deploy via Render API on either service | Deploys that service's tracked branch HEAD regardless of CI |
-| PR from any branch | Runs CI without deploying anything — the only current CI path for feature work |
+| Prod: feature branch, `autoDeploy=yes` — push deploys prod | Prod: `master`, `autoDeploy=no` — push deploys nothing |
+| Strategy A recommended, prerequisites unexecuted | Strategy A implemented (A1–A3 executed via PR #6 cycle) |
+| No open PRs; 9A/9B commits on no remote | PR #6 merged (`da08fbe`); all work on remote `integration/phase8h-9b` |
+| Staging live `5076fd8` | Staging live `da08fbe` (manual deploy, Phase 9B-3 C3) |
+| Production promotion not yet attempted | Attempted per 9B-3; **halted at C5 by owner decision** pending provider recovery (R7) |
+
+## 9. GO / NO-GO decision for Phase 9B-0
+
+**GO — conditional, and largely already satisfied.** The 9B-0 builder-infrastructure
+assessment exists (`216ccb3`) and was produced under this topology; the deployment-safety
+preconditions it gated on are now met (trunk-gated topology live, PR/CI discipline proven
+by the #6 cycle, staging deploy path proven). Conditions that remain in force:
+
+1. **No migration-bearing production deploy** until §6 Neon answers + guard/rehearsal (R5/R6).
+2. **Staging-DB decision before 2027-01-14** (R4) — before the next staging cycle that
+   depends on that database's survival.
+3. **Builder implementation phases** remain gated per 9B-1 on the C6 production promotion
+   decision and the provider-recovery re-verification (9B-3 resume instruction).
+
+**NO-GO remains for:** re-enabling production autoDeploy on any branch; deploying any SHA
+to production that staging has not verified; and any production schema change until
+condition 1 clears.
 
 ---
 
-## 2. Commit ancestry and revision-fix status
-
-| Commit | Content (verified via `git show --stat`) | In staging `5076fd8` | In production `524724f` |
-|---|---|---|---|
-| `524724f` | Merge `cb7d326` into old master; **no own content** | no | **live** |
-| `cb7d326` | P0 fix: revision `RequirementState` persistence + game-type heuristic (3 files, +53/−24) | yes | **yes** |
-| `437b26a` | Typed failure classification, **revision crash fix**, false-success guards (+660 incl. 421-line test file) | **yes** | **no** |
-| `17685fe`, `c88d180` | Verification-issue logging; actionable V2 validation errors | **yes** | **no** |
-| `93ca9bc`, `cd26eef` | Phase 9A doc; Phase 9B UI (docs/UI only, no API change) | no | no |
-| `5076fd8` | Empty staging-acceptance merge (no content beyond `c88d180`) | **live** | no |
-| `ce35f18`, `2e73095` | Handover documents (this branch `docs/engineering-handover`) | no | no |
-
-**Revision/version-history fix status (VERIFIED):** the defect — a revision emits
-`['status','status','error','done']` with no `version` event, so conversational revisions
-never create history — is **present in production** (CI log at `524724f`) and **fixed on
-staging** by `437b26a` (+ `cb7d326`, already in both). Staging's CI run is green and the
-failing test passes there.
-
-**Corrections to the Milestone 0 report (VERIFIED):** §11.2/§13.A said production contains
-"no" Phase 8H fixes. Precisely: production has `cb7d326` but lacks `437b26a`, `17685fe`,
-`c88d180`. The production failure is exactly the gap those three commits close.
-
----
-
-## 3. Deployment risks
-
-| # | Risk | Class | Evidence |
-|---|---|---|---|
-| R1 | Any push to the feature branch deploys to production with no CI gate and runs a boot-time migration on the production DB | REQUIRES ACTION | §1.4 |
-| R2 | Production runs a commit that fails its own CI (revision-version defect live for users) | REQUIRES ACTION | §2, run 50447561242 |
-| R3 | No branch protection exists (plan limitation); nothing enforces a review gate on `master` or the production branch | PARTIAL (mitigatable only by Render settings + discipline) | §1.3 |
-| R4 | Staging DB expires 2027-01-14; losing it loses the acceptance environment, not production data | REQUIRES ACTION (deadline) | §1.2 |
-| R5 | CI cannot gate the feature branch on push; only PRs gate it | VERIFIED | §1.3 |
-| R6 | The four unpushed local commits (9A doc, 9B UI, two docs) exist only on this machine | REQUIRES ACTION (backup) | §1.1 |
-| R7 | "Tests pass ⇒ safe to integrate" is not assumed here: the 9B UI commit has never run CI at all, and `cb7d326` passed tests while production still failed — the failing test targets behavior fixed by a *different, later* commit | VERIFIED | §2, §1.3 |
-| R8 | Production DB (external/Neon) metadata and backup posture unverifiable with current access; migrations are forward-only, so a bad deploy cannot be rolled back at the schema level | UNKNOWN | Milestone 0 §19.5 |
-
----
-
-## 4. Candidate deployment strategies
-
-### Strategy A — "Trunk-gated": production tracks `master`, autoDeploy off (RECOMMENDED)
-
-- Production `ASSET` → branch `master`, `autoDeploy=no`; deploys are explicit (dashboard/API)
-  and only after a green CI run on `master`.
-- Staging `asset-staging` stays on `master`; optionally enable autoDeploy there so staging
-  always equals the latest green `master`.
-- All work happens on feature branches merged to `master` **via PR** (PRs run CI today);
-  `docs/engineering-handover` folds in the same way.
-- The feature/`ai-studio-projects-foundation` branch is retired after its content merges.
-
-### Strategy B — "Feature-branch staging": production keeps the feature branch, autoDeploy off
-
-- Production stays on `feature/…` but with `autoDeploy=no`; promotion is a manual deploy of
-  a CI-gated commit (PRs from the feature branch to itself/a docs base trigger CI).
-- No branch reconciliation needed; environments keep diverging; two branches must be kept
-  in sync manually forever.
-
-### Strategy C — "Environment branches" (NOT RECOMMENDED)
-
-- Long-lived `production` branch + `master`; merge master→production to release.
-- Adds a third integration surface with the same manual-sync problem that created R1/R2.
-
----
-
-## 5. Recommendation
-
-**Strategy A.** Rationale:
-
-1. It makes the dangerous action impossible rather than discouraged: pushing feature work
-   can never touch production, because production no longer tracks a feature branch.
-2. It matches the discipline the project already documents (`docs/DEPLOY_RENDER.md`
-   staging-first promotion) — production currently *violates* its own runbook.
-3. Single trunk (`master`) ends the divergence class of problems (R1/R3) with zero new
-   infrastructure; PRs already run CI, so the gate exists today.
-4. Strategy B keeps two environments permanently divergent and relies on humans remembering
-   not to push; that is the exact failure mode already realized in production.
-
-Trade-off: promotion becomes a deliberate manual deploy (one API call/dashboard click) —
-acceptable at this scale, and it is what the runbook already prescribes.
-
----
-
-## 6. Prerequisites and rollback
-
-### Prerequisites to execute Strategy A (each REQUIRES ACTION, none performed here)
-
-1. Render API/dashboard: set service `ASSET` (`srv-dbag948m7kps738o7vfg`) branch to `master`
-   and `autoDeploy=no`. One `PATCH /v1/services/srv-…` call. Do this **before** any branch
-   push.
-2. Reconcile branches: PR the local feature branch (4 commits) into `master`; CI runs on the
-   PR; merge only on green.
-3. After merge, run a manual staging deploy, verify, then a manual production deploy of the
-   same `master` commit — bringing `437b26a`/`17685fe`/`c88d180` and the 9B UI to production
-   deliberately.
-4. Optionally enable staging autoDeploy (deploys latest green `master` automatically).
-5. Decide staging-DB fate before 2027-01-14 (upgrade plan or rebuild runbook).
-6. Rotate the GitHub/Render tokens shared in chat.
-7. Unresolved before any production deploy touching schema: confirm Neon backup availability
-   (UNKNOWN, R8) and rehearse `alembic downgrade` (runbook exists; rehearsal not evidenced).
-
-### Rollback considerations
-
-- Code rollback: Render "redeploy previous commit" via API (`POST /v1/services/{id}/deploys`
-  with the prior commit) — works because images are immutable; verify by deploy id.
-- **Schema rollback is the hard limit**: migrations are forward-only in practice;
-  `alembic downgrade` is untested against Neon. Therefore: no production deploy of a
-  migration-bearing commit until (a) backup is confirmed and (b) the downgrade or
-  restore path is rehearsed on staging. The current unpushed commits (docs/UI only) carry
-  **no migrations**, so Strategy A execution itself is schema-safe.
-- Data: staging and production DBs are separate; no staging action can corrupt production.
-
----
-
-## 7. GO / NO-GO for Phase 9B-0
-
-**GO — conditional.**
-
-Phase 9B-0 is a read-only assessment and does not depend on the deployment repair; it can
-start immediately. The GO carries two conditions:
-
-1. **Condition 1 (blocking for 9B *implementation*, not for 9B-0):** execute Strategy A
-   (§6.1) before any builder code, branch or migration exists — the builder must be born
-   into a topology where pushes cannot reach production.
-2. **Condition 2:** the staging-database expiry decision is made before the first
-   staging deploy of builder work (hard deadline 2027-01-14).
-
-**NO-GO** remains in force for: pushing the feature branch (deploys production), any Render
-setting change, and any migration-bearing deploy — until Conditions 1–2 and the backup
-verification are complete.
-
----
-
-## 8. Evidence index
-
-- Git: `git merge-base`, `git merge-base --is-ancestor`, `git log --format='%P'`,
-  `git show --stat` for every commit in §2 (commands run 2026-12-19, outputs quoted above).
-- GitHub API: `actions/runs`, `actions/runs/50447561242/jobs`, `actions/jobs/155658124557/logs`
-  (failure: `test_revision_creates_new_version_and_preserves_old`, `1 failed, 508 passed`),
-  `pulls?state=open` (0), `branches/master/protection` (unavailable on plan).
-- Render API: `/v1/services` (2 services), `/v1/services/{id}/deploys` (live commits),
-  `/v1/services/{id}/custom-domains`, `/v1/postgres` (`expiresAt` 2027-01-14), `/v1/owners`,
-  `/v1/projects`. No writes; no environment-variable reads.
+**Evidence index:** Git (`branch -vv`, `log --graph --all`, `ls-remote`, per-commit
+subjects/parents, `merge-base --is-ancestor` ×9, tree-equality diffs) — all read-only,
+2026-12-20. GitHub API (PR #6 merged w/ merge commit `da08fbe`, PR CI 50521065262,
+master CI 50542371410, open PRs 0, keep-alive cron runs). Render API (both services'
+branch/autoDeploy/live deploy+commit; staging Postgres expiry 2027-01-14T20:22:03Z).
+No writes to any system; the only file changed is this document.
