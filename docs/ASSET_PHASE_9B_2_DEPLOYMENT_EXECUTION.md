@@ -75,7 +75,18 @@ for the manual production deploy of the then-verified `master` SHA.
 
 ## Results (filled at merge)
 
-<!-- MERGE-RESULTS: appended by addendum commit after PR #7 merge -->
+- PR #7 CI on head `8a70569`: **run 50583376692 — completed/success** (API + Web + Docker).
+- **Merged: `55f9b2910a2c880dde9906901dc100ff9f44dc90`** (true merge commit,
+  parents `da08fbe` + `8a70569`; pre-merge state verified `mergeable=true/clean`).
+- Master CI on merge commit: **run 50583718098 — completed/success** (all three jobs).
+- Post-merge independent verification (Render API): production still
+  `master`/`autoDeploy=no`, live `524724f`; staging still `master`/`autoDeploy=no`,
+  live `da08fbe`. The two `master` pushes during this phase triggered **zero deploys** —
+  direct evidence the Strategy A protection holds.
+- Rollback status: **not needed and not invoked**. Targets remain prod `524724f`
+  (`dep-dcj1cg3l550s73bcpoo0`) / staging `5076fd8` (`dep-dcja1dmq1p3s73fohmt0`).
+- This addendum lands via a follow-up docs-only PR from the same branch
+  (merge SHA recorded here from the completed PR #7).
 
 ## Remaining blockers
 
