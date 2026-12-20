@@ -1,0 +1,10 @@
+.app { font-family: system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; }
+.board { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; margin-top: 1rem; }
+.col { display: flex; flex-direction: column; gap: 0.5rem; }
+.item { padding: 0.7rem; border: 1px solid #999; border-radius: 8px; background: #fff; cursor: pointer; text-align: left; }
+.item.active { border-color: #2563eb; outline: 2px solid #2563eb; }
+.item.done { opacity: 0.45; border-color: #16a34a; }
+.item.wrong { border-color: #dc2626; }
+.bar { height: 10px; background: #e5e7eb; border-radius: 5px; overflow: hidden; }
+.bar > div { height: 100%; background: #2563eb; transition: width 0.3s; }
+.score { font-size: 1.4rem; font-weight: 700; }

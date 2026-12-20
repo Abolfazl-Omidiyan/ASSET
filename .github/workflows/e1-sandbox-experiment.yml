@@ -1,0 +1,86 @@
+name: E1 Sandbox Substitute Experiment (Phase 9C-2A)
+
+# Free-method substitute for Render Sandboxes (workspace has no payment method):
+# ephemeral GitHub-hosted Linux runner + explicit iptables egress enforcement.
+# Proves: real isolated build of the reference Vite app under (a) open network,
+# (b) offline network-namespace (deny-all), (c) iptables registry-only allowlist.
+# Does NOT prove Render Sandbox provider behaviour (still blocked on billing).
+
+on:
+  push:
+    branches: [exp/9c2-e1]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e1:
+    name: E1 isolated build + egress experiments
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Baseline environment (open network)
+        run: |
+          echo "== versions =="
+          node --version || echo "node missing"
+          npm --version || echo "npm missing"
+          uname -a
+          echo "== baseline egress (expected reachable on open runner) =="
+          curl -sS -o /dev/null -w 'example.com %{http_code}\n' -m 10 https://example.com || echo "example.com FAILED"
+          curl -sS -o /dev/null -w 'registry %{http_code}\n' -m 10 https://registry.npmjs.org/react || echo "registry FAILED"
+
+      - name: Stage reference app
+        run: |
+          mkdir -p "$RUNNER_TEMP/app"
+          cp -r experiments/e1-app/. "$RUNNER_TEMP/app/"
+          cd "$RUNNER_TEMP/app" && find . -type f | sort
+
+      - name: Install dependencies (open network, timed)
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          time npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Production build (open network, timed)
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          time npm run build
+          echo "== dist =="
+          ls -la dist dist/assets
+          test -f dist/index.html && echo SMOKE_INDEX_OK
+          ls dist/assets/*.js >/dev/null && echo SMOKE_JS_OK
+          sha256sum dist/assets/*.js | head -3
+
+      - name: Deny-all rebuild in network namespace (offline from cache)
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          echo "== inside netns: external network must be unreachable =="
+          unshare -rn bash -c 'ip link set lo up; curl -sS -m 5 -o /dev/null -w "%{http_code}" https://registry.npmjs.org/react && echo NETNS_UNEXPECTED_OK || echo NETNS_DENIED_OK'
+          echo "== offline rebuild with zero network (cache-seeded) =="
+          time unshare -rn bash -c 'ip link set lo up; npm ci --offline --ignore-scripts --no-audit --no-fund && npm run build' && echo OFFLINE_BUILD_OK || echo OFFLINE_BUILD_FAILED
+
+      - name: Egress allowlist probes (iptables, registry-only) LAST STEP
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          set +e
+          NS=$(awk '/nameserver/{print $2; exit}' /etc/resolv.conf)
+          echo "resolver: $NS"
+          sudo iptables -F OUTPUT || true
+          sudo iptables -A OUTPUT -o lo -j ACCEPT
+          sudo iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+          sudo iptables -A OUTPUT -p udp -d "$NS" --dport 53 -j ACCEPT
+          sudo iptables -A OUTPUT -p tcp -d "$NS" --dport 53 -j ACCEPT
+          for ip in $(getent ahostsv4 registry.npmjs.org | awk '{print $1}' | sort -u); do
+            echo "allowing registry $ip"
+            sudo iptables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT
+          done
+          sudo iptables -A OUTPUT -j DROP
+          echo "== probes under allowlist =="
+          curl -sS -o /dev/null -w 'registry %{http_code}\n' -m 10 https://registry.npmjs.org/react || echo "registry FAILED (unexpected)"
+          curl -sS -o /dev/null -w 'example.com %{http_code}\n' -m 10 https://example.com || echo "example.com BLOCKED_OK"
+          curl -sS -o /dev/null -w 'metadata %{http_code}\n' -m 10 http://169.254.169.254/latest/meta-data/ || echo "metadata BLOCKED_OK"
+          curl -sS -o /dev/null -w 'api.github.com %{http_code}\n' -m 10 https://api.github.com || echo "api.github.com BLOCKED_OK"
+          sudo iptables -F OUTPUT || true
+          echo EGRESS_PROBES_DONE
