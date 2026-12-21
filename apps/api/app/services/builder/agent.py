@@ -165,17 +165,30 @@ class BuilderAgent:
         state["builds"] = state.get("builds", 0) + 1
         if state["builds"] > self.max_builds:
             raise BuilderError("build_failed", "Build attempts exhausted.")
-        try:
-            validate_files(files)
-        except BuilderError as exc:
-            state["last_build_ok"] = False
-            state["final_build"] = None
-            return json.dumps({"ok": False, "error_code": exc.code, "errors": [exc.message]})
         executor = self._executor
         if executor is None:
             from app.services.builder.executor import get_executor
 
             executor = get_executor()
+        try:
+            validate_files(files)
+            # 9C-5D: intermediate agent builds dispatch real executors too, so
+            # the dependency policy applies before any dispatch. The mock
+            # executor never runs npm/network (synthetic file sets in tests),
+            # so it is exempt here; real executors also re-check at their own
+            # choke points (service + GitHub executor bundle creation).
+            if getattr(executor, "name", "") != "mock":
+                from app.services.builder.service import (
+                    ensure_template_lockfile,
+                    validate_dependency_policy,
+                )
+
+                ensure_template_lockfile(files)
+                validate_dependency_policy(files)
+        except BuilderError as exc:
+            state["last_build_ok"] = False
+            state["final_build"] = None
+            return json.dumps({"ok": False, "error_code": exc.code, "errors": [exc.message]})
         outcome: BuildOutcome = executor.execute(
             BuildRequest(
                 job_id=state.get("job_id", "agent"),

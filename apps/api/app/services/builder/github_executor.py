@@ -124,7 +124,7 @@ class _UrllibHttp:
         from urllib.parse import urljoin, urlparse
 
         class _NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ARG002
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
                 return None
 
         opener = urllib.request.build_opener(_NoRedirect)
@@ -208,6 +208,12 @@ class GitHubActionsExecutor(BaseExecutor):
                 ERR_BUILDER_UNAVAILABLE,
                 "Public base URL for bundle delivery is not configured.",
             )
+        # 9C-5D choke point: refuse to bundle/dispatch any file set whose
+        # package.json/lockfile deviates from the allowlisted registry-only
+        # template shapes, whatever path produced the request.
+        from app.services.builder.service import validate_dependency_policy
+
+        validate_dependency_policy(request.files)
         bundle = build_bundle_tar(request.files)
         _token, exp = register_bundle(request.job_id, bundle)
         self._bundle_exps[request.job_id] = exp
