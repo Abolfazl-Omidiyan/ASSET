@@ -75,8 +75,16 @@ jobs:
           done
           REG_IPS=$(getent ahostsv4 registry.npmjs.org | awk '{print $1}' | sort -u)
           for NS in $(awk '/nameserver/{print $2}' /etc/resolv.conf); do
-            sudo iptables -A OUTPUT -p udp -d "$NS" --dport 53 -j ACCEPT || true
-            sudo iptables -A OUTPUT -p tcp -d "$NS" --dport 53 -j ACCEPT || true
+            case "$NS" in
+              *:*)
+                sudo ip6tables -A OUTPUT -p udp -d "$NS" --dport 53 -j ACCEPT || true
+                sudo ip6tables -A OUTPUT -p tcp -d "$NS" --dport 53 -j ACCEPT || true
+                ;;
+              *)
+                sudo iptables -A OUTPUT -p udp -d "$NS" --dport 53 -j ACCEPT || true
+                sudo iptables -A OUTPUT -p tcp -d "$NS" --dport 53 -j ACCEPT || true
+                ;;
+            esac
           done
           for ip in $REG_IPS; do sudo iptables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT; done
           sudo iptables -A OUTPUT -j DROP
