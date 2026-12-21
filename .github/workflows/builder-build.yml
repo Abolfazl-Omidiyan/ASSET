@@ -68,7 +68,6 @@ jobs:
             sudo ip6tables -F OUTPUT || true
           }
           trap flush_fw EXIT
-          NS=$(awk '/nameserver/{print $2; exit}' /etc/resolv.conf)
           flush_fw
           for tool in iptables ip6tables; do
             sudo $tool -A OUTPUT -o lo -j ACCEPT
@@ -76,7 +75,10 @@ jobs:
           done
           REG_IPS=$(getent ahostsv4 registry.npmjs.org | awk '{print $1}' | sort -u)
           REG6_IPS=$(getent ahostsv6 registry.npmjs.org | awk '{print $1}' | sort -u || true)
-          [ -n "$NS" ] && sudo iptables -A OUTPUT -p udp -d "$NS" --dport 53 -j ACCEPT
+          for NS in $(awk '/nameserver/{print $2}' /etc/resolv.conf); do
+            sudo iptables -A OUTPUT -p udp -d "$NS" --dport 53 -j ACCEPT || true
+            sudo iptables -A OUTPUT -p tcp -d "$NS" --dport 53 -j ACCEPT || true
+          done
           for ip in $REG_IPS; do sudo iptables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT; done
           for ip in $REG6_IPS; do sudo ip6tables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT; done
           sudo iptables -A OUTPUT -j DROP
@@ -90,7 +92,7 @@ jobs:
             exit 1
           fi
           echo "install-phase probes OK"
-          if ! sudo -u builder env -i HOME=/home/builder PATH="$PATH" npm install --ignore-scripts --no-audit --no-fund; then
+          if ! sudo -u builder env -i HOME=/home/builder PATH="$PATH" NODE_OPTIONS=--dns-result-order=ipv4first npm install --ignore-scripts --no-audit --no-fund; then
             python3 -c "import json; json.dump({'ok':False,'phase':'install','error_code':'dependency_install_failed','errors':['npm install failed'],'smoke_checks':{}}, open('$RUNNER_TEMP/output/result.json','w'))"
             exit 1
           fi

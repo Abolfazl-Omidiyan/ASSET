@@ -88,11 +88,52 @@ def template_files(request_text: str) -> dict[str, str]:
                 "private": True,
                 "type": "module",
                 "dependencies": TEMPLATE_DEPENDENCIES,
+                "devDependencies": {
+                    "@types/node": "^26.6.12",
+                    "@types/react": "^19.3.3",
+                    "@types/react-dom": "^19.3.0",
+                    "@vitejs/plugin-react": "^6.3.1",
+                    "typescript": "~7.0.2",
+                    "vite": "^8.4.3",
+                },
                 "scripts": {"build": "tsc -b && vite build"},
             },
             indent=2,
         )
         + "\n",
+        "vite.config.ts": (
+            "import react from '@vitejs/plugin-react'\n"
+            "import { defineConfig } from 'vite'\n\n"
+            "export default defineConfig({ plugins: [react()] })\n"
+        ),
+        "tsconfig.json": (
+            '{\n  "files": [],\n  "references": [\n'
+            '    { "path": "./tsconfig.app.json" },\n'
+            '    { "path": "./tsconfig.node.json" }\n  ]\n}\n'
+        ),
+        "tsconfig.app.json": (
+            '{\n  "compilerOptions": {\n'
+            '    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo",\n'
+            '    "target": "es2023", "lib": ["ES2023", "DOM"], "module": "esnext",\n'
+            '    "types": ["vite/client"], "skipLibCheck": true,\n'
+            '    "moduleResolution": "bundler", "allowImportingTsExtensions": true,\n'
+            '    "verbatimModuleSyntax": true, "moduleDetection": "force",\n'
+            '    "noEmit": true, "jsx": "react-jsx",\n'
+            '    "noUnusedLocals": true, "noUnusedParameters": true,\n'
+            '    "noFallthroughCasesInSwitch": true\n  },\n'
+            '  "include": ["src"]\n}\n'
+        ),
+        "tsconfig.node.json": (
+            '{\n  "compilerOptions": {\n'
+            '    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",\n'
+            '    "target": "es2023", "lib": ["ES2023"], "types": ["node"],\n'
+            '    "skipLibCheck": true, "module": "nodenext",\n'
+            '    "allowImportingTsExtensions": true, "verbatimModuleSyntax": true,\n'
+            '    "moduleDetection": "force", "noEmit": true,\n'
+            '    "noUnusedLocals": true, "noUnusedParameters": true,\n'
+            '    "noFallthroughCasesInSwitch": true\n  },\n'
+            '  "include": ["vite.config.ts"]\n}\n'
+        ),
         "src/main.tsx": (
             'import React from "react";\nimport { createRoot } from "react-dom/client";\n'
             'import App from "./App";\n\n'
@@ -168,10 +209,13 @@ def _enforce_writable_surface(base_files: dict[str, str], files: dict[str, str])
     def writable(path: str) -> bool:
         return path in ("index.html", "package.json") or path.startswith(("src/", "public/"))
 
+    # Toolchain files shipped by the template itself are allowed verbatim
+    # (creation case); any *deviation* from template content is rejected.
+    template = template_files("")
     all_paths = set(base_files) | set(files)
     for path in all_paths:
         changed = base_files.get(path) != files.get(path)
-        if changed and not writable(path):
+        if changed and not writable(path) and files.get(path) != template.get(path):
             raise BuilderError(
                 ERR_INVALID_FILES,
                 f"Path is not writable by the builder agent: {path}",
