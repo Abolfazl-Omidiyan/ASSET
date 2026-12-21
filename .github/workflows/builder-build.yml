@@ -77,8 +77,14 @@ jobs:
           # DNS (53) allowed to any resolver during INSTALL only: the runner's
           # stub resolver forwards to upstreams not listed in resolv.conf, so
           # per-nameserver rules intermittently break resolution (9C-5C runs).
-          # Build/smoke phases deny DNS entirely; tunneling residual is
-          # install-phase-only and documented in the audit doc.
+          # Build/smoke phases deny DNS entirely. 9C-5D containment: the server
+          # validates, before dispatch, that package.json specs are allowlisted
+          # registry semver ranges and every package-lock.json `resolved` URL
+          # is https://registry.npmjs.org WITH integrity; `npm ci` below then
+          # contacts only that host, and --ignore-scripts means no dependency
+          # code executes during install to issue queries of its own. Residual
+          # (documented in the 9C-5D doc): the npm process itself needs DNS for
+          # the fixed registry hostname; arbitrary-name queries have no driver.
           sudo iptables -A OUTPUT -p udp --dport 53 -j ACCEPT
           sudo iptables -A OUTPUT -p tcp --dport 53 -j ACCEPT
           sudo ip6tables -A OUTPUT -p udp --dport 53 -j ACCEPT || true
@@ -99,8 +105,8 @@ jobs:
             exit 1
           fi
           echo "install-phase probes OK"
-          if ! sudo -u builder env -i HOME=/home/builder PATH="$PATH" NODE_OPTIONS=--dns-result-order=ipv4first npm install --ignore-scripts --no-audit --no-fund --fetch-retries=5 --fetch-timeout=60000; then
-            python3 -c "import json; json.dump({'ok':False,'phase':'install','error_code':'dependency_install_failed','errors':['npm install failed'],'smoke_checks':{}}, open('$RUNNER_TEMP/output/result.json','w'))"
+          if ! sudo -u builder env -i HOME=/home/builder PATH="$PATH" NODE_OPTIONS=--dns-result-order=ipv4first npm ci --ignore-scripts --no-audit --no-fund --fetch-retries=5 --fetch-timeout=60000; then
+            python3 -c "import json; json.dump({'ok':False,'phase':'install','error_code':'dependency_install_failed','errors':['npm ci failed'],'smoke_checks':{}}, open('$RUNNER_TEMP/output/result.json','w'))"
             exit 1
           fi
 

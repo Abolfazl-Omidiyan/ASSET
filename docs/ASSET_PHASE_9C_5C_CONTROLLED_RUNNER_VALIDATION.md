@@ -2,12 +2,21 @@
 
 **Date:** 2026-12-20 · **Baseline:** `feature/phase-9c3-real-builder` @ `10400ec` +
 9C-5B remediation @ `474b823` (all local, unpushed) · **Budget spent: $0**
-**Status: PHASE 1 COMPLETE — stopped at the Phase 2 authorization gate (see §6).**
+**Status: COMPLETE (2026-12-21) — Phases 1–5 executed under owner gates G1–G4;
+final live validation PASS on staging. Executor remains staging-only; production
+enablement was never part of this experiment.**
 
 ## Verdict (Phase 1): **PASS to proceed to owner-gated phases** — one LOW gap found
 (no workflow `concurrency` guard; fix included in the Phase 3 prep below).
 No security-critical uncertainty remains that blocks *preparation*; live dispatch
 itself remains gated on owner actions §3 and explicit approvals §6.
+
+## Final verdict (Phase 5): **B — conditional pilot (staging only)**
+The GitHub Actions builder proved end-to-end live: isolated build → all-true
+adversarial checks → server acceptance → version persisted, for both generation
+and revision. Conditions before any wider use: (1) keep the executor off
+production; (2) accept/monitor the install-phase DNS residual (§8.3) and the
+shared free-tier compute pool; (3) re-validate after any workflow/template change.
 
 ---
 
@@ -99,3 +108,66 @@ staging configurations are byte-identical to their pre-phase state (verified §1
 Render API (both services: branch/autoDeploy/live SHA; builder env keys present = []
 on both), workflow source audit (§1.4), GitHub billing docs + Cloudflare limits
 (fetched 2026-12-20, 9C-4). Nothing pushed, merged, dispatched, or provisioned.
+
+---
+
+## 7. Phase 3 execution (PRs #9–#15, all CI-green, true merge commits)
+
+Owner authorized G1–G4 in-session. Branch pushed; PR #9 merged (`d73a3ce`);
+staging deployed deliberately at each verified master SHA (never autoDeploy).
+Live-dispatch findings were fixed through follow-up PRs (each CI-green before merge):
+
+| PR | Merge SHA | Fix (from live finding) |
+|---|---|---|
+| #10 | `7a91f09` | Builder-home workspace `/home/builder/app` (EACCES under runner `_temp`); env-passed adversarial booleans (Python `NameError` on shell literals); token probe `env -i`; artifact download retry + auth-strip; executor `BuilderError` mapped to clean classified job outcome instead of `unexpected_internal_error` |
+| #11 | `3f4be27` | Complete builder template (vite config, tsconfigs, devDependencies from the verified spike); writable-surface exemption for verbatim template toolchain files; DNS robustness |
+| #12 | `3d3f5ad` | Strip `Authorization` on cross-host artifact redirects (pre-signed blob URLs reject forwarded auth; small inline artifacts had masked this) |
+| #13 | `d7ac0f1` | Deny IPv6 egress outright (IPv4-only), 20m workflow timeout, npm fetch retries (revision run hung on flaky IPv6 DNS to the 10m timeout) |
+| #14 | `acb6638` | Allow DNS to IPv6 resolvers in install phase (intermediate step) |
+| #15 | `eac7eaf` | Allow DNS port 53 generally during **install only** (runner stub-resolver forwards to upstreams not listed in `resolv.conf`); build/smoke remain deny-all |
+
+## 8. Phase 4 live results
+
+### 8.1 Iteration evidence (defects found and fixed, see §7)
+- Run `50857488979`: bundle download + runner setup worked; install EACCES,
+  token-probe env leak, Python boolean `NameError` — fixed in PR #10.
+- Runs `50863347068`/`50864689411`: template missing vite/typescript toolchain —
+  fixed in PR #11 (token probe then correctly `true`).
+- Run `50869249561` (success, 69KB artifact): server download failed — artifact
+  redirect auth forwarding; fixed in PRs #10/#12. Its `result.json` shows all
+  adversarial checks `true` (sudo denied, runtime token unavailable, metadata
+  blocked, egress blocked) and smoke `index_html`/`js_asset` `true`.
+- Run `50871768208` generation succeeded (66.8s); revision run `50871973951`
+  cancelled at timeout on IPv6 DNS — fixed in PRs #13–#15.
+
+### 8.2 Final validation (master `eac7eaf`, staging `dep-dcknmortqb8s73f8j12g` live)
+Disposable staging project 44 (`kind=app`):
+- **Generation:** job `sj_434f2557f70f47f381d0` succeeded in 82.4s via
+  `github-actions`; workflow run `50879045761` completed/success at head
+  `eac7eaf`; version 1 persisted (`version_id=2` staging sequence) with
+  `preview_ready`. Server acceptance requires all-true adversarial checks (R5).
+- **Revision:** job `sj_3d2f26b239d5475c972c` succeeded (78.0s class);
+  workflow run `50879305709` completed/success at head `eac7eaf`; new version
+  persisted and v1 preserved (versions list retained v1).
+- Failed attempts before the fix failed **cleanly** with classified codes
+  (`builder_unavailable`/`build_failed`) and persisted no version.
+- Bundle `GET …/bundles/<job>` returned 200 in staging logs during runs
+  (one-time, step-scoped credential per 9C-5B R3).
+
+### 8.3 Residual risks / unknowns
+- Install phase allows DNS port 53 generally (resolver-forwarding robustness);
+  DNS tunneling during install is the documented residual. Build/smoke are
+  deny-all (v4+v6, loopback excepted).
+- GitHub free compute pool is shared with CI; exact consumption UNKNOWN,
+  but no payment method exists, so spend remains structurally $0 (hard stop).
+- Not re-verified in the final pass: bundle replay → 404 and
+  `ACTIONS_RUNTIME_TOKEN` absence scan of dist/logs (covered by unit tests /
+  earlier probes, not repeated live).
+- Production untouched: live `b868f2f`, `autoDeploy=no`, no builder env keys;
+  staging `autoDeploy=no` at `eac7eaf`. Executor enabled on staging only.
+
+## 9. Phase 5 decision
+
+**Verdict B (conditional pilot, staging only)** per §Final verdict above.
+Evidence: §8.1–8.2, PRs #9–#15 CI runs, Render deploy records
+(staging final `dep-dcknmortqb8s73f8j12g` → `eac7eaf89304…`).

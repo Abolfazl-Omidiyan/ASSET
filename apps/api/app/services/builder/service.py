@@ -39,6 +39,141 @@ logger = logging.getLogger("asset.studio.builder")
 
 TEMPLATE_DEPENDENCIES = {"react": "^19.3.1", "react-dom": "^19.3.1"}
 
+TEMPLATE_DEV_DEPENDENCIES = {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.3",
+}
+
+# Phase 9C-5D install-egress hardening: the only hosts npm may ever contact
+# during dependency installation. Enforced server-side on every dispatch path
+# (service, agent run_build, GitHub executor bundle creation) before any
+# untrusted-adjacent process runs.
+ALLOWED_REGISTRY_HOST = "registry.npmjs.org"
+_TEMPLATE_PACKAGE_KEYS = {"name", "private", "type", "dependencies",
+                          "devDependencies", "scripts"}
+_TEMPLATE_SCRIPTS = {"build": "tsc -b && vite build"}
+
+
+def _load_template_lockfile() -> str:
+    from pathlib import Path
+
+    return (Path(__file__).parent / "template_package_lock.json").read_text(
+        encoding="utf-8"
+    )
+
+
+def ensure_template_lockfile(files: dict[str, str]) -> None:
+    """Inject the pinned template lockfile when package.json is exactly the
+    template shape but no lockfile was supplied (e.g. an LLM-agent create
+    flow that writes package.json from its prompt). Deviating shapes are
+    left untouched so validate_dependency_policy rejects them."""
+    if "package-lock.json" in files:
+        return
+    try:
+        pkg = json.loads(files.get("package.json") or "")
+    except Exception:  # noqa: BLE001 - malformed input is rejected downstream
+        return
+    if (
+        isinstance(pkg, dict)
+        and pkg.get("dependencies") == TEMPLATE_DEPENDENCIES
+        and pkg.get("devDependencies") == TEMPLATE_DEV_DEPENDENCIES
+        and pkg.get("scripts") == _TEMPLATE_SCRIPTS
+    ):
+        files["package-lock.json"] = _load_template_lockfile()
+
+
+def validate_dependency_policy(files: dict[str, str]) -> None:
+    """Fail closed unless package.json + package-lock.json are exactly the
+    allowlisted template shapes (9C-5D).
+
+    Closes the install-phase DNS/egress vector at its source: with
+    ``npm ci --ignore-scripts`` the only process running during install is
+    npm itself, and npm's network activity is driven solely by dependency
+    specs and lockfile ``resolved`` URLs. Restricting both server-side to
+    registry semver specs / registry.npmjs.org URLs means npm never has a
+    reason to query or connect to an attacker-controlled host — regardless
+    of the general DNS allowance the runner firewall must keep for its
+    stub-resolver forwarding (see 9C-5D doc). Any deviation raises
+    BuilderError(invalid_files) before dispatch; nothing is built.
+    """
+    import re
+    from urllib.parse import urlparse
+
+    allowed_names = set(TEMPLATE_DEPENDENCIES) | set(TEMPLATE_DEV_DEPENDENCIES)
+    spec_re = re.compile(r"^[~^<>=\d][0-9A-Za-z.+*^~<>|=\- ]*$")
+
+    def reject(reason: str) -> None:
+        raise BuilderError(ERR_INVALID_FILES, f"Dependency policy violation: {reason}")
+
+    raw_pkg = files.get("package.json")
+    if raw_pkg is None:
+        reject("package.json missing")
+    try:
+        pkg = json.loads(raw_pkg or "")
+    except Exception:  # noqa: BLE001 - converted to a policy rejection below
+        reject("package.json is not valid JSON")
+    if not isinstance(pkg, dict):
+        reject("package.json must be an object")
+    unexpected = set(pkg) - _TEMPLATE_PACKAGE_KEYS
+    if unexpected:
+        reject(f"unexpected package.json keys: {sorted(unexpected)}")
+    if pkg.get("scripts") != _TEMPLATE_SCRIPTS:
+        reject("package.json scripts must be exactly the template build script")
+    declared: dict[str, str] = {}
+    for section in ("dependencies", "devDependencies"):
+        specs = pkg.get(section) or {}
+        if not isinstance(specs, dict):
+            reject(f"{section} must be an object")
+        for name, spec in specs.items():
+            if name not in allowed_names:
+                reject(f"package not allowlisted: {name}")
+            if not isinstance(spec, str) or not spec_re.match(spec):
+                reject(f"non-registry-semver spec for {name}: {spec!r}")
+            declared[name] = spec
+    raw_lock = files.get("package-lock.json")
+    if raw_lock is None:
+        reject("package-lock.json missing (pinned lockfile required)")
+    try:
+        lock = json.loads(raw_lock or "")
+    except Exception:  # noqa: BLE001 - converted to a policy rejection below
+        reject("package-lock.json is not valid JSON")
+    if lock.get("lockfileVersion") != 3:
+        reject("package-lock.json must be lockfileVersion 3")
+    packages = lock.get("packages") or {}
+    if not isinstance(packages, dict) or not packages:
+        reject("package-lock.json packages missing")
+    root = packages.get("") or {}
+    lock_declared = {
+        **(root.get("dependencies") or {}),
+        **(root.get("devDependencies") or {}),
+    }
+    if lock_declared != declared:
+        reject("lockfile root dependencies do not match package.json")
+    for path, meta in packages.items():
+        if not isinstance(meta, dict):
+            reject(f"lockfile entry {path!r} malformed")
+        resolved = meta.get("resolved")
+        if resolved is None:
+            if path == "":
+                continue
+            reject(f"lockfile entry {path!r} has no resolved URL")
+        parsed = urlparse(resolved)
+        if parsed.scheme != "https" or parsed.hostname != ALLOWED_REGISTRY_HOST:
+            reject(f"lockfile entry {path!r} resolved off-registry: {resolved!r}")
+        integrity = meta.get("integrity") or ""
+        if not re.match(r"^sha512-[A-Za-z0-9+/]+={0,2}$", integrity):
+            reject(f"lockfile entry {path!r} missing/malformed sha512 integrity")
+        # 9C-5E audit: no lockfile entry may carry an install script, with ONE
+        # named exception — fsevents (optional macOS watcher dep in the
+        # verified template tree; platform-skipped on Linux and suppressed by
+        # --ignore-scripts regardless). Any other hasInstallScript = reject.
+        if meta.get("hasInstallScript") and path != "node_modules/fsevents":
+            reject(f"lockfile entry {path!r} carries an install script")
+
 
 @dataclass
 class BuilderJobOutcome:
@@ -88,14 +223,7 @@ def template_files(request_text: str) -> dict[str, str]:
                 "private": True,
                 "type": "module",
                 "dependencies": TEMPLATE_DEPENDENCIES,
-                "devDependencies": {
-                    "@types/node": "^26.6.12",
-                    "@types/react": "^19.3.3",
-                    "@types/react-dom": "^19.3.0",
-                    "@vitejs/plugin-react": "^6.3.1",
-                    "typescript": "~7.0.2",
-                    "vite": "^8.4.3",
-                },
+                "devDependencies": TEMPLATE_DEV_DEPENDENCIES,
                 "scripts": {"build": "tsc -b && vite build"},
             },
             indent=2,
@@ -134,6 +262,10 @@ def template_files(request_text: str) -> dict[str, str]:
             '    "noFallthroughCasesInSwitch": true\n  },\n'
             '  "include": ["vite.config.ts"]\n}\n'
         ),
+        # Pinned by 9C-5D: every resolved URL is registry.npmjs.org with an
+        # integrity hash (validated by validate_dependency_policy), so
+        # `npm ci` fetches exactly these tarballs and nothing else.
+        "package-lock.json": _load_template_lockfile(),
         "src/main.tsx": (
             'import React from "react";\nimport { createRoot } from "react-dom/client";\n'
             'import App from "./App";\n\n'
@@ -287,6 +419,8 @@ def execute_app_job(
     try:
         manifest = validate_files(files)
         _enforce_writable_surface(base_files, files)
+        ensure_template_lockfile(files)
+        validate_dependency_policy(files)
     except BuilderError as exc:
         return _error_outcome(
             db, project,
