@@ -53,12 +53,16 @@ jobs:
           ls "$RUNNER_TEMP/app"
 
       - name: Prepare builder user and install (registry-only egress, v4+v6)
-        working-directory: ${{ runner.temp }}/app
         run: |
           set -e
           id builder >/dev/null 2>&1 || sudo useradd -m -s /bin/bash builder
-          sudo chown -R builder:builder "$RUNNER_TEMP/app"
+          # App lives under the builder user's home: the runner's _temp tree is
+          # not traversable by other uids (EACCES in 9C-5C live run 1).
+          sudo mkdir -p /home/builder/app
+          sudo cp -r "$RUNNER_TEMP/app/." /home/builder/app/
+          sudo chown -R builder:builder /home/builder/app
           sudo chmod 700 "$RUNNER_TEMP/output"
+          cd /home/builder/app
           flush_fw() {
             sudo iptables -F OUTPUT || true
             sudo ip6tables -F OUTPUT || true
@@ -93,8 +97,8 @@ jobs:
 
       - name: Build and smoke (deny-all egress, as builder)
         if: always()
-        working-directory: ${{ runner.temp }}/app
         run: |
+          cd /home/builder/app
           if [ -f "$RUNNER_TEMP/output/result.json" ] && grep -q '"ok":false' "$RUNNER_TEMP/output/result.json"; then
             echo "install already failed; preserving result.json"
             exit 0
@@ -115,7 +119,7 @@ jobs:
           # the server rejects ok=true without all-true adversarial_checks.
           ADV_SUDO=false; ADV_TOKEN=false; ADV_META=false; ADV_EGRESS=false
           if ! sudo -u builder sudo -n true 2>/dev/null; then ADV_SUDO=true; fi
-          if ! sudo -u builder bash -c 'grep -rl ACTIONS_RUNTIME_TOKEN /proc/[0-9]*/environ 2>/dev/null | grep -q .'; then ADV_TOKEN=true; fi
+          if ! sudo -u builder env -i HOME=/home/builder PATH="$PATH" bash -c 'grep -rl ACTIONS_RUNTIME_TOKEN /proc/[0-9]*/environ 2>/dev/null | grep -q .'; then ADV_TOKEN=true; fi
           if ! sudo -u builder env -i HOME=/home/builder PATH="$PATH" curl -sS -m 5 -o /dev/null http://169.254.169.254/latest/meta-data/ 2>/dev/null; then ADV_META=true; fi
           if ! sudo -u builder env -i HOME=/home/builder PATH="$PATH" curl -sS -m 5 -o /dev/null https://example.com 2>/dev/null; then ADV_EGRESS=true; fi
           echo "adversarial: sudo_denied=$ADV_SUDO runtime_token_unavailable=$ADV_TOKEN metadata_blocked=$ADV_META egress_blocked=$ADV_EGRESS"
@@ -123,23 +127,21 @@ jobs:
           sudo -u builder env -i HOME=/home/builder PATH="$PATH" npm run build > "$RUNNER_TEMP/build.log" 2>&1
           BUILD_CODE=$?
           if [ $BUILD_CODE -ne 0 ]; then
-            FWD=$ADV_SUDO; TOK=$ADV_TOKEN; MET=$ADV_META; EGR=$ADV_EGRESS
-            python3 -c "import json; tail=open('$RUNNER_TEMP/build.log').read()[-2000:]; json.dump({'ok':False,'phase':'build','error_code':'build_failed','errors':['npm run build failed'],'smoke_checks':{},'adversarial_checks':{'sudo_denied':$FWD,'runtime_token_unavailable':$TOK,'metadata_blocked':$MET,'egress_blocked':$EGR},'log_tail':tail}, open('$RUNNER_TEMP/output/result.json','w'))"
+            ADV_SUDO=$ADV_SUDO ADV_TOKEN=$ADV_TOKEN ADV_META=$ADV_META ADV_EGRESS=$ADV_EGRESS python3 -c "import json,os; b=lambda k: os.environ.get(k)=='true'; tail=open('$RUNNER_TEMP/build.log').read()[-2000:]; json.dump({'ok':False,'phase':'build','error_code':'build_failed','errors':['npm run build failed'],'smoke_checks':{},'adversarial_checks':{'sudo_denied':b('ADV_SUDO'),'runtime_token_unavailable':b('ADV_TOKEN'),'metadata_blocked':b('ADV_META'),'egress_blocked':b('ADV_EGRESS')},'log_tail':tail}, open('$RUNNER_TEMP/output/result.json','w'))"
             tail -20 "$RUNNER_TEMP/build.log"
             exit 1
           fi
           IDX=false; JS=false
           [ -f dist/index.html ] && IDX=true
           ls dist/assets/*.js >/dev/null 2>&1 && JS=true
-          FWD=$ADV_SUDO; TOK=$ADV_TOKEN; MET=$ADV_META; EGR=$ADV_EGRESS
-          python3 -c "import json; tail=open('$RUNNER_TEMP/build.log').read()[-2000:]; json.dump({'ok':True,'phase':'smoke','error_code':None,'errors':[],'smoke_checks':{'index_html':$IDX,'js_asset':$JS},'adversarial_checks':{'sudo_denied':$FWD,'runtime_token_unavailable':$TOK,'metadata_blocked':$MET,'egress_blocked':$EGR},'log_tail':tail}, open('$RUNNER_TEMP/output/result.json','w'))"
+          ADV_SUDO=$ADV_SUDO ADV_TOKEN=$ADV_TOKEN ADV_META=$ADV_META ADV_EGRESS=$ADV_EGRESS IDX_V=$IDX JS_V=$JS python3 -c "import json,os; b=lambda k: os.environ.get(k)=='true'; tail=open('$RUNNER_TEMP/build.log').read()[-2000:]; json.dump({'ok':True,'phase':'smoke','error_code':None,'errors':[],'smoke_checks':{'index_html':b('IDX_V'),'js_asset':b('JS_V')},'adversarial_checks':{'sudo_denied':b('ADV_SUDO'),'runtime_token_unavailable':b('ADV_TOKEN'),'metadata_blocked':b('ADV_META'),'egress_blocked':b('ADV_EGRESS')},'log_tail':tail}, open('$RUNNER_TEMP/output/result.json','w'))"
           tail -20 "$RUNNER_TEMP/build.log"
 
       - name: Package output (trusted copy)
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/output"
-          if [ -d "$RUNNER_TEMP/app/dist" ]; then cp -r "$RUNNER_TEMP/app/dist" "$RUNNER_TEMP/output/dist"; fi
+          if [ -d "/home/builder/app/dist" ]; then cp -r "/home/builder/app/dist" "$RUNNER_TEMP/output/dist"; fi
           ls -R "$RUNNER_TEMP/output" | head -30
 
       - name: Upload build-output artifact

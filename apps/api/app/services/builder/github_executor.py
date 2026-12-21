@@ -110,20 +110,37 @@ def build_bundle_tar(files: dict[str, str]) -> bytes:
 
 
 class _UrllibHttp:
-    """Default transport: returns (status, body_bytes). Never logs headers."""
+    """Default transport: returns (status, body_bytes). Never logs headers.
+
+    Redirects are followed manually and the Authorization header is stripped
+    when the redirect crosses hosts — artifact downloads redirect to signed
+    blob URLs that reject forwarded Authorization headers (9C-5C live finding).
+    """
 
     def request(self, method, url, headers=None, json_body=None):
+        from urllib.parse import urljoin, urlparse
+
         data = json.dumps(json_body).encode() if json_body is not None else None
-        req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+        cur_headers = dict(headers or {})
         if json_body is not None:
-            req.add_header("Content-Type", "application/json")
-        try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                return resp.status, resp.read()
-        except urllib.error.HTTPError as exc:
-            return exc.code, exc.read()
-        except Exception as exc:
-            raise BuilderError(ERR_BUILDER_UNAVAILABLE, "GitHub API unreachable.") from exc
+            cur_headers["Content-Type"] = "application/json"
+        cur_url, cur_method, cur_data = url, method, data
+        for _ in range(6):
+            req = urllib.request.Request(cur_url, data=cur_data, method=cur_method, headers=cur_headers)
+            try:
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    return resp.status, resp.read()
+            except urllib.error.HTTPError as exc:
+                if exc.code in (301, 302, 303, 307, 308) and exc.headers.get("Location"):
+                    nxt = urljoin(cur_url, exc.headers["Location"])
+                    if urlparse(nxt).netloc != urlparse(cur_url).netloc:
+                        cur_headers.pop("Authorization", None)
+                    cur_url, cur_method, cur_data = nxt, "GET", None
+                    continue
+                return exc.code, exc.read()
+            except Exception as exc:
+                raise BuilderError(ERR_BUILDER_UNAVAILABLE, "GitHub API unreachable.") from exc
+        raise BuilderError(ERR_BUILDER_UNAVAILABLE, "GitHub API unreachable.")
 
 
 class GitHubActionsExecutor(BaseExecutor):
@@ -275,7 +292,15 @@ class GitHubActionsExecutor(BaseExecutor):
             return BuildOutcome(ok=False, logs="", errors=["no build-output artifact"],
                                 error_code="build_failed", executor=self.name,
                                 duration_ms=int((time.monotonic() - started) * 1000))
-        status, raw = self._api("GET", f"/repos/{repo}/actions/artifacts/{artifact['id']}/zip")
+        # Artifacts can lag run completion briefly (eventual consistency):
+        # retry transient download failures before failing closed.
+        raw = b""
+        for attempt in range(12):
+            status, raw = self._api("GET", f"/repos/{repo}/actions/artifacts/{artifact['id']}/zip")
+            if status < 400 and raw:
+                break
+            if attempt < 11:
+                time.sleep(self.poll_interval_s)
         if status >= 400 or not raw:
             raise BuilderError(ERR_BUILDER_UNAVAILABLE, "Artifact download failed.")
         return self._validate_and_build_outcome(raw, started)

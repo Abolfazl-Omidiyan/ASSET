@@ -58,10 +58,11 @@ def _good_zip() -> bytes:
 
 
 class FakeHttp:
-    def __init__(self, *, statuses=("completed",), zip_bytes=None, dispatch_status=204):
+    def __init__(self, *, statuses=("completed",), zip_bytes=None, dispatch_status=204, zip_fail_times=0):
         self.calls: list[tuple[str, str, dict | None]] = []
         self.statuses = list(statuses)
         self.zip_bytes = zip_bytes if zip_bytes is not None else _good_zip()
+        self.zip_fail_times = zip_fail_times
         self.dispatch_status = dispatch_status
         self.job_id: str | None = None
         self.cancelled = False
@@ -81,6 +82,9 @@ class FakeHttp:
         if url.rstrip("/").endswith("/artifacts") and method == "GET":
             return 200, b'{"artifacts": [{"id": 7, "name": "build-output"}]}'
         if "/artifacts/7/zip" in url:
+            if self.zip_fail_times > 0:
+                self.zip_fail_times -= 1
+                return 404, b"not found yet"
             return 200, self.zip_bytes
         if "/actions/runs/99" in url and method == "GET":
             status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
@@ -236,6 +240,8 @@ def test_workflow_file_security_posture():
     assert "sudo -u builder" in text
     assert "env -i" in text  # build processes get a scrubbed environment
     assert "ip6tables" in text
+    assert "/home/builder/app" in text  # app lives under builder home (traversal-safe)
+    assert "os.environ.get" in text  # booleans passed to python via env, not literal interpolation
     assert "ACTIONS_RUNTIME_TOKEN" in text  # adversarial probe present (expects denial)
     assert "retention-days: 1" in text
     assert 'echo "$BUNDLE_URL"' not in text and "echo $BUNDLE_URL" not in text
@@ -395,3 +401,31 @@ def test_artifact_success_requires_adversarial_checks(gh_settings):
     executor = GitHubActionsExecutor(http_client=FakeHttp(zip_bytes=forged), poll_interval_s=0.01, timeout_s=30)
     outcome = executor.execute(_request("sj_forge1"))
     assert not outcome.ok and outcome.error_code == "build_failed"
+
+
+def test_github_artifact_download_retries_transient_404(gh_settings):
+    # Found live in 9C-5C: artifacts can lag run completion (eventual consistency).
+    http = FakeHttp(zip_fail_times=2)
+    executor = GitHubActionsExecutor(http_client=http, poll_interval_s=0.01, timeout_s=30)
+    outcome = executor.execute(_request("sj_retry1"))
+    assert outcome.ok, outcome.errors
+
+
+def test_service_maps_executor_builder_error_to_clean_outcome(monkeypatch, gh_settings):
+    # Live finding: executor BuilderError must become a classified job error,
+    # not an unhandled exception surfaced as unexpected_internal_error.
+    class BoomExecutor:
+        name = "github-actions"
+
+        def execute(self, request):
+            raise BuilderError("builder_unavailable", "download failed")
+
+    monkeypatch.setattr(builder_service, "get_executor", lambda: BoomExecutor())
+    with SessionLocal() as db:
+        owner, project = _make_project(db)
+        job = _make_job(db, project, owner, "Build something")
+        outcome = builder_service.execute_app_job(db, job, project, owner, "Build something")
+        assert outcome.kind == "error"
+        assert outcome.error_code == "builder_unavailable"
+        db.expire_all()
+        assert db.scalar(select(StudioAppVersion).where(StudioAppVersion.project_id == project.id)) is None

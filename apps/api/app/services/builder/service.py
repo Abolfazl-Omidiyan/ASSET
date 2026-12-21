@@ -276,7 +276,22 @@ def execute_app_job(
     ):
         result = agent_result.final_build
     else:
-        result = executor.execute(request)
+        try:
+            result = executor.execute(request)
+        except BuilderError as exc:
+            # Executor failures (dispatch/transport/timeout) are builder errors,
+            # not unexpected job crashes: map to the taxonomy and fail the job
+            # cleanly with no version persisted (9C-5C live finding).
+            message = {
+                "builder_unavailable": "The application builder is unavailable right now. Please try again later.",
+                "build_failed": "The application failed to build and was not saved. Please rephrase the request.",
+            }.get(exc.code, "The application could not be built. Please try again.")
+            outcome = _error_outcome(db, project, message, exc.code, text)
+            outcome.plan = {"title": project.title, "module_type": "app",
+                            "executor": executor.name, "files": sorted(files)}
+            outcome.files = sorted(files)
+            outcome.build = {"status": "failed", "error_code": exc.code, "executor": executor.name}
+            return outcome
     plan = {
         "title": project.title,
         "module_type": "app",
