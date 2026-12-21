@@ -238,10 +238,15 @@ def delete_project(db: Session, project_id: int, user: User) -> None:
             delete(StudioJobEvent).where(StudioJobEvent.job_id.in_(job_ids))
         )
         db.execute(delete(StudioJob).where(StudioJob.id.in_(job_ids)))
-    # Builder projects: remove app versions explicitly (FK CASCADE also exists
-    # on PostgreSQL; explicit delete keeps SQLite behaviour identical).
+    # Builder projects: remove app versions explicitly. The project's own
+    # current_app_version_id FK points AT a version row, so it must be nulled
+    # (and flushed) before the versions can be deleted — PostgreSQL enforces
+    # this, SQLite in tests does not (caught by CI, 9C-5C).
     from app.models.studio_app import StudioAppVersion
 
+    if getattr(project, "current_app_version_id", None) is not None:
+        project.current_app_version_id = None
+        db.flush()
     db.execute(
         delete(StudioAppVersion).where(StudioAppVersion.project_id == project.id)
     )
