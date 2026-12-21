@@ -403,6 +403,57 @@ def test_artifact_success_requires_adversarial_checks(gh_settings):
     assert not outcome.ok and outcome.error_code == "build_failed"
 
 
+def test_urllib_transport_strips_authorization_on_cross_host_redirect():
+    """Regression (9C-5C live): artifact downloads 302 to pre-signed blob URLs
+    that reject a forwarded Authorization header. The transport must follow
+    the redirect WITHOUT credentials when the host changes."""
+    import http.server
+    import threading
+
+    from app.services.builder.github_executor import _UrllibHttp
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - http.server API
+            if self.headers.get("Authorization"):
+                self.send_response(403)
+                self.end_headers()
+                self.wfile.write(b"auth-not-allowed")
+            else:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"signed-blob-content")
+
+        def log_message(self, *args):  # noqa: ARG002
+            pass
+
+    target_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Target)
+    target_port = target_srv.server_address[1]
+    threading.Thread(target=target_srv.serve_forever, daemon=True).start()
+
+    class Redirector(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target_port}/blob?sig=abc")
+            self.end_headers()
+
+        def log_message(self, *args):  # noqa: ARG002
+            pass
+
+    redir_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirector)
+    redir_port = redir_srv.server_address[1]
+    threading.Thread(target=redir_srv.serve_forever, daemon=True).start()
+    try:
+        status, body = _UrllibHttp().request(
+            "GET", f"http://127.0.0.1:{redir_port}/zip",
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        assert status == 200
+        assert body == b"signed-blob-content"
+    finally:
+        target_srv.shutdown()
+        redir_srv.shutdown()
+
+
 def test_github_artifact_download_retries_transient_404(gh_settings):
     # Found live in 9C-5C: artifacts can lag run completion (eventual consistency).
     http = FakeHttp(zip_fail_times=2)

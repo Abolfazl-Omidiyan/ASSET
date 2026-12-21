@@ -112,14 +112,22 @@ def build_bundle_tar(files: dict[str, str]) -> bytes:
 class _UrllibHttp:
     """Default transport: returns (status, body_bytes). Never logs headers.
 
-    Redirects are followed manually and the Authorization header is stripped
-    when the redirect crosses hosts — artifact downloads redirect to signed
-    blob URLs that reject forwarded Authorization headers (9C-5C live finding).
+    Redirects are followed manually with an opener that refuses automatic
+    redirects, and the Authorization header is stripped whenever the redirect
+    crosses hosts. GitHub artifact downloads 302 to pre-signed blob URLs that
+    reject forwarded Authorization headers — urllib's default redirect handling
+    forwards them and fails (9C-5C live finding: small artifacts served inline
+    worked, redirected ones 403'd).
     """
 
     def request(self, method, url, headers=None, json_body=None):
         from urllib.parse import urljoin, urlparse
 
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ARG002
+                return None
+
+        opener = urllib.request.build_opener(_NoRedirect)
         data = json.dumps(json_body).encode() if json_body is not None else None
         cur_headers = dict(headers or {})
         if json_body is not None:
@@ -128,7 +136,7 @@ class _UrllibHttp:
         for _ in range(6):
             req = urllib.request.Request(cur_url, data=cur_data, method=cur_method, headers=cur_headers)
             try:
-                with urllib.request.urlopen(req, timeout=120) as resp:
+                with opener.open(req, timeout=120) as resp:
                     return resp.status, resp.read()
             except urllib.error.HTTPError as exc:
                 if exc.code in (301, 302, 303, 307, 308) and exc.headers.get("Location"):
@@ -138,6 +146,8 @@ class _UrllibHttp:
                     cur_url, cur_method, cur_data = nxt, "GET", None
                     continue
                 return exc.code, exc.read()
+            except BuilderError:
+                raise
             except Exception as exc:
                 raise BuilderError(ERR_BUILDER_UNAVAILABLE, "GitHub API unreachable.") from exc
         raise BuilderError(ERR_BUILDER_UNAVAILABLE, "GitHub API unreachable.")
