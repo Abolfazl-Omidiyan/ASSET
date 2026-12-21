@@ -74,18 +74,15 @@ jobs:
             sudo $tool -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
           done
           REG_IPS=$(getent ahostsv4 registry.npmjs.org | awk '{print $1}' | sort -u)
-          for NS in $(awk '/nameserver/{print $2}' /etc/resolv.conf); do
-            case "$NS" in
-              *:*)
-                sudo ip6tables -A OUTPUT -p udp -d "$NS" --dport 53 -j ACCEPT || true
-                sudo ip6tables -A OUTPUT -p tcp -d "$NS" --dport 53 -j ACCEPT || true
-                ;;
-              *)
-                sudo iptables -A OUTPUT -p udp -d "$NS" --dport 53 -j ACCEPT || true
-                sudo iptables -A OUTPUT -p tcp -d "$NS" --dport 53 -j ACCEPT || true
-                ;;
-            esac
-          done
+          # DNS (53) allowed to any resolver during INSTALL only: the runner's
+          # stub resolver forwards to upstreams not listed in resolv.conf, so
+          # per-nameserver rules intermittently break resolution (9C-5C runs).
+          # Build/smoke phases deny DNS entirely; tunneling residual is
+          # install-phase-only and documented in the audit doc.
+          sudo iptables -A OUTPUT -p udp --dport 53 -j ACCEPT
+          sudo iptables -A OUTPUT -p tcp --dport 53 -j ACCEPT
+          sudo ip6tables -A OUTPUT -p udp --dport 53 -j ACCEPT || true
+          sudo ip6tables -A OUTPUT -p tcp --dport 53 -j ACCEPT || true
           for ip in $REG_IPS; do sudo iptables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT; done
           sudo iptables -A OUTPUT -j DROP
           # IPv6 egress denied outright (loopback excepted): forces IPv4-only
@@ -95,7 +92,7 @@ jobs:
           sudo ip6tables -A OUTPUT -j DROP
           # Fail closed: whatever cannot be verified now must not proceed.
           sudo -u builder env -i HOME=/home/builder PATH="$PATH" \
-            curl -sS -o /dev/null -w 'registry %{http_code}\n' -m 10 https://registry.npmjs.org/react \
+            curl -sS -o /dev/null -w 'registry %{http_code}\n' -m 30 https://registry.npmjs.org/react \
             || { echo "REGISTRY_PROBE_FAILED"; exit 1; }
           if sudo -u builder env -i HOME=/home/builder PATH="$PATH" curl -sS -m 10 -o /dev/null https://example.com 2>/dev/null; then
             echo "EGRESS_PROBE_FAILED example.com reachable under allowlist"
