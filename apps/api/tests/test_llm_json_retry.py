@@ -40,7 +40,7 @@ def test_operator_flag_disables_thinking_globally(monkeypatch) -> None:
     monkeypatch.setattr(settings, "ai_extra_body", "", raising=False)
     monkeypatch.setattr(settings, "ai_disable_thinking", True, raising=False)
     body = settings.llm_extra_body()
-    assert body.get("chat_template_kwargs", {}).get("thinking") is False
+    assert body.get("chat_template_kwargs", {}).get("enable_thinking") is False
 
 
 def test_llm_extra_body_without_flag_is_empty(monkeypatch) -> None:

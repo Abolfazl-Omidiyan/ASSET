@@ -86,6 +86,29 @@ class Settings(BaseSettings):
     studio_job_lease_seconds: int = 900
     studio_job_heartbeat_seconds: int = 30
     studio_job_stream_timeout_seconds: int = 900
+    # Phase 9C builder foundation: "mock" deterministic executor for now;
+    # "sandbox" (Render Sandboxes) is reserved for 9C-2 and fails closed.
+    studio_builder_enabled: bool = True
+    studio_builder_executor: str = "mock"
+    # Phase 9C-3: real agent ("llm") vs deterministic stub ("stub", default).
+    studio_builder_agent: str = "stub"
+    # Phase 9C-3 safety gate: sandbox execution stays DISABLED until the E1
+    # live Render verification and E2 provider probe pass (see 9C-2 report).
+    studio_builder_sandbox_enabled: bool = False
+    # Local artifact store root for built bundles; empty = system temp dir.
+    studio_builder_artifact_dir: str = ""
+    # Phase 9C-5A GitHub Actions executor (disabled by default; requires the
+    # explicit enable flag below plus a fine-grained PAT in env — server-side
+    # only, never exposed to runners or browsers).
+    studio_builder_github_enabled: bool = False
+    studio_builder_github_repo: str = "Abolfazl-Omidiyan/ASSET"
+    studio_builder_github_workflow: str = "builder-build.yml"
+    studio_builder_public_base_url: str = ""
+    # Phase 9C-5B (R4): dedicated HMAC secret for signed bundle URLs.
+    # Deliberately NO fallback to the PAT or SECRET_KEY (key separation);
+    # empty = bundle delivery fails closed.
+    studio_builder_bundle_secret: str = ""
+    github_builder_token: str = ""
 
     # --- Login rate limiting (failed attempts per window) ---
     login_rate_limit: int = 10
@@ -349,7 +372,11 @@ class Settings(BaseSettings):
                 pass
         if disable_thinking or self.ai_disable_thinking:
             kwargs = dict(body.get("chat_template_kwargs") or {})
-            kwargs.setdefault("thinking", False)
+            # Documented knob for the deployed NVIDIA-hosted Nemotron family
+            # is enable_thinking (Phase 9C-2 E2 evidence); providers ignoring
+            # unknown chat_template_kwargs keys tolerate either spelling, but
+            # only enable_thinking actually suppresses reasoning where supported.
+            kwargs.setdefault("enable_thinking", False)
             body["chat_template_kwargs"] = kwargs
         return body
 

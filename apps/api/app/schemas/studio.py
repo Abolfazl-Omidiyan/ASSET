@@ -13,6 +13,8 @@ StudioProjectStatus = Literal["draft", "active", "archived"]
 class StudioProjectCreate(BaseModel):
     title: str = Field(min_length=1, max_length=255)
     content_module_id: int | None = None
+    # Phase 9C-1: "artifact" (default, existing pipeline) or "app" (builder).
+    kind: Literal["artifact", "app"] = "artifact"
     # Optional existing chat session. When omitted, the server creates one.
     chat_session_id: str | None = Field(default=None, min_length=1, max_length=100)
     status: StudioProjectStatus = "draft"
@@ -30,6 +32,8 @@ class StudioProjectOut(BaseModel):
     id: int
     owner_id: int
     content_module_id: int | None
+    kind: str = "artifact"
+    current_app_version_id: int | None = None
     chat_session_id: str
     title: str
     status: str
@@ -116,7 +120,30 @@ StudioStreamEventName = Literal[
     "preview_ready",
     "error",
     "done",
+    "files",
+    "build",
 ]
+
+
+class StudioAppVersionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    project_id: int
+    version_number: int
+    template_version: str
+    artifact_key: str | None = None
+    build_status: str
+    description: str | None = None
+    is_current: bool = False
+    created_at: datetime
+
+
+class StudioAppFileOut(BaseModel):
+    path: str
+    sha256: str
+    size_bytes: int
+    content: str
 
 
 class StudioMessageOut(BaseModel):

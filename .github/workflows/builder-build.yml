@@ -1,0 +1,153 @@
+name: builder-build
+
+# Phase 9C-5B hardened workflow (audit 9C-5A.1 remediations R1-R6):
+# - NO checkout (runner never holds repo credentials), permissions: {}
+# - Signed bundle URL scoped to the download step env only (never job env)
+# - All untrusted execution (install/build/smoke source code) runs as the
+#   dedicated unprivileged `builder` user with a clean environment:
+#   no sudo rights, no runner-group membership, cannot read the runner
+#   user's processes/environment (incl. ACTIONS_RUNTIME_TOKEN)
+# - Egress enforced for IPv4 AND IPv6: registry-only during install,
+#   deny-all during build/smoke; rules set/applied by trusted root steps,
+#   flushed via trap; firewall setup failure fails the step closed
+# - Adversarial self-probes run as `builder` before the build and their
+#   booleans are written into result.json by the TRUSTED shell (the server
+#   rejects ok=true without all-true adversarial_checks)
+# - Only pinned action: upload-artifact v4.6.2 by full commit SHA
+
+run-name: builder-${{ inputs.job_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "ASSET builder job id"
+        required: true
+        type: string
+      bundle_url:
+        description: "Signed one-time bundle URL (contains token; never logged)"
+        required: true
+        type: string
+
+permissions: {}
+
+# One run per builder job at a time (duplicate dispatches queue, never parallel-run;
+# API-side idempotency remains the primary duplicate guard).
+concurrency:
+  group: builder-${{ inputs.job_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build-${{ inputs.job_id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download and unpack bundle (step-scoped credential)
+        env:
+          BUNDLE_URL: ${{ inputs.bundle_url }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/app" "$RUNNER_TEMP/output"
+          curl -fsSL "$BUNDLE_URL" -o "$RUNNER_TEMP/bundle.tar.gz"
+          tar -xzf "$RUNNER_TEMP/bundle.tar.gz" -C "$RUNNER_TEMP/app"
+          ls "$RUNNER_TEMP/app"
+
+      - name: Prepare builder user and install (registry-only egress, v4+v6)
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          set -e
+          id builder >/dev/null 2>&1 || sudo useradd -m -s /bin/bash builder
+          sudo chown -R builder:builder "$RUNNER_TEMP/app"
+          sudo chmod 700 "$RUNNER_TEMP/output"
+          flush_fw() {
+            sudo iptables -F OUTPUT || true
+            sudo ip6tables -F OUTPUT || true
+          }
+          trap flush_fw EXIT
+          NS=$(awk '/nameserver/{print $2; exit}' /etc/resolv.conf)
+          flush_fw
+          for tool in iptables ip6tables; do
+            sudo $tool -A OUTPUT -o lo -j ACCEPT
+            sudo $tool -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+          done
+          REG_IPS=$(getent ahostsv4 registry.npmjs.org | awk '{print $1}' | sort -u)
+          REG6_IPS=$(getent ahostsv6 registry.npmjs.org | awk '{print $1}' | sort -u || true)
+          [ -n "$NS" ] && sudo iptables -A OUTPUT -p udp -d "$NS" --dport 53 -j ACCEPT
+          for ip in $REG_IPS; do sudo iptables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT; done
+          for ip in $REG6_IPS; do sudo ip6tables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT; done
+          sudo iptables -A OUTPUT -j DROP
+          sudo ip6tables -A OUTPUT -j DROP
+          # Fail closed: whatever cannot be verified now must not proceed.
+          sudo -u builder env -i HOME=/home/builder PATH="$PATH" \
+            curl -sS -o /dev/null -w 'registry %{http_code}\n' -m 10 https://registry.npmjs.org/react \
+            || { echo "REGISTRY_PROBE_FAILED"; exit 1; }
+          if sudo -u builder env -i HOME=/home/builder PATH="$PATH" curl -sS -m 10 -o /dev/null https://example.com 2>/dev/null; then
+            echo "EGRESS_PROBE_FAILED example.com reachable under allowlist"
+            exit 1
+          fi
+          echo "install-phase probes OK"
+          if ! sudo -u builder env -i HOME=/home/builder PATH="$PATH" npm install --ignore-scripts --no-audit --no-fund; then
+            python3 -c "import json; json.dump({'ok':False,'phase':'install','error_code':'dependency_install_failed','errors':['npm install failed'],'smoke_checks':{}}, open('$RUNNER_TEMP/output/result.json','w'))"
+            exit 1
+          fi
+
+      - name: Build and smoke (deny-all egress, as builder)
+        if: always()
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          if [ -f "$RUNNER_TEMP/output/result.json" ] && grep -q '"ok":false' "$RUNNER_TEMP/output/result.json"; then
+            echo "install already failed; preserving result.json"
+            exit 0
+          fi
+          flush_fw() {
+            sudo iptables -F OUTPUT || true
+            sudo ip6tables -F OUTPUT || true
+          }
+          trap flush_fw EXIT
+          flush_fw
+          for tool in iptables ip6tables; do
+            sudo $tool -A OUTPUT -o lo -j ACCEPT
+            sudo $tool -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+            sudo $tool -A OUTPUT -j DROP
+          done
+          # Adversarial self-probes, executed AS the unprivileged builder user.
+          # Booleans are captured by this trusted shell and written to result.json;
+          # the server rejects ok=true without all-true adversarial_checks.
+          ADV_SUDO=false; ADV_TOKEN=false; ADV_META=false; ADV_EGRESS=false
+          if ! sudo -u builder sudo -n true 2>/dev/null; then ADV_SUDO=true; fi
+          if ! sudo -u builder bash -c 'grep -rl ACTIONS_RUNTIME_TOKEN /proc/[0-9]*/environ 2>/dev/null | grep -q .'; then ADV_TOKEN=true; fi
+          if ! sudo -u builder env -i HOME=/home/builder PATH="$PATH" curl -sS -m 5 -o /dev/null http://169.254.169.254/latest/meta-data/ 2>/dev/null; then ADV_META=true; fi
+          if ! sudo -u builder env -i HOME=/home/builder PATH="$PATH" curl -sS -m 5 -o /dev/null https://example.com 2>/dev/null; then ADV_EGRESS=true; fi
+          echo "adversarial: sudo_denied=$ADV_SUDO runtime_token_unavailable=$ADV_TOKEN metadata_blocked=$ADV_META egress_blocked=$ADV_EGRESS"
+          set +e
+          sudo -u builder env -i HOME=/home/builder PATH="$PATH" npm run build > "$RUNNER_TEMP/build.log" 2>&1
+          BUILD_CODE=$?
+          if [ $BUILD_CODE -ne 0 ]; then
+            FWD=$ADV_SUDO; TOK=$ADV_TOKEN; MET=$ADV_META; EGR=$ADV_EGRESS
+            python3 -c "import json; tail=open('$RUNNER_TEMP/build.log').read()[-2000:]; json.dump({'ok':False,'phase':'build','error_code':'build_failed','errors':['npm run build failed'],'smoke_checks':{},'adversarial_checks':{'sudo_denied':$FWD,'runtime_token_unavailable':$TOK,'metadata_blocked':$MET,'egress_blocked':$EGR},'log_tail':tail}, open('$RUNNER_TEMP/output/result.json','w'))"
+            tail -20 "$RUNNER_TEMP/build.log"
+            exit 1
+          fi
+          IDX=false; JS=false
+          [ -f dist/index.html ] && IDX=true
+          ls dist/assets/*.js >/dev/null 2>&1 && JS=true
+          FWD=$ADV_SUDO; TOK=$ADV_TOKEN; MET=$ADV_META; EGR=$ADV_EGRESS
+          python3 -c "import json; tail=open('$RUNNER_TEMP/build.log').read()[-2000:]; json.dump({'ok':True,'phase':'smoke','error_code':None,'errors':[],'smoke_checks':{'index_html':$IDX,'js_asset':$JS},'adversarial_checks':{'sudo_denied':$FWD,'runtime_token_unavailable':$TOK,'metadata_blocked':$MET,'egress_blocked':$EGR},'log_tail':tail}, open('$RUNNER_TEMP/output/result.json','w'))"
+          tail -20 "$RUNNER_TEMP/build.log"
+
+      - name: Package output (trusted copy)
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/output"
+          if [ -d "$RUNNER_TEMP/app/dist" ]; then cp -r "$RUNNER_TEMP/app/dist" "$RUNNER_TEMP/output/dist"; fi
+          ls -R "$RUNNER_TEMP/output" | head -30
+
+      - name: Upload build-output artifact
+        if: always()
+        # actions/upload-artifact v4.6.2 pinned by commit SHA (R6)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: build-output
+          path: ${{ runner.temp }}/output
+          retention-days: 1
+          if-no-files-found: error

@@ -25,6 +25,7 @@ from app.models.studio_job import StudioJob, StudioJobEvent
 from app.models.studio_project import StudioProject
 from app.models.user import User
 from app.services import chat_service, studio_generation_service
+from app.services.builder import service as studio_builder_service
 
 logger = logging.getLogger("asset.studio.jobs")
 
@@ -167,7 +168,16 @@ def create_or_get_job(
     base_module_id = project.content_module_id
     base_version_id = None
     job_type = "initial_generation"
-    if base_module_id is not None:
+    if getattr(project, "kind", "artifact") == "app":
+        # Builder pipeline (Phase 9C): no content module is involved; the
+        # current app version (if any) is the edit base.
+        if project.current_app_version_id is None:
+            job_type = "app_create"
+        else:
+            job_type = "app_edit"
+            base_version_id = project.current_app_version_id
+        base_module_id = None
+    elif base_module_id is not None:
         module = db.get(ContentModule, base_module_id)
         if module is None or module.created_by != project.owner_id:
             raise HTTPException(
@@ -235,6 +245,47 @@ def create_or_get_job(
     db.refresh(job)
     start_job_thread(job.id)
     return job, True
+
+
+def cancel_job(db: Session, job_id: str, user: User) -> StudioJob:
+    """Cancel a job that has not started yet (Phase 9C-3 cancellation design).
+
+    Only QUEUED jobs can be cancelled: the transition is a compare-and-swap
+    on status so a racing claim either wins first (cancel then 409s) or the
+    cancel wins and the claim can never take the job. Running jobs are not
+    cancellable in this phase — executor termination for running builds is
+    9C-3b work; terminal jobs are immutable (409).
+    """
+    job = _job_or_404(db, job_id, user)
+    if job.status != QUEUED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only a queued job can be cancelled in this phase",
+        )
+    now = _utcnow()
+    result = db.execute(
+        update(StudioJob)
+        .where(StudioJob.id == job_id, StudioJob.status == QUEUED)
+        .values(
+            status=CANCELLED,
+            active_key=None,
+            completed_at=now,
+            lease_owner=None,
+            lease_expires_at=None,
+            updated_at=now,
+        )
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only a queued job can be cancelled in this phase",
+        )
+    append_event(db, job_id, "status", {"stage": "cancelled", "text": "Job cancelled before it started."})
+    append_event(db, job_id, "done", {})
+    db.commit()
+    db.refresh(job)
+    return job
 
 
 def _claim_job(db: Session, job_id: str, worker_id: str) -> StudioJob | None:
@@ -418,6 +469,36 @@ def _reconcile_before_execution(db: Session, job: StudioJob) -> bool:
                 append_event(db, job.id, "done", {})
                 db.commit()
                 return True
+
+    if job.job_type in ("app_create", "app_edit"):
+        # Builder crash recovery: the version was persisted (idempotency key
+        # in its description) but the job never finished — never rebuild.
+        from app.models.studio_app import StudioAppVersion
+
+        built = db.scalars(
+            select(StudioAppVersion)
+            .where(
+                StudioAppVersion.project_id == job.project_id,
+                StudioAppVersion.description.like(f"builder:{job.id}:%"),
+            )
+            .order_by(StudioAppVersion.version_number.desc())
+        ).all()
+        if built:
+            version = built[0]
+            job.status = SUCCEEDED
+            job.active_key = None
+            job.result_module_id = None
+            job.result_version_id = version.id
+            job.completed_at = _utcnow()
+            append_event(
+                db,
+                job.id,
+                "preview_ready",
+                {"version_id": version.id, "version_number": version.version_number},
+            )
+            append_event(db, job.id, "done", {})
+            db.commit()
+            return True
     return False
 
 
@@ -517,6 +598,92 @@ def _execute_job(job_id: str, worker_id: str) -> None:
                         error_message="Base version is no longer current",
                     )
                     return
+
+            if job.job_type in ("app_create", "app_edit"):
+                # Builder pipeline (Phase 9C): same durable job/SSE lifecycle,
+                # different executor. Success events are emitted only after
+                # the builder service has persisted the new version.
+                if (
+                    job.job_type == "app_edit"
+                    and job.base_version_id is not None
+                    and project.current_app_version_id != job.base_version_id
+                ):
+                    _finish_job(
+                        db,
+                        job_id,
+                        worker_id,
+                        status_value=FAILED,
+                        events=[
+                            (
+                                "error",
+                                {
+                                    "detail": "This edit is stale. Reload the latest application and try again.",
+                                    "code": "stale_revision",
+                                },
+                            )
+                        ],
+                        error_code="stale_revision",
+                        error_message="Base app version is no longer current",
+                    )
+                    return
+
+                outcome = studio_builder_service.execute_app_job(
+                    db, job, project, owner, message.text
+                )
+                app_events: list[tuple[str, dict]] = []
+                if outcome.plan:
+                    app_events.append(("plan", outcome.plan))
+                if outcome.files:
+                    app_events.append(("files", {"files": outcome.files}))
+                if outcome.build:
+                    app_events.append(("build", outcome.build))
+                if outcome.kind == "artifact":
+                    app_events.append(
+                        (
+                            "preview_ready",
+                            {
+                                "version_id": outcome.version_id,
+                                "version_number": outcome.version_number,
+                                "preview_ref": outcome.preview_ref,
+                                "artifact_key": outcome.artifact_key,
+                            },
+                        )
+                    )
+                    app_events.append(
+                        ("delta", {"message_id": outcome.message_id, "text": outcome.text})
+                    )
+                    _finish_job(
+                        db,
+                        job_id,
+                        worker_id,
+                        status_value=SUCCEEDED,
+                        events=app_events,
+                        result_module_id=None,
+                        result_version_id=outcome.version_id,
+                    )
+                else:
+                    app_events.append(
+                        (
+                            "error",
+                            {
+                                "message_id": outcome.message_id,
+                                "detail": outcome.text,
+                                "code": outcome.error_code,
+                            },
+                        )
+                    )
+                    _finish_job(
+                        db,
+                        job_id,
+                        worker_id,
+                        status_value=FAILED,
+                        events=app_events,
+                        result_module_id=None,
+                        result_version_id=None,
+                        error_code=outcome.error_code,
+                        error_message=outcome.text,
+                    )
+                return
 
             result = studio_generation_service.process_message(
                 db,
