@@ -216,6 +216,8 @@ class BuilderAgent:
             )},
         ]
         total_tokens = 0
+        prompt_total = 0
+        completion_total = 0
         malformed = 0
         native_tools = True
         for step in range(1, self.max_steps + 1):
@@ -230,7 +232,9 @@ class BuilderAgent:
                     continue
                 raise BuilderError(ERR_BUILDER_UNAVAILABLE, "Provider call failed.") from exc
             usage = (resp or {}).get("usage") or {}
-            total_tokens += int(usage.get("prompt_tokens", 0)) + int(usage.get("completion_tokens", 0))
+            prompt_total += int(usage.get("prompt_tokens", 0) or 0)
+            completion_total += int(usage.get("completion_tokens", 0) or 0)
+            total_tokens = prompt_total + completion_total
             if total_tokens > self.max_total_tokens and self.max_total_tokens > 0:
                 raise BuilderError("build_failed", "Agent token budget exceeded.")
             calls = (resp or {}).get("tool_calls") or []
@@ -265,7 +269,7 @@ class BuilderAgent:
                 return AgentResult(
                     files=files, summary=summary or "Built.",
                     steps=step, builds=state.get("builds", 0),
-                    prompt_tokens=total_tokens, completion_tokens=0,
+                    prompt_tokens=prompt_total, completion_tokens=completion_total,
                     final_build=state.get("final_build"),
                     build_manifest_hash=state.get("final_build_hash"),
                 )

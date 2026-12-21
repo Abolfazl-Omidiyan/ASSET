@@ -386,3 +386,64 @@ def test_cancel_running_or_terminal_job_conflicts():
         with pytest.raises(HTTPException) as excinfo:
             studio_job_service.cancel_job(db, job.id, owner)
         assert excinfo.value.status_code == 409
+
+
+# --- 9C-3A review fixes ------------------------------------------------------------
+
+
+def test_cross_owner_identical_blob_is_readable_by_second_owner():
+    """Blobs dedupe globally by hash; a second owner whose version references
+    a blob first stored by another owner must still be able to read it
+    (identical hash ⇒ identical bytes)."""
+    with SessionLocal() as db:
+        owner_a, project_a = _make_project(db)
+        job_a = _make_job(db, project_a, owner_a, "Build a travel quiz app")
+        out_a = builder_service.execute_app_job(db, job_a, project_a, owner_a, "Build a travel quiz app")
+        assert out_a.kind == "artifact"
+
+        owner_b, project_b = _make_project(db)
+        job_b = _make_job(db, project_b, owner_b, "Build a travel quiz app")
+        out_b = builder_service.execute_app_job(db, job_b, project_b, owner_b, "Build a travel quiz app")
+        assert out_b.kind == "artifact"
+
+        db.expire_all()
+        pkg = builder_service.get_app_file(db, project_b, out_b.version_id, "package.json")
+        assert "react" in pkg["content"]
+
+
+def test_recovery_preview_survives_executor_unavailable(monkeypatch):
+    def _raise():
+        raise BuilderError("builder_unavailable", "down")
+
+    monkeypatch.setattr(builder_service, "get_executor", _raise)
+    with SessionLocal() as db:
+        owner, project = _make_project(db)
+        job = _make_job(db, project, owner, "Build recovered app")
+        version = StudioAppVersion(
+            project_id=project.id,
+            version_number=1,
+            manifest_json="{}",
+            template_version="vite-react-ts-1",
+            artifact_key="deadbeef",
+            build_status="succeeded",
+            description=f"builder:{job.id}: created app",
+            created_by=owner.id,
+        )
+        db.add(version)
+        db.commit()
+        outcome = builder_service.execute_app_job(db, job, project, owner, "Build recovered app")
+        assert outcome.kind == "artifact"
+        assert outcome.version_id == version.id
+        assert outcome.preview_ref == f"preview://projects/{project.id}/versions/1"
+
+
+def test_agent_token_accounting_splits_prompt_and_completion():
+    responses = [
+        _call("write_file", {"path": "src/App.tsx", "content": "export default () => null;"}),
+        _call("run_build", {}),
+        _call("finish", {"summary": "ok"}),
+    ]
+    agent = BuilderAgent(complete_fn=_scripted(responses), executor=MockExecutor())
+    result = agent.run(base_files=_minimal_files(), user_text="x", job_id="j", project_id=1, owner_id=1)
+    assert result.prompt_tokens == 300
+    assert result.completion_tokens == 150

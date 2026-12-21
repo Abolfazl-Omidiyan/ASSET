@@ -165,7 +165,14 @@ def execute_app_job(
     """Build (or rebuild) the app for one job. Persists a version only on success."""
     existing = _already_built(db, job)
     if existing is not None:
-        executor = get_executor()
+        # Recovery must not depend on the executor being available right now:
+        # the build already succeeded; fall back to the logical preview ref.
+        try:
+            preview_ref = get_executor().publish_preview(
+                project.id, existing.version_number, existing.artifact_key or ""
+            )
+        except BuilderError:
+            preview_ref = f"preview://projects/{project.id}/versions/{existing.version_number}"
         return BuilderJobOutcome(
             kind="artifact",
             text="Recovered a completed build. The preview is ready.",
@@ -175,9 +182,7 @@ def execute_app_job(
             version_id=existing.id,
             version_number=existing.version_number,
             artifact_key=existing.artifact_key,
-            preview_ref=executor.publish_preview(
-                project.id, existing.version_number, existing.artifact_key or ""
-            ),
+            preview_ref=preview_ref,
         )
 
     if not settings.studio_builder_enabled:
@@ -361,7 +366,11 @@ def get_app_file(db: Session, project: StudioProject, version_id: int, path: str
     if meta is None:
         raise HTTPException(status_code=404, detail="File not found in this version")
     blob = db.get(StudioAppFileBlob, meta.get("sha256", ""))
-    if blob is None or blob.owner_id != project.owner_id:
+    # Blobs are content-addressed by sha256: identical hash means identical
+    # bytes regardless of which owner first stored them, so existence of the
+    # row (as in _load_version_files) is sufficient — an owner check here
+    # would 404 legitimate files deduped across owners (9C-3A fix).
+    if blob is None:
         raise HTTPException(status_code=404, detail="File not found in this version")
     return {
         "path": path,
