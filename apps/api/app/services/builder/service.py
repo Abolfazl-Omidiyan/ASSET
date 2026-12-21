@@ -164,8 +164,15 @@ def validate_dependency_policy(files: dict[str, str]) -> None:
         parsed = urlparse(resolved)
         if parsed.scheme != "https" or parsed.hostname != ALLOWED_REGISTRY_HOST:
             reject(f"lockfile entry {path!r} resolved off-registry: {resolved!r}")
-        if not meta.get("integrity"):
-            reject(f"lockfile entry {path!r} missing integrity hash")
+        integrity = meta.get("integrity") or ""
+        if not re.match(r"^sha512-[A-Za-z0-9+/]+={0,2}$", integrity):
+            reject(f"lockfile entry {path!r} missing/malformed sha512 integrity")
+        # 9C-5E audit: no lockfile entry may carry an install script, with ONE
+        # named exception — fsevents (optional macOS watcher dep in the
+        # verified template tree; platform-skipped on Linux and suppressed by
+        # --ignore-scripts regardless). Any other hasInstallScript = reject.
+        if meta.get("hasInstallScript") and path != "node_modules/fsevents":
+            reject(f"lockfile entry {path!r} carries an install script")
 
 
 @dataclass

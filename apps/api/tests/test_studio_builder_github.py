@@ -553,7 +553,20 @@ def test_dependency_policy_rejects_off_registry_or_unpinned_lockfile():
     def root_mismatch(lock):
         lock["packages"][""]["dependencies"]["react"] = "^0.0.1"
 
-    for mutate in (evil_host, http_scheme, no_integrity, root_mismatch):
+    def bad_integrity_format(lock):
+        for meta in lock["packages"].values():
+            if meta.get("integrity"):
+                meta["integrity"] = "md5-deadbeef"
+                break
+
+    def sneaky_install_script(lock):
+        for path, meta in lock["packages"].items():
+            if path and "fsevents" not in path:
+                meta["hasInstallScript"] = True
+                break
+
+    for mutate in (evil_host, http_scheme, no_integrity, root_mismatch,
+                   bad_integrity_format, sneaky_install_script):
         _assert_policy_rejects(_mutated_files(mutate_lock=mutate))
     _assert_policy_rejects(_mutated_files(drop_lock=True))
 
