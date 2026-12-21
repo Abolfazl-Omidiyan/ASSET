@@ -341,6 +341,31 @@ def restore_project_app_version(
     )
 
 
+@router.get("/builder/bundles/{job_id}")
+def download_builder_bundle(
+    job_id: str,
+    t: str = Query(default=""),
+    exp: int = Query(default=0),
+):
+    """Signed, job-scoped source bundle for the GitHub Actions builder runner.
+
+    The runner holds no ASSET token; the HMAC `t` (15-minute expiry, bound to
+    this job_id) is its only credential. Expired/foreign tokens get 404 so job
+    existence is not leaked.
+    """
+    from fastapi import HTTPException as _HTTPException
+    from fastapi.responses import Response as _Response
+
+    from app.services.builder.github_executor import pop_bundle, verify_bundle_token
+
+    if not verify_bundle_token(job_id, exp, t):
+        raise _HTTPException(status_code=404, detail="Bundle not found")
+    data = pop_bundle(job_id)
+    if data is None:
+        raise _HTTPException(status_code=404, detail="Bundle not found")
+    return _Response(content=data, media_type="application/gzip")
+
+
 @router.post("/projects/{project_id}/stream")
 def stream_project_message(
     project_id: int,

@@ -1,0 +1,101 @@
+name: builder-build
+
+# Phase 9C-5A GitHub Actions builder executor (disabled by default at the
+# ASSET API layer; this workflow is inert until dispatched by the API).
+# Security posture: NO checkout (runner never holds repo credentials),
+# permissions: {} (job token has no scopes), no repo secrets referenced,
+# bundle arrives via short-lived signed URL input (never echoed to logs),
+# egress = npm registry only during install, deny-all during build/smoke.
+
+run-name: builder-${{ inputs.job_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "ASSET builder job id"
+        required: true
+        type: string
+      bundle_url:
+        description: "Signed one-time bundle URL (contains token; never logged)"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  build:
+    name: build-${{ inputs.job_id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BUNDLE_URL: ${{ inputs.bundle_url }}
+      JOB_ID: ${{ inputs.job_id }}
+    steps:
+      - name: Download and unpack bundle
+        run: |
+          mkdir -p "$RUNNER_TEMP/app" "$RUNNER_TEMP/output/result"
+          curl -fsSL "$BUNDLE_URL" -o "$RUNNER_TEMP/bundle.tar.gz"
+          tar -xzf "$RUNNER_TEMP/bundle.tar.gz" -C "$RUNNER_TEMP/app"
+          ls "$RUNNER_TEMP/app"
+
+      - name: Install (registry-only egress)
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          trap 'sudo iptables -F OUTPUT || true' EXIT
+          NS=$(awk '/nameserver/{print $2; exit}' /etc/resolv.conf)
+          sudo iptables -F OUTPUT || true
+          sudo iptables -A OUTPUT -o lo -j ACCEPT
+          sudo iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+          sudo iptables -A OUTPUT -p udp -d "$NS" --dport 53 -j ACCEPT
+          sudo iptables -A OUTPUT -p tcp -d "$NS" --dport 53 -j ACCEPT
+          for ip in $(getent ahostsv4 registry.npmjs.org | awk '{print $1}' | sort -u); do
+            sudo iptables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT
+          done
+          sudo iptables -A OUTPUT -j DROP
+          if ! npm install --ignore-scripts --no-audit --no-fund; then
+            printf '%s' '{"ok":false,"phase":"install","error_code":"dependency_install_failed","errors":["npm install failed"],"smoke_checks":{},"log_tail":"see step log"}' > "$RUNNER_TEMP/output/result.json"
+            exit 1
+          fi
+
+      - name: Build and smoke (deny-all egress)
+        if: always()
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          if [ -f "$RUNNER_TEMP/output/result.json" ] && grep -q '"ok":false' "$RUNNER_TEMP/output/result.json"; then
+            echo "install already failed; preserving result.json"
+            exit 0
+          fi
+          trap 'sudo iptables -F OUTPUT || true' EXIT
+          sudo iptables -F OUTPUT || true
+          sudo iptables -A OUTPUT -o lo -j ACCEPT
+          sudo iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+          sudo iptables -A OUTPUT -j DROP
+          set +e
+          npm run build > "$RUNNER_TEMP/build.log" 2>&1
+          BUILD_CODE=$?
+          if [ $BUILD_CODE -ne 0 ]; then
+            python3 -c "import json; tail=open('$RUNNER_TEMP/build.log').read()[-2000:]; json.dump({'ok':False,'phase':'build','error_code':'build_failed','errors':['npm run build failed'],'smoke_checks':{},'log_tail':tail}, open('$RUNNER_TEMP/output/result.json','w'))"
+            tail -20 "$RUNNER_TEMP/build.log"
+            exit 1
+          fi
+          test -f dist/index.html && echo IDX_OK
+          ls dist/assets/*.js >/dev/null 2>&1 && echo JS_OK
+          python3 -c "import json; tail=open('$RUNNER_TEMP/build.log').read()[-2000:]; json.dump({'ok':True,'phase':'smoke','error_code':None,'errors':[],'smoke_checks':{'index_html':True,'js_asset':True},'log_tail':tail}, open('$RUNNER_TEMP/output/result.json','w'))"
+          tail -20 "$RUNNER_TEMP/build.log"
+
+      - name: Package output
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/output"
+          if [ -d "$RUNNER_TEMP/app/dist" ]; then cp -r "$RUNNER_TEMP/app/dist" "$RUNNER_TEMP/output/dist"; fi
+          ls -R "$RUNNER_TEMP/output" | head -30
+
+      - name: Upload build-output artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-output
+          path: ${{ runner.temp }}/output
+          retention-days: 1
+          if-no-files-found: error

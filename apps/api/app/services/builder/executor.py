@@ -122,6 +122,15 @@ def get_executor() -> BuildExecutor:
         from app.services.builder.sandbox_executor import SandboxExecutor
 
         return SandboxExecutor()
+    if kind == "github-actions":
+        if not settings.studio_builder_github_enabled:
+            raise BuilderError(
+                ERR_BUILDER_UNAVAILABLE,
+                "GitHub Actions builder is disabled by configuration.",
+            )
+        from app.services.builder.github_executor import GitHubActionsExecutor
+
+        return GitHubActionsExecutor()
     raise BuilderError(
         ERR_BUILDER_UNAVAILABLE,
         f"Builder executor {kind!r} is not available in this milestone.",

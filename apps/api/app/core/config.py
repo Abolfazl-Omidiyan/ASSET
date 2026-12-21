@@ -97,6 +97,14 @@ class Settings(BaseSettings):
     studio_builder_sandbox_enabled: bool = False
     # Local artifact store root for built bundles; empty = system temp dir.
     studio_builder_artifact_dir: str = ""
+    # Phase 9C-5A GitHub Actions executor (disabled by default; requires the
+    # explicit enable flag below plus a fine-grained PAT in env — server-side
+    # only, never exposed to runners or browsers).
+    studio_builder_github_enabled: bool = False
+    studio_builder_github_repo: str = "Abolfazl-Omidiyan/ASSET"
+    studio_builder_github_workflow: str = "builder-build.yml"
+    studio_builder_public_base_url: str = ""
+    github_builder_token: str = ""
 
     # --- Login rate limiting (failed attempts per window) ---
     login_rate_limit: int = 10

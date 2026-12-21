@@ -27,6 +27,7 @@ from app.services import chat_service
 from app.services.builder.executor import get_executor
 from app.services.builder.types import (
     ERR_BUILDER_UNAVAILABLE,
+    ERR_INVALID_FILES,
     TEMPLATE_VERSION,
     BuilderError,
     BuildRequest,
@@ -158,6 +159,25 @@ def _error_outcome(db, project, message, code, user_text):
     )
 
 
+def _enforce_writable_surface(base_files: dict[str, str], files: dict[str, str]) -> None:
+    """Agents may only create/edit/delete under src/, public/, index.html,
+    package.json. Template/toolchain files (vite.config.ts, tsconfigs,
+    lockfile, .github/) are read-only to generated code — enforcing this
+    server-side means a hostile agent cannot smuggle build-time code
+    execution into the executor via config files (hardening from 9C-3A)."""
+    def writable(path: str) -> bool:
+        return path in ("index.html", "package.json") or path.startswith(("src/", "public/"))
+
+    all_paths = set(base_files) | set(files)
+    for path in all_paths:
+        changed = base_files.get(path) != files.get(path)
+        if changed and not writable(path):
+            raise BuilderError(
+                ERR_INVALID_FILES,
+                f"Path is not writable by the builder agent: {path}",
+            )
+
+
 def execute_app_job(
     db: Session, job: StudioJob, project: StudioProject, owner: User, text: str,
     agent=None, artifact_store=None,
@@ -222,6 +242,7 @@ def execute_app_job(
         files = _stub_file_set(base_files, text)
     try:
         manifest = validate_files(files)
+        _enforce_writable_surface(base_files, files)
     except BuilderError as exc:
         return _error_outcome(
             db, project,
