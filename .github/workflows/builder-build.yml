@@ -31,6 +31,12 @@ on:
 
 permissions: {}
 
+# One run per builder job at a time (duplicate dispatches queue, never parallel-run;
+# API-side idempotency remains the primary duplicate guard).
+concurrency:
+  group: builder-${{ inputs.job_id }}
+  cancel-in-progress: false
+
 jobs:
   build:
     name: build-${{ inputs.job_id }}
