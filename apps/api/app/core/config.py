@@ -104,6 +104,10 @@ class Settings(BaseSettings):
     studio_builder_github_repo: str = "Abolfazl-Omidiyan/ASSET"
     studio_builder_github_workflow: str = "builder-build.yml"
     studio_builder_public_base_url: str = ""
+    # Phase 9C-5B (R4): dedicated HMAC secret for signed bundle URLs.
+    # Deliberately NO fallback to the PAT or SECRET_KEY (key separation);
+    # empty = bundle delivery fails closed.
+    studio_builder_bundle_secret: str = ""
     github_builder_token: str = ""
 
     # --- Login rate limiting (failed attempts per window) ---

@@ -49,7 +49,9 @@ def _zip(entries: dict[str, bytes]) -> bytes:
 def _good_zip() -> bytes:
     return _zip({
         "result.json": b'{"ok": true, "phase": "smoke", "error_code": null, "errors": [],'
-                       b' "smoke_checks": {"index_html": true, "js_asset": true}, "log_tail": "built"}',
+                       b' "smoke_checks": {"index_html": true, "js_asset": true},'
+                       b' "adversarial_checks": {"sudo_denied": true, "runtime_token_unavailable": true,'
+                       b' "metadata_blocked": true, "egress_blocked": true}, "log_tail": "built"}',
         "dist/index.html": b"<html>built</html>",
         "dist/assets/index.js": b"// bundle",
     })
@@ -90,6 +92,7 @@ class FakeHttp:
 @pytest.fixture
 def gh_settings(monkeypatch):
     monkeypatch.setattr(settings, "github_builder_token", TOKEN, raising=False)
+    monkeypatch.setattr(settings, "studio_builder_bundle_secret", "test-bundle-secret", raising=False)
     monkeypatch.setattr(settings, "studio_builder_public_base_url", "https://api.example.test", raising=False)
     monkeypatch.setattr(settings, "studio_builder_github_repo", "Abolfazl-Omidiyan/ASSET", raising=False)
     monkeypatch.setattr(settings, "studio_builder_github_workflow", "builder-build.yml", raising=False)
@@ -187,12 +190,31 @@ def test_github_artifact_validation_rejects_traversal_and_missing_dist(gh_settin
     assert not outcome.ok and outcome.error_code == "build_failed"
 
 
-def test_bundle_token_roundtrip_and_expiry():
+def test_bundle_token_roundtrip_and_expiry(monkeypatch):
+    monkeypatch.setattr(settings, "studio_builder_bundle_secret", "test-bundle-secret", raising=False)
     token, exp = register_bundle("sj_bundle1", b"tar-bytes")
     assert verify_bundle_token("sj_bundle1", exp, token)
     assert not verify_bundle_token("sj_bundle1", exp, "wrong")
     assert not verify_bundle_token("sj_other", exp, token)
     assert not verify_bundle_token("sj_bundle1", int(time.time()) - 10, token)
+
+
+def test_bundle_secret_is_dedicated_and_required(monkeypatch):
+    # Missing dedicated secret: registration fails closed, verification denies.
+    monkeypatch.setattr(settings, "studio_builder_bundle_secret", "", raising=False)
+    monkeypatch.setattr(settings, "github_builder_token", TOKEN, raising=False)
+    monkeypatch.setattr(settings, "secret_key", "must-not-be-used-as-bundle-key", raising=False)
+    with pytest.raises(BuilderError) as excinfo:
+        register_bundle("sj_nosecret", b"x")
+    assert excinfo.value.code == "builder_unavailable"
+    assert not verify_bundle_token("sj_nosecret", int(time.time()) + 300, "anything")
+
+    # A token minted under one dedicated secret does not verify under another,
+    # and neither the PAT nor SECRET_KEY can substitute for the dedicated secret.
+    monkeypatch.setattr(settings, "studio_builder_bundle_secret", "secret-A", raising=False)
+    token, exp = register_bundle("sj_secretA", b"x")
+    monkeypatch.setattr(settings, "studio_builder_bundle_secret", "secret-B", raising=False)
+    assert not verify_bundle_token("sj_secretA", exp, token)
 
 
 # --- workflow security posture -------------------------------------------------------
@@ -209,9 +231,22 @@ def test_workflow_file_security_posture():
     assert "persist-credentials" not in text
     assert "npm install --ignore-scripts" in text or "npm ci --ignore-scripts" in text
     assert "iptables" in text and "DROP" in text
+    # R1/R2: dedicated unprivileged user + IPv6 enforcement + sudo-less build
+    assert "useradd" in text and "builder" in text
+    assert "sudo -u builder" in text
+    assert "env -i" in text  # build processes get a scrubbed environment
+    assert "ip6tables" in text
+    assert "ACTIONS_RUNTIME_TOKEN" in text  # adversarial probe present (expects denial)
     assert "retention-days: 1" in text
     assert 'echo "$BUNDLE_URL"' not in text and "echo $BUNDLE_URL" not in text
-    assert "169.254" not in text  # metadata endpoint is never contacted by the workflow
+    # R3: bundle URL scoped to the download step only (exactly one input use)
+    assert text.count("inputs.bundle_url") == 1
+    assert "BUNDLE_URL: ${{ inputs.bundle_url }}" in text
+    # R6: third-party action pinned by full SHA, no mutable tags
+    import re as _re
+
+    assert _re.search(r"actions/upload-artifact@[0-9a-f]{40}", text)
+    assert "actions/upload-artifact@v" not in text
 
 
 # --- service-level integration ---------------------------------------------------------
@@ -285,7 +320,7 @@ def test_service_github_executor_success_persists_version(monkeypatch, gh_settin
         assert version.artifact_key == outcome.artifact_key
 
 
-async def test_bundle_endpoint_requires_valid_token(client, teacher_token):
+async def test_bundle_endpoint_requires_valid_token(client, teacher_token, gh_settings):
     token, exp = register_bundle("sj_endpoint1", b"fake-tar-bytes")
     base = f"{API}/studio/builder/bundles/sj_endpoint1"
     res = await client.get(f"{base}?t=wrong&exp={exp}")
@@ -293,6 +328,70 @@ async def test_bundle_endpoint_requires_valid_token(client, teacher_token):
     res = await client.get(f"{base}?t={token}&exp={exp}")
     assert res.status_code == 200
     assert res.content == b"fake-tar-bytes"
+    # One-time use (R3): replaying the same valid token after download is rejected.
+    res = await client.get(f"{base}?t={token}&exp={exp}")
+    assert res.status_code == 404
     # Expired token rejected even with the right signature material.
     res = await client.get(f"{base}?t={token}&exp={int(time.time()) - 5}")
     assert res.status_code == 404
+
+
+# --- R5: malicious archive handling ---------------------------------------------------
+
+
+def _zip_with_result(extra_entries: dict[str, bytes]) -> bytes:
+    entries = {
+        "result.json": b'{"ok": true, "smoke_checks": {"index_html": true, "js_asset": true},'
+                       b' "adversarial_checks": {"sudo_denied": true, "runtime_token_unavailable": true,'
+                       b' "metadata_blocked": true, "egress_blocked": true}}',
+        "dist/index.html": b"<html></html>",
+    }
+    entries.update(extra_entries)
+    return _zip(entries)
+
+
+def test_artifact_rejects_duplicate_and_normalized_collision_entries(gh_settings):
+    # A zip with an exact duplicate entry (zipfile allows writing dupes).
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("result.json", b'{"ok": true}')
+        zf.writestr("result.json", b'{"ok": true}')
+        zf.writestr("dist/index.html", b"<html></html>")
+    executor = GitHubActionsExecutor(http_client=FakeHttp(zip_bytes=buf.getvalue()), poll_interval_s=0.01, timeout_s=30)
+    outcome = executor.execute(_request("sj_dup1"))
+    assert not outcome.ok and outcome.error_code == "build_failed"
+
+    collision = _zip_with_result({"./dist/index.html": b"<html>shadow</html>"})
+    executor = GitHubActionsExecutor(http_client=FakeHttp(zip_bytes=collision), poll_interval_s=0.01, timeout_s=30)
+    outcome = executor.execute(_request("sj_dup2"))
+    assert not outcome.ok and outcome.error_code == "build_failed"
+
+
+def test_artifact_rejects_symlink_and_oversize_entries(gh_settings):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("result.json", b'{"ok": true}')
+        zf.writestr("dist/index.html", b"<html></html>")
+        info = zipfile.ZipInfo("dist/link")
+        info.external_attr = (0o120777 << 16)  # symlink file type
+        zf.writestr(info, "/etc/passwd")
+    executor = GitHubActionsExecutor(http_client=FakeHttp(zip_bytes=buf.getvalue()), poll_interval_s=0.01, timeout_s=30)
+    outcome = executor.execute(_request("sj_sym1"))
+    assert not outcome.ok and outcome.error_code == "build_failed"
+
+    big = _zip_with_result({"dist/assets/big.bin": b"\x00" * (26 * 1024 * 1024)})
+    executor = GitHubActionsExecutor(http_client=FakeHttp(zip_bytes=big), poll_interval_s=0.01, timeout_s=30)
+    outcome = executor.execute(_request("sj_big1"))
+    assert not outcome.ok and outcome.error_code == "build_failed"
+
+
+def test_artifact_success_requires_adversarial_checks(gh_settings):
+    # Forged/legacy result claiming success without adversarial evidence is rejected.
+    forged = _zip({
+        "result.json": b'{"ok": true, "smoke_checks": {"index_html": true, "js_asset": true}}',
+        "dist/index.html": b"<html>fake</html>",
+        "dist/assets/index.js": b"// fake",
+    })
+    executor = GitHubActionsExecutor(http_client=FakeHttp(zip_bytes=forged), poll_interval_s=0.01, timeout_s=30)
+    outcome = executor.execute(_request("sj_forge1"))
+    assert not outcome.ok and outcome.error_code == "build_failed"

@@ -37,8 +37,10 @@ from app.services.builder.types import (
 )
 
 MAX_ARTIFACT_BYTES = 25 * 1024 * 1024
+MAX_ARTIFACT_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+MAX_ARTIFACT_FILE_BYTES = 25 * 1024 * 1024
 MAX_ARTIFACT_FILES = 500
-BUNDLE_TTL_SECONDS = 900
+BUNDLE_TTL_SECONDS = 300
 
 # In-process bundle registry (monolith assumption, same as job threads):
 # job_id -> (tar.gz bytes, expiry epoch). Pruned opportunistically.
@@ -46,7 +48,15 @@ _BUNDLES: dict[str, tuple[bytes, float]] = {}
 
 
 def _secret() -> str:
-    return settings.github_builder_token or settings.secret_key
+    # R4: dedicated bundle-signing secret only. No fallback to the GitHub PAT
+    # or the app SECRET_KEY (key separation) — missing config fails closed.
+    secret = settings.studio_builder_bundle_secret
+    if not secret:
+        raise BuilderError(
+            ERR_BUILDER_UNAVAILABLE,
+            "Bundle signing secret is not configured.",
+        )
+    return secret
 
 
 def make_bundle_token(job_id: str, exp: int) -> str:
@@ -57,7 +67,10 @@ def make_bundle_token(job_id: str, exp: int) -> str:
 def verify_bundle_token(job_id: str, exp: int, token: str) -> bool:
     if int(exp) < int(time.time()):
         return False
-    expected = make_bundle_token(job_id, exp)
+    try:
+        expected = make_bundle_token(job_id, exp)
+    except BuilderError:
+        return False
     return hmac.compare_digest(expected, token or "")
 
 
@@ -71,13 +84,13 @@ def register_bundle(job_id: str, data: bytes, ttl: int = BUNDLE_TTL_SECONDS) -> 
 
 
 def pop_bundle(job_id: str) -> bytes | None:
+    """One-time bundle retrieval (R3): a successful pop consumes the bundle."""
     now = int(time.time())
-    entry = _BUNDLES.get(job_id)
+    entry = _BUNDLES.pop(job_id, None)
     if entry is None:
         return None
     data, exp = entry
     if exp < now:
-        _BUNDLES.pop(job_id, None)
         return None
     return data
 
@@ -281,10 +294,31 @@ class GitHubActionsExecutor(BaseExecutor):
         if len(names) > MAX_ARTIFACT_FILES:
             return BuildOutcome(ok=False, errors=["artifact has too many files"],
                                 error_code="build_failed", executor=self.name, duration_ms=duration)
-        for name in names:
+        # R5: duplicate entries (exact or after path normalization) are ambiguous
+        # to every downstream extractor — reject the artifact outright.
+        import posixpath
+        import stat as _stat
+
+        normalized = [posixpath.normpath(n.replace("\\", "/")) for n in names]
+        if len(set(normalized)) != len(normalized):
+            return BuildOutcome(ok=False, errors=["artifact contains duplicate paths"],
+                                error_code="build_failed", executor=self.name, duration_ms=duration)
+        total_uncompressed = 0
+        for info in zf.infolist():
+            name = info.filename
             parts = name.replace("\\", "/").split("/")
             if name.startswith("/") or ".." in parts:
                 return BuildOutcome(ok=False, errors=["artifact contains unsafe paths"],
+                                    error_code="build_failed", executor=self.name, duration_ms=duration)
+            mode = (info.external_attr >> 16) & 0xFFFF
+            # Entries without type bits (common in zips from many tools) are
+            # treated as regular files; present-but-special types are rejected.
+            if _stat.S_IFMT(mode) and not (_stat.S_ISREG(mode) or _stat.S_ISDIR(mode)):
+                return BuildOutcome(ok=False, errors=["artifact contains non-regular entries"],
+                                    error_code="build_failed", executor=self.name, duration_ms=duration)
+            total_uncompressed += info.file_size
+            if info.file_size > MAX_ARTIFACT_FILE_BYTES or total_uncompressed > MAX_ARTIFACT_UNCOMPRESSED_BYTES:
+                return BuildOutcome(ok=False, errors=["artifact exceeds uncompressed size limits"],
                                     error_code="build_failed", executor=self.name, duration_ms=duration)
         if "result.json" not in names or "dist/index.html" not in names:
             return BuildOutcome(ok=False, errors=["artifact missing result.json or dist/index.html"],
@@ -293,6 +327,19 @@ class GitHubActionsExecutor(BaseExecutor):
             result = json.loads(zf.read("result.json").decode("utf-8"))
         except Exception as exc:
             raise BuilderError(ERR_BUILDER_UNAVAILABLE, "Artifact result.json is malformed.") from exc
+        # R1/R2 evidence binding: a success claim must carry the trusted
+        # workflow's adversarial-check results, all true. Missing/false
+        # checks downgrade the outcome to build_failed (never trusted).
+        adversarial = result.get("adversarial_checks") or {}
+        required_checks = ("sudo_denied", "runtime_token_unavailable", "metadata_blocked", "egress_blocked")
+        if result.get("ok") and not all(adversarial.get(k) is True for k in required_checks):
+            return BuildOutcome(
+                ok=False, logs=str(result.get("log_tail", ""))[-4000:],
+                errors=["adversarial checks missing or failed"],
+                error_code="build_failed",
+                smoke_checks=result.get("smoke_checks") or {},
+                executor=self.name, duration_ms=duration,
+            )
         if not result.get("ok"):
             return BuildOutcome(
                 ok=False, logs=str(result.get("log_tail", ""))[-4000:],
