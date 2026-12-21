@@ -41,7 +41,7 @@ jobs:
   build:
     name: build-${{ inputs.job_id }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Download and unpack bundle (step-scoped credential)
         env:
@@ -74,14 +74,16 @@ jobs:
             sudo $tool -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
           done
           REG_IPS=$(getent ahostsv4 registry.npmjs.org | awk '{print $1}' | sort -u)
-          REG6_IPS=$(getent ahostsv6 registry.npmjs.org | awk '{print $1}' | sort -u || true)
           for NS in $(awk '/nameserver/{print $2}' /etc/resolv.conf); do
             sudo iptables -A OUTPUT -p udp -d "$NS" --dport 53 -j ACCEPT || true
             sudo iptables -A OUTPUT -p tcp -d "$NS" --dport 53 -j ACCEPT || true
           done
           for ip in $REG_IPS; do sudo iptables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT; done
-          for ip in $REG6_IPS; do sudo ip6tables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT; done
           sudo iptables -A OUTPUT -j DROP
+          # IPv6 egress denied outright (loopback excepted): forces IPv4-only
+          # resolution and removes the flaky-IPv6-DNS failure mode seen live.
+          sudo ip6tables -A OUTPUT -o lo -j ACCEPT
+          sudo ip6tables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
           sudo ip6tables -A OUTPUT -j DROP
           # Fail closed: whatever cannot be verified now must not proceed.
           sudo -u builder env -i HOME=/home/builder PATH="$PATH" \
@@ -92,7 +94,7 @@ jobs:
             exit 1
           fi
           echo "install-phase probes OK"
-          if ! sudo -u builder env -i HOME=/home/builder PATH="$PATH" NODE_OPTIONS=--dns-result-order=ipv4first npm install --ignore-scripts --no-audit --no-fund; then
+          if ! sudo -u builder env -i HOME=/home/builder PATH="$PATH" NODE_OPTIONS=--dns-result-order=ipv4first npm install --ignore-scripts --no-audit --no-fund --fetch-retries=5 --fetch-timeout=60000; then
             python3 -c "import json; json.dump({'ok':False,'phase':'install','error_code':'dependency_install_failed','errors':['npm install failed'],'smoke_checks':{}}, open('$RUNNER_TEMP/output/result.json','w'))"
             exit 1
           fi
