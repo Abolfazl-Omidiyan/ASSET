@@ -206,120 +206,171 @@ def _game_title(request_text: str) -> str:
 # (settings-gated) can replace it with request-specific apps; the stub always
 # delivers this functioning game instead of a placeholder page.
 _GAME_TSX = '''import "./index.css";
-import { useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 
 // __ASSET_TRAVEL_GAME__
 // Request: __REQUEST_LINE__
 const TITLE = __TITLE_JSON__;
 
-type WordItem = { word: string; definition: string; example: string };
+// Learner-safe bundle data (T2-B3): word and definition lists carry
+// uncorrelated random ids injected per build; the correct pairings exist
+// only in the server-side grading manifest, never in this bundle.
+type BundleItem = { id: string; text: string };
+const WORDS_BUNDLE: BundleItem[] = __GAME_WORDS_JSON__;
+const DEFS_BUNDLE: BundleItem[] = __GAME_DEFS_JSON__;
 
-const WORDS: WordItem[] = [
-  { word: "itinerary", definition: "a plan of a journey, with dates and places", example: "Our itinerary includes three nights in Lisbon and two in Porto." },
-  { word: "boarding pass", definition: "a card you show before you get on a plane", example: "Please have your boarding pass ready at the gate." },
-  { word: "luggage", definition: "the bags you take with you when you travel", example: "My luggage is too heavy \\u2014 I need to remove something." },
-  { word: "destination", definition: "the place you are going to on a journey", example: "Paris is our final destination on this trip." },
-  { word: "accommodation", definition: "a place to stay, like a hotel or hostel", example: "We booked accommodation near the station." },
-  { word: "departure", definition: "when a trip starts; the time a vehicle leaves", example: "The departure is at six in the morning." },
-  { word: "passport", definition: "an official document that shows your identity abroad", example: "Do not forget your passport when you check in." },
-];
-
-const card = (active: boolean, done: boolean, wrongPick: boolean): CSSProperties => ({
-  width: "100%", textAlign: "left", cursor: done ? "default" : "pointer",
+const card = (active: boolean, paired: boolean, verdict: boolean | null): CSSProperties => ({
+  width: "100%", textAlign: "left", cursor: "pointer",
   borderRadius: 12, padding: "12px 14px", fontSize: 16, fontFamily: "system-ui, sans-serif",
-  background: done ? "#e7f6ec" : wrongPick ? "#fdecec" : active ? "#e8eefc" : "#ffffff",
-  border: `2px solid ${done ? "#2e7d46" : wrongPick ? "#c62828" : active ? "#3b5bdb" : "#ccd4e0"}`,
+  background: verdict === true ? "#e7f6ec" : verdict === false ? "#fdecec" : active ? "#e8eefc" : "#ffffff",
+  border: `2px solid ${verdict === true ? "#2e7d46" : verdict === false ? "#c62828" : active ? "#3b5bdb" : paired ? "#7a8aa0" : "#ccd4e0"}`,
   color: "#1a2333",
 });
 
+type RoundResult = { round_index: number; correct: boolean; points_awarded: number };
+
 export default function App() {
-  const [round, setRound] = useState(0);
-  const [selected, setSelected] = useState<number | null>(null);
-  const [matched, setMatched] = useState<number[]>([]);
-  const [wrong, setWrong] = useState<number | null>(null);
-  const [score, setScore] = useState(0);
-  const [mistakes, setMistakes] = useState(0);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [pairs, setPairs] = useState<Record<string, string>>({});
+  const [phase, setPhase] = useState<"playing" | "sending" | "graded" | "error">("playing");
+  const [results, setResults] = useState<Record<string, RoundResult>>({});
+  const [serverScore, setServerScore] = useState<number | null>(null);
+  const [serverMax, setServerMax] = useState<number | null>(null);
+  const [errorMsg, setErrorMsg] = useState("");
   const [feedback, setFeedback] = useState("Choose a travel word, then choose its definition.");
+  const attemptKey = useRef(crypto.randomUUID());
+  const pairedCount = Object.keys(pairs).length;
+  const allPaired = pairedCount === WORDS_BUNDLE.length && WORDS_BUNDLE.length > 0;
 
-  const defOrder = useMemo(() => {
-    const order = WORDS.map((_, i) => i);
-    for (let i = order.length - 1; i > 0; i--) {
-      const j = (i * 7 + round * 3 + 1) % (i + 1);
-      const t = order[i];
-      order[i] = order[j];
-      order[j] = t;
+  useEffect(() => {
+    function onMessage(event: MessageEvent) {
+      const data = event.data as { type?: string; ok?: boolean; error?: string; result?: { rounds?: RoundResult[]; server_score?: number; server_max_score?: number } } | null;
+      if (!data || data.type !== "asset-app-result") return;
+      if (data.ok && data.result) {
+        const byWord: Record<string, RoundResult> = {};
+        for (const r of data.result.rounds ?? []) {
+          const word = WORDS_BUNDLE[r.round_index];
+          if (word) byWord[word.id] = r;
+        }
+        setResults(byWord);
+        setServerScore(data.result.server_score ?? null);
+        setServerMax(data.result.server_max_score ?? null);
+        setPhase("graded");
+        setFeedback("The server has graded your answers.");
+      } else {
+        setPhase("error");
+        setErrorMsg(
+          data.error === "not_published"
+            ? "This application is not published for grading yet."
+            : "Submission failed or session expired. Press Play again to retry."
+        );
+        setFeedback("Your pairs are saved locally but not scored.");
+      }
     }
-    return order;
-  }, [round]);
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
 
-  const complete = matched.length === WORDS.length;
-
-  function pickWord(i: number) {
-    if (matched.includes(i)) return;
-    setSelected(i);
-    setWrong(null);
-    setFeedback(`You chose "${WORDS[i].word}". Now find its definition.`);
+  function pickWord(id: string) {
+    if (phase === "graded") return;
+    setSelected(id);
+    const word = WORDS_BUNDLE.find((w) => w.id === id);
+    setFeedback(`You chose "${word?.text}". Now choose its definition.`);
   }
 
-  function pickDef(i: number) {
-    if (matched.includes(i)) return;
-    if (selected === null) {
-      setFeedback("Choose a word first, then its definition.");
+  function pickDef(id: string) {
+    if (phase === "graded" || !selected) {
+      if (phase !== "graded") setFeedback("Choose a word first, then its definition.");
       return;
     }
-    if (i === selected) {
-      setMatched([...matched, i]);
-      setScore(score + 10);
-      setWrong(null);
-      setFeedback(`Correct! "${WORDS[i].word}" \\u2014 ${WORDS[i].example}`);
-      setSelected(null);
-    } else {
-      setMistakes(mistakes + 1);
-      setWrong(i);
-      setFeedback(`Not quite. "${WORDS[i].definition}" is not "${WORDS[selected].word}". Try again!`);
-    }
+    setPairs((prev) => {
+      const next = { ...prev };
+      if (next[selected] === id) {
+        delete next[selected];
+      } else {
+        next[selected] = id;
+      }
+      return next;
+    });
+    setSelected(null);
+    setFeedback("Paired. Change any pair, or submit when every word is paired.");
+  }
+
+  function submit() {
+    if (!allPaired || phase === "sending") return;
+    const answers = WORDS_BUNDLE.map((w, i) => ({
+      round_index: i,
+      answer: pairs[w.id] ? { [w.id]: pairs[w.id] } : {},
+    }));
+    setPhase("sending");
+    setFeedback("Submitting your answers for server grading\u2026");
+    window.parent.postMessage(
+      { type: "asset-app-submit", idempotency_key: attemptKey.current, answers },
+      "*",
+    );
+    window.setTimeout(() => {
+      setPhase((current) => {
+        if (current === "sending") {
+          setErrorMsg("Submission unavailable in this context (no trusted parent bridge). Your pairs are tentative and unscored.");
+          setFeedback("No grading bridge responded.");
+          return "error";
+        }
+        return current;
+      });
+    }, 10000);
   }
 
   function replay() {
-    setRound(round + 1);
+    setPairs({});
     setSelected(null);
-    setMatched([]);
-    setWrong(null);
-    setScore(0);
-    setMistakes(0);
+    setResults({});
+    setServerScore(null);
+    setServerMax(null);
+    setErrorMsg("");
+    setPhase("playing");
+    attemptKey.current = crypto.randomUUID();
     setFeedback("Choose a travel word, then choose its definition.");
   }
+
+  const verdictForWord = (lid: string): boolean | null => {
+    const r = results[lid];
+    return r ? r.correct : null;
+  };
+  const verdictForDef = (rid: string): boolean | null => {
+    const lid = Object.keys(pairs).find((k) => pairs[k] === rid);
+    return lid ? verdictForWord(lid) : null;
+  };
 
   return (
     <main style={{ fontFamily: "system-ui, sans-serif", maxWidth: 960, margin: "0 auto", padding: "20px 16px", color: "#1a2333", background: "#f6f8fb", minHeight: "100vh", boxSizing: "border-box" }}>
       <h1 style={{ fontSize: 28, margin: "8px 0 4px" }}>{TITLE}</h1>
-      <p style={{ marginTop: 0, color: "#4a5a74" }}>Match each travel word with its definition. Level B1.</p>
+      <p style={{ marginTop: 0, color: "#4a5a74" }}>
+        Match each travel word with its definition, then submit. Your score is calculated by the server after you submit.
+      </p>
       <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "center", margin: "12px 0" }}>
-        <strong>Score: {score}</strong>
-        <span>Progress: {matched.length}/{WORDS.length}</span>
-        <span>Mistakes: {mistakes}</span>
+        <span>Paired: {pairedCount}/{WORDS_BUNDLE.length}</span>
+        {serverScore !== null && <strong>Server-verified score: {serverScore} / {serverMax}</strong>}
         <button type="button" onClick={replay} style={{ borderRadius: 999, padding: "8px 16px", border: "2px solid #3b5bdb", background: "#ffffff", cursor: "pointer", fontWeight: 700 }}>Play again</button>
       </div>
       <div style={{ height: 10, background: "#dfe6f2", borderRadius: 999, marginBottom: 16 }}>
-        <div style={{ height: 10, borderRadius: 999, background: "#2e7d46", width: `${(matched.length / WORDS.length) * 100}%` }} />
+        <div style={{ height: 10, borderRadius: 999, background: "#2e7d46", width: `${WORDS_BUNDLE.length ? (pairedCount / WORDS_BUNDLE.length) * 100 : 0}%` }} />
       </div>
       <p role="status" style={{ minHeight: 24, fontWeight: 600 }}>{feedback}</p>
-      {complete && (
+      {phase === "error" && <p role="alert" style={{ color: "#b3261e", fontWeight: 600 }}>{errorMsg}</p>}
+      {phase === "graded" && (
         <div style={{ background: "#e7f6ec", border: "2px solid #2e7d46", borderRadius: 12, padding: 16, marginBottom: 16 }}>
-          <strong>Well done \\u2014 you finished the game!</strong> Final score: {score} points with {mistakes} mistake{mistakes === 1 ? "" : "s"}.
-          <div style={{ marginTop: 8 }}>
-            <button type="button" onClick={replay} style={{ borderRadius: 999, padding: "8px 16px", border: "2px solid #2e7d46", background: "#ffffff", cursor: "pointer", fontWeight: 700 }}>Play again</button>
-          </div>
+          <strong>Server-verified result: {serverScore} / {serverMax} points.</strong>{" "}
+          Green pairs are correct; red pairs were not matched correctly.
         </div>
       )}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 20 }}>
         <section aria-label="Travel words" style={{ flex: "1 1 260px" }}>
           <h2 style={{ fontSize: 18 }}>Words</h2>
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {WORDS.map((w, i) => (
-              <button key={w.word} type="button" disabled={matched.includes(i)} onClick={() => pickWord(i)} style={card(selected === i, matched.includes(i), false)}>
-                {matched.includes(i) ? "\\u2713 " : ""}{w.word}
+            {WORDS_BUNDLE.map((w) => (
+              <button key={w.id} type="button" onClick={() => pickWord(w.id)} style={card(selected === w.id, w.id in pairs, verdictForWord(w.id))}>
+                {verdictForWord(w.id) === true ? "\u2713 " : ""}{w.text}
               </button>
             ))}
           </div>
@@ -327,27 +378,120 @@ export default function App() {
         <section aria-label="Definitions" style={{ flex: "1 1 260px" }}>
           <h2 style={{ fontSize: 18 }}>Definitions</h2>
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {defOrder.map((i) => (
-              <button key={WORDS[i].word} type="button" disabled={matched.includes(i)} onClick={() => pickDef(i)} style={card(false, matched.includes(i), wrong === i)}>
-                {matched.includes(i) ? "\\u2713 " : ""}{WORDS[i].definition}
-                {matched.includes(i) && <span style={{ display: "block", fontSize: 13, color: "#37503f", marginTop: 4, fontStyle: "italic" }}>{WORDS[i].example}</span>}
+            {DEFS_BUNDLE.map((d) => (
+              <button key={d.id} type="button" onClick={() => pickDef(d.id)} style={card(false, Object.values(pairs).includes(d.id), verdictForDef(d.id))}>
+                {verdictForDef(d.id) === true ? "\u2713 " : ""}{d.text}
               </button>
             ))}
           </div>
         </section>
       </div>
-      <section aria-label="Words to remember" style={{ marginTop: 28 }}>
-        <h2 style={{ fontSize: 18 }}>Words to remember</h2>
-        <ul>
-          {WORDS.map((w) => (
-            <li key={w.word}><strong>{w.word}</strong> \\u2014 {w.definition}. <em>{w.example}</em></li>
-          ))}
-        </ul>
-      </section>
+      <div style={{ marginTop: 20 }}>
+        <button
+          type="button"
+          onClick={submit}
+          disabled={!allPaired || phase === "sending" || phase === "graded"}
+          style={{ borderRadius: 999, padding: "10px 22px", border: "2px solid #2e7d46", background: allPaired ? "#2e7d46" : "#ffffff", color: allPaired ? "#ffffff" : "#2e7d46", cursor: allPaired ? "pointer" : "not-allowed", fontWeight: 700, fontSize: 16 }}
+        >
+          {phase === "sending" ? "Submitting\u2026" : "Submit answers for server grading"}
+        </button>
+        <p style={{ color: "#4a5a74", fontSize: 13, marginTop: 8 }}>
+          Pairs are tentative until the server grades them.
+        </p>
+      </div>
     </main>
   );
 }
 '''
+
+
+# Canonical B1 travel vocabulary (single source of truth, T2-B3). The
+# learner bundle receives word/definition texts under uncorrelated random
+# ids injected per job; pairings exist only in the server-side grading
+# manifest registered against the built version.
+_REFERENCE_GAME_PAIRS: list[tuple[str, str]] = [
+    ("itinerary", "a plan of a journey, with dates and places"),
+    ("boarding pass", "a card you show before you get on a plane"),
+    ("luggage", "the bags you take with you when you travel"),
+    ("destination", "the place you are going to on a journey"),
+    ("accommodation", "a place to stay, like a hotel or hostel"),
+    ("departure", "when a trip starts; the time a vehicle leaves"),
+    ("passport", "an official document that shows your identity abroad"),
+]
+
+
+def _reference_game_manifest(pairs, defs, title):
+    """GameV2 manifest: one matching round per word (10 pts each)."""
+    rounds = []
+    for lid, word, rid, _definition in pairs:
+        rounds.append({
+            "mechanic": "matching",
+            "prompt": word,
+            "hint": "",
+            "interaction": {
+                "left_items": [{"id": lid, "text": word}],
+                "right_items": defs,
+            },
+            "evaluation": {"correct_matches": {lid: rid}, "points": 10},
+        })
+    return {
+        "type": "game",
+        "schema_version": 2,
+        "game_type": "vocab.word_matching",
+        "category": "vocabulary",
+        "skill": "B1 Travel Vocabulary",
+        "title": title or _DEFAULT_GAME_TITLE,
+        "instructions": "Match each travel word with its definition, then submit for server grading.",
+        "rounds": rounds,
+    }
+
+
+def _prepare_reference_game(files: dict) -> dict | None:
+    """Inject learner-safe bundle data (random uncorrelated ids) and return
+    the matching private manifest, or recover it from an already-injected
+    revision. Returns None for non-reference-game file sets."""
+    import re
+    import secrets
+
+    app = files.get("src/App.tsx", "")
+    if _GAME_MARKER not in app:
+        return None
+    title_m = re.search(r'const TITLE = ("(?:[^"\\]|\\.)*");', app)
+    title = _DEFAULT_GAME_TITLE
+    if title_m:
+        try:
+            title = json.loads(title_m.group(1))
+        except (TypeError, ValueError):
+            pass
+    if "__GAME_WORDS_JSON__" in app:
+        pairs = [
+            (secrets.token_hex(6), word, secrets.token_hex(6), definition)
+            for word, definition in _REFERENCE_GAME_PAIRS
+        ]
+        defs = [{"id": rid, "text": d} for _lid, _w, rid, d in pairs]
+        secrets.SystemRandom().shuffle(defs)
+        words_json = json.dumps([{"id": lid, "text": w} for lid, w, _r, _d in pairs])
+        app = app.replace("__GAME_WORDS_JSON__", words_json)
+        app = app.replace("__GAME_DEFS_JSON__", json.dumps(defs))
+        files["src/App.tsx"] = app
+        return _reference_game_manifest(pairs, defs, title)
+    words_m = re.search(r"const WORDS_BUNDLE.*?=\s*(\[.*?\]);", app, re.DOTALL)
+    defs_m = re.search(r"const DEFS_BUNDLE.*?=\s*(\[.*?\]);", app, re.DOTALL)
+    if not words_m or not defs_m:
+        return None
+    try:
+        words = json.loads(words_m.group(1))
+        defs = json.loads(defs_m.group(1))
+    except (TypeError, ValueError):
+        return None
+    word_by_text = {item["text"]: item["id"] for item in words}
+    def_by_text = {item["text"]: item["id"] for item in defs}
+    pairs = []
+    for word, definition in _REFERENCE_GAME_PAIRS:
+        if word not in word_by_text or definition not in def_by_text:
+            return None
+        pairs.append((word_by_text[word], word, def_by_text[definition], definition))
+    return _reference_game_manifest(pairs, defs, title)
 
 
 def _app_tsx(request_text: str, *, edit_note: str = "") -> str:
@@ -595,6 +739,10 @@ def execute_app_job(
             return _error_outcome(db, project, message, exc.code, text)
     else:
         files = _stub_file_set(base_files, text)
+    # T2-B3: reference-game bundle data is injected now (random uncorrelated
+    # ids) so the executor builds the learner-safe bundle; the matching
+    # private manifest is registered against the new version below.
+    grading_manifest = _prepare_reference_game(files)
     try:
         manifest = validate_files(files)
         _enforce_writable_surface(base_files, files)
@@ -714,6 +862,17 @@ def execute_app_job(
     project.current_app_version_id = version.id
     db.commit()
     db.refresh(version)
+
+    if grading_manifest is not None:
+        try:
+            register_grading_manifest(db, project, version.id, grading_manifest)
+        except Exception:
+            # The version/preview remain valid; grading is unavailable for
+            # this version rather than failing the whole job.
+            logger.warning(
+                "Grading manifest registration failed for version %s",
+                version.id, exc_info=True,
+            )
 
     preview_ref = executor.publish_preview(project.id, version.version_number, result.artifact_key or "")
     message_id = _save_assistant(

@@ -52,6 +52,7 @@ interface RequestOptions {
   method?: string;
   body?: unknown;
   auth?: boolean;
+  headers?: Record<string, string>;
   /** Internal: this call is already a refresh retry — never recurse. */
   _isRetry?: boolean;
 }
@@ -121,8 +122,8 @@ async function refreshExpiredSession(): Promise<boolean> {
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = "GET", body, auth = true, _isRetry = false } = options;
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const { method = "GET", body, auth = true, headers: extraHeaders, _isRetry = false } = options;
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...(extraHeaders ?? {}) };
 
   if (auth) {
     const tokens = getTokens();
@@ -1331,6 +1332,20 @@ export const api = {
     unpublishApp(projectId: number): Promise<StudioAppPublication> {
       return request<StudioAppPublication>(`${API}/studio/projects/${projectId}/app/unpublish`, {
         method: "POST",
+      });
+    },
+    attemptToken(projectId: number): Promise<{ attempt_token: string; project_id: number; version_id: number; expires_at: number }> {
+      return request(`${API}/studio/projects/${projectId}/app/attempt-token`, { method: "POST" });
+    },
+    submitGradedAttempt(
+      shareToken: string,
+      capability: string,
+      payload: { idempotency_key: string; answers: Array<{ round_index: number; answer: unknown }> },
+    ): Promise<Record<string, unknown>> {
+      return request(`${API}/studio/public/apps/${encodeURIComponent(shareToken)}/attempts/graded`, {
+        method: "POST",
+        body: payload,
+        headers: { "X-Attempt-Token": capability },
       });
     },
     appPreviewUrl(projectId: number, versionId: number): Promise<StudioAppPreviewUrl> {

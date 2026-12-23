@@ -208,6 +208,7 @@ export function StudioWorkspace({
           appPreviewUrl={appPreviewUrl}
           appPreviewVersionId={appPreviewVersionId}
           appPublication={appPublication}
+          projectId={project.id}
           onPublishApp={onPublishApp}
           onUnpublishApp={onUnpublishApp}
           previewLoading={previewLoading}

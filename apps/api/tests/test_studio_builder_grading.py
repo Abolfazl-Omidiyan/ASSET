@@ -89,6 +89,12 @@ CORRECT_ANSWERS = [
 def _setup_graded(db, manifest=None):
     owner, project = _make_project(db)
     vid = _build(db, owner=owner, project=project)
+    # Stub builds now auto-register the reference-game manifest (T2-B3);
+    # clear it so these tests exercise explicit registration of their own.
+    version = db.get(StudioAppVersion, vid)
+    version.grading_manifest_json = None
+    version.grading_manifest_hash = None
+    db.commit()
     builder_service.register_grading_manifest(db, project, vid, manifest or _manifest())
     summary = builder_service.publish_app_version(db, project, vid)
     learner = _learner(db)
@@ -104,6 +110,10 @@ def test_manifest_registration_hash_immutable_and_idempotent():
     with SessionLocal() as db:
         owner, project = _make_project(db)
         vid = _build(db, owner=owner, project=project)
+        version = db.get(StudioAppVersion, vid)
+        version.grading_manifest_json = None
+        version.grading_manifest_hash = None
+        db.commit()
         first = builder_service.register_grading_manifest(db, project, vid, _manifest())
         assert first["already_registered"] is False
         assert len(first["manifest_hash"]) == 64
@@ -253,7 +263,8 @@ def test_graded_version_mismatch_and_unpublished_rejected():
     with SessionLocal() as db:
         owner, project, _v1, share, learner, cap_v1 = _setup_graded(db)
         v2 = _build(db, owner=owner, project=project, text='Change the title to "Airport Adventure"')
-        builder_service.register_grading_manifest(db, project, v2, _manifest())
+        # v2 carry its auto-registered reference manifest (T2-B3); publishing
+        # it must invalidate the v1 capability (409 at submit).
         builder_service.publish_app_version(db, project, v2)
         with pytest.raises(HTTPException) as ei:
             builder_service.submit_graded_app_attempt(db, share, learner, cap_v1, _graded_payload())
@@ -269,6 +280,12 @@ def test_graded_without_manifest_is_conflict_not_fabricated_grade():
     with SessionLocal() as db:
         owner, project = _make_project(db)
         vid = _build(db, owner=owner, project=project)
+        # Simulate a non-game app: no auto-registered manifest (T2-B3 stub
+        # builds register one automatically; clear to exercise the 409 path).
+        version = db.get(StudioAppVersion, vid)
+        version.grading_manifest_json = None
+        version.grading_manifest_hash = None
+        db.commit()
         summary = builder_service.publish_app_version(db, project, vid)
         learner = _learner(db)
         cap = builder_service.mint_attempt_token(db, project.id, learner)["attempt_token"]
@@ -351,6 +368,58 @@ def test_answer_keys_absent_from_public_and_graded_responses():
         assert b"correct_option_ids" not in data
 
 
+def test_reference_game_full_loop_stub_build_publish_grade():
+    # T2-B3: stub template build injects learner-safe bundle data (random
+    # uncorrelated ids, no pairings) and registers the private manifest;
+    # publishing + graded submission then score 70/70 with mastery writes.
+    import json as _json
+    import re as _re
+
+    from app.models.progress import SkillMastery
+    from app.models.user import User as _User
+
+    with SessionLocal() as db:
+        owner, project = _make_project(db)
+        vid = _build(db, owner=owner, project=project,
+                     text="Create a B1 travel vocabulary matching game.")
+        version = db.get(StudioAppVersion, vid)
+        assert version.grading_manifest_hash
+
+        stored = builder_service.get_app_file(db, project, vid, "src/App.tsx")["content"]
+        assert "correct_matches" not in stored
+        assert "evaluation" not in stored
+        words = _json.loads(_re.search(r"const WORDS_BUNDLE.*?=\s*(\[.*?\]);", stored, _re.DOTALL).group(1))
+        defs = _json.loads(_re.search(r"const DEFS_BUNDLE.*?=\s*(\[.*?\]);", stored, _re.DOTALL).group(1))
+        word_ids = {w["id"] for w in words}
+        def_ids = {d["id"] for d in defs}
+        assert not (word_ids & def_ids)  # uncorrelated id spaces
+
+        summary = builder_service.publish_app_version(db, project, vid)
+        learner = _learner(db)
+        cap = builder_service.mint_attempt_token(db, project.id, learner)["attempt_token"]
+        def_by_text = {d["text"]: d["id"] for d in defs}
+        answers = [
+            {"round_index": i, "answer": {w["id"]: def_by_text[definition]}}
+            for i, (w, (_word, definition)) in enumerate(
+                zip(words, builder_service._REFERENCE_GAME_PAIRS)
+            )
+        ]
+        result = builder_service.submit_graded_app_attempt(
+            db, summary["share_token"], learner, cap,
+            {"idempotency_key": "b3-loop-attempt-01", "answers": answers},
+        )
+        assert result["verification"] == "server_graded"
+        assert result["server_score"] == 70 and result["server_max_score"] == 70
+        mastery = db.scalar(
+            select(SkillMastery).where(
+                SkillMastery.learner_id == learner.id,
+                SkillMastery.skill == "B1 Travel Vocabulary",
+            )
+        )
+        assert mastery is not None and mastery.attempts == 7 and mastery.correct == 7
+        assert db.get(_User, learner.id) is not None
+
+
 async def test_router_register_and_graded_flow(client):
     import secrets as _secrets
 
@@ -376,6 +445,10 @@ async def test_router_register_and_graded_flow(client):
         db.refresh(project)
         pid = project.id
         vid = _build(db, owner=owner, project=project)
+        version = db.get(StudioAppVersion, vid)
+        version.grading_manifest_json = None
+        version.grading_manifest_hash = None
+        db.commit()
 
     # Non-owner cannot register (learner token).
     r = await client.post(f"/api/v1/studio/projects/{pid}/app/versions/{vid}/grading-manifest",

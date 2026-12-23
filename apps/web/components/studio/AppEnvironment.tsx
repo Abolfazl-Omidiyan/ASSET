@@ -12,11 +12,11 @@
  * the normal user never sees source code here.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
-import type { StudioAppPublication, StudioVersion, StudioVersionDetail } from "@/lib/api";
+import { api, ApiError, type StudioAppPublication, type StudioVersion, type StudioVersionDetail } from "@/lib/api";
 import { ArtifactRenderer } from "./ArtifactRenderer";
 import type { PreviewState } from "./previewState";
 
@@ -32,6 +32,7 @@ export interface AppEnvironmentProps {
   appPreviewUrl?: string | null;
   appPreviewVersionId?: number | null;
   appPublication?: StudioAppPublication | null;
+  projectId?: number | null;
   onPublishApp?: () => Promise<void>;
   onUnpublishApp?: () => Promise<void>;
   previewLoading?: boolean;
@@ -94,6 +95,7 @@ export function AppEnvironment({
   appPreviewUrl = null,
   appPreviewVersionId = null,
   appPublication = null,
+  projectId = null,
   onPublishApp,
   onUnpublishApp,
   previewLoading = false,
@@ -114,6 +116,64 @@ export function AppEnvironment({
   const [restoreError, setRestoreError] = useState("");
   const [pubBusy, setPubBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  // Trusted-parent bridge for built-app graded submission (T2-B3): the
+  // sandboxed iframe may only *request* submission; this parent validates
+  // the source window + payload shape, mints the scoped attempt capability
+  // itself (generated code never sees it), submits answers with the
+  // learner's own session, and relays only the server-graded result back.
+  useEffect(() => {
+    if (!appPreviewUrl) return;
+    const handler = async (event: MessageEvent) => {
+      const frame = iframeRef.current;
+      if (!frame?.contentWindow || event.source !== frame.contentWindow) return;
+      const data = event.data as {
+        type?: unknown;
+        answers?: unknown;
+        idempotency_key?: unknown;
+      } | null;
+      if (!data || data.type !== "asset-app-submit") return;
+      const reply = (payload: Record<string, unknown>) =>
+        frame.contentWindow?.postMessage({ type: "asset-app-result", ...payload }, "*");
+      const answers = data.answers;
+      const key = typeof data.idempotency_key === "string" ? data.idempotency_key : "";
+      if (!Array.isArray(answers) || answers.length === 0 || answers.length > 100 || key.length < 8) {
+        reply({ ok: false, error: "invalid_payload" });
+        return;
+      }
+      if (!projectId || !appPublication?.published || !appPublication.share_token) {
+        reply({ ok: false, error: "not_published" });
+        return;
+      }
+      const shareToken = appPublication.share_token;
+      try {
+        let capability = (await api.studio.attemptToken(projectId)).attempt_token;
+        try {
+          const result = await api.studio.submitGradedAttempt(shareToken, capability, {
+            idempotency_key: key,
+            answers: answers as Array<{ round_index: number; answer: unknown }>,
+          });
+          reply({ ok: true, result });
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 403) {
+            capability = (await api.studio.attemptToken(projectId)).attempt_token;
+            const result = await api.studio.submitGradedAttempt(shareToken, capability, {
+              idempotency_key: key,
+              answers: answers as Array<{ round_index: number; answer: unknown }>,
+            });
+            reply({ ok: true, result });
+          } else {
+            throw err;
+          }
+        }
+      } catch {
+        reply({ ok: false, error: "submission_failed" });
+      }
+    };
+    window.addEventListener("message", handler);
+    return () => window.removeEventListener("message", handler);
+  }, [appPreviewUrl, appPublication?.published, appPublication?.share_token, projectId]);
 
   const restore = async (versionId: number) => {
     if (!onRestoreVersion || restoringId !== null) return;
@@ -438,6 +498,7 @@ export function AppEnvironment({
                 no parent access, no cookies/storage, and the served CSP
                 blocks network calls back into ASSET. */}
             <iframe
+              ref={iframeRef}
               key={appPreviewVersionId ?? appPreviewUrl}
               title="Generated application preview"
               src={appPreviewUrl}
