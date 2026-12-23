@@ -19,7 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.models.studio_app import StudioAppFileBlob, StudioAppVersion
+from app.models.studio_app import StudioAppAttempt, StudioAppFileBlob, StudioAppVersion
 from app.models.studio_job import StudioJob
 from app.models.studio_project import StudioProject
 from app.models.user import User
@@ -1054,3 +1054,155 @@ def read_published_preview_file(
         raise HTTPException(status_code=404, detail="Published application not found")
     prefix = f"/api/v1/studio/public/apps/{share_token}"
     return _serve_version_file(db, version, path, prefix, f"s={share_token}")
+
+
+# --- Learner attempt reporting for published apps (Phase T2-B1) ------------------
+# Contract: an authenticated learner obtains a short-lived capability scoped
+# to (learner, project, published version) through the authenticated flow,
+# then submits a completed attempt. The capability is NOT a credential
+# substitute: submission still requires the learner's normal access token,
+# and the generated app itself receives neither (CSP connect-src 'none'
+# keeps generated code off internal APIs entirely; a trusted parent bridges
+# completion reports when a learner UI embeds the app).
+# Scores are client-reported and recorded as unverified — never fed into
+# server-graded mastery (see StudioAppAttempt).
+
+ATTEMPT_TOKEN_TTL_SECONDS = 900
+_ATTEMPT_PAYLOAD_MAX_BYTES = 4096
+
+
+def _attempt_capability(learner_id: int, project_id: int, version_id: int, exp: int) -> str:
+    import hashlib
+    import hmac
+
+    msg = f"studio-attempt-v1|{learner_id}|{project_id}|{version_id}|{exp}".encode()
+    return hmac.new(settings.secret_key.encode(), msg, hashlib.sha256).hexdigest()
+
+
+def mint_attempt_token(db: Session, project_id: int, learner: User, ttl: int = ATTEMPT_TOKEN_TTL_SECONDS) -> dict:
+    """Issue a scoped attempt capability for a currently published version.
+    Any authenticated learner may mint for a *published* project; unpublished
+    projects fail closed with the same 404 as unknown share references."""
+    import time
+
+    project = db.get(StudioProject, project_id)
+    if project is None or project.published_app_version_id is None:
+        raise HTTPException(status_code=404, detail="Published application not found")
+    version_id = project.published_app_version_id
+    exp = int(time.time()) + int(ttl)
+    capability = _attempt_capability(learner.id, project.id, version_id, exp)
+    return {
+        "attempt_token": f"{version_id}.{exp}.{capability}",
+        "project_id": project.id,
+        "version_id": version_id,
+        "expires_at": exp,
+    }
+
+
+def _attempt_summary(attempt: StudioAppAttempt, deduplicated: bool = False) -> dict:
+    return {
+        "attempt_id": attempt.id,
+        "status": attempt.status,
+        "verification": attempt.verification,
+        "project_id": attempt.project_id,
+        "version_id": attempt.app_version_id,
+        "learner_id": attempt.learner_id,
+        "client_score": attempt.client_score,
+        "client_max_score": attempt.client_max_score,
+        "completed": attempt.completed,
+        "deduplicated": deduplicated,
+        "created_at": attempt.created_at.isoformat() if attempt.created_at else None,
+    }
+
+
+def submit_app_attempt(
+    db: Session, share_token: str, learner: User, capability: str, payload: dict
+) -> dict:
+    """Validate and persist one unverified learner attempt (idempotent).
+
+    Rejection taxonomy: unknown/unpublished share → 404; missing/invalid/
+    expired capability or learner mismatch → 403; capability minted for a
+    superseded published version → 409; schema/bounds violations → 422.
+    """
+    import hmac
+    import time
+
+    project = db.scalar(
+        select(StudioProject).where(StudioProject.app_share_token == share_token)
+    ) if share_token else None
+    if project is None or project.published_app_version_id is None:
+        raise HTTPException(status_code=404, detail="Published application not found")
+
+    # Capability: "{version_id}.{exp}.{hmac}" bound to this learner+project.
+    parts = (capability or "").split(".")
+    if len(parts) != 3:
+        raise HTTPException(status_code=403, detail="Attempt capability invalid")
+    try:
+        cap_version_id, cap_exp = int(parts[0]), int(parts[1])
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Attempt capability invalid") from None
+    expected = _attempt_capability(learner.id, project.id, cap_version_id, cap_exp)
+    if cap_exp < int(time.time()) or not hmac.compare_digest(expected, parts[2]):
+        raise HTTPException(status_code=403, detail="Attempt capability invalid or expired")
+    if cap_version_id != project.published_app_version_id:
+        raise HTTPException(
+            status_code=409, detail="Published version changed since this attempt began"
+        )
+
+    # Payload bounds (schema also enforces; re-checked for direct callers).
+    idempotency_key = str(payload.get("idempotency_key") or "")
+    completed = payload.get("completed")
+    client_score = payload.get("client_score")
+    client_max = payload.get("client_max_score")
+    extra_payload = payload.get("payload")
+    payload_json = json.dumps(extra_payload) if extra_payload is not None else None
+    if (
+        not (8 <= len(idempotency_key) <= 128)
+        or completed is not True
+        or not isinstance(client_score, int) or isinstance(client_score, bool)
+        or not (0 <= client_score <= 100000)
+        or (client_max is not None and (
+            not isinstance(client_max, int) or isinstance(client_max, bool)
+            or not (0 <= client_max <= 100000) or client_score > client_max
+        ))
+        or (payload_json is not None and len(payload_json.encode()) > _ATTEMPT_PAYLOAD_MAX_BYTES)
+    ):
+        raise HTTPException(status_code=422, detail="Attempt payload invalid")
+
+    existing = db.scalar(
+        select(StudioAppAttempt).where(
+            StudioAppAttempt.learner_id == learner.id,
+            StudioAppAttempt.idempotency_key == idempotency_key,
+        )
+    )
+    if existing is not None:
+        return _attempt_summary(existing, deduplicated=True)
+
+    attempt = StudioAppAttempt(
+        learner_id=learner.id,
+        project_id=project.id,
+        app_version_id=project.published_app_version_id,
+        status="submitted_unverified",
+        verification="client_reported_unverified",
+        client_score=client_score,
+        client_max_score=client_max,
+        completed=True,
+        payload_json=payload_json,
+        idempotency_key=idempotency_key,
+    )
+    db.add(attempt)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raced = db.scalar(
+            select(StudioAppAttempt).where(
+                StudioAppAttempt.learner_id == learner.id,
+                StudioAppAttempt.idempotency_key == idempotency_key,
+            )
+        )
+        if raced is not None:
+            return _attempt_summary(raced, deduplicated=True)
+        raise
+    db.refresh(attempt)
+    return _attempt_summary(attempt)

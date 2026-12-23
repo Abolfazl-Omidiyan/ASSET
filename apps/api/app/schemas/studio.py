@@ -146,6 +146,23 @@ class StudioAppFileOut(BaseModel):
     content: str
 
 
+class StudioAppAttemptSubmit(BaseModel):
+    """Learner attempt report for a published built app (T2-B1).
+
+    Scores are client-reported and unverified by design — the answer key
+    lives in generated code, so the server records these without claiming
+    correctness (see StudioAppAttempt). Extra fields are rejected.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    idempotency_key: str = Field(min_length=8, max_length=128)
+    completed: bool
+    client_score: int = Field(ge=0, le=100000)
+    client_max_score: int | None = Field(default=None, ge=0, le=100000)
+    payload: dict | None = None
+
+
 class StudioMessageOut(BaseModel):
     id: int
     sender: str

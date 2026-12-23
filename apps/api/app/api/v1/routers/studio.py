@@ -17,6 +17,7 @@ from app.models.studio_job import StudioJob
 from app.models.user import User
 from app.schemas.chat import ChatMessageOut
 from app.schemas.studio import (
+    StudioAppAttemptSubmit,
     StudioAppFileOut,
     StudioAppVersionOut,
     StudioJobEventOut,
@@ -450,6 +451,36 @@ def unpublish_project_app(
 ):
     project = studio_project_service.get_project(db, project_id, user)
     return studio_builder_service.unpublish_app(db, project)
+
+
+@router.post("/projects/{project_id}/app/attempt-token")
+def mint_project_app_attempt_token(
+    project_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Authenticated learner: mint a short-lived attempt capability scoped to
+    (learner, project, currently published version). Unpublished → 404."""
+    return studio_builder_service.mint_attempt_token(db, project_id, user)
+
+
+@router.post("/public/apps/{share_token}/attempts")
+def submit_public_app_attempt(
+    share_token: str,
+    payload: StudioAppAttemptSubmit,
+    x_attempt_token: str = Header(default=""),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Learner submits a completed attempt for a published app version.
+
+    Requires the learner's normal access token (identity) plus the scoped
+    attempt capability (scope). Scores are recorded as unverified
+    client-reported results — never as server-graded correctness (T2-B1).
+    """
+    return studio_builder_service.submit_app_attempt(
+        db, share_token, user, x_attempt_token, payload.model_dump()
+    )
 
 
 @router.get("/public/apps/{share_token}")
