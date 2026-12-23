@@ -80,6 +80,11 @@ class StudioAppVersion(Base):
     created_by: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("users.id"), nullable=True
     )
+    # Phase T2-B2: immutable server-only grading manifest (GameV2 artifact
+    # JSON incl. evaluation answer keys) + its canonical SHA-256. Never
+    # served to browsers; null = version cannot be server-graded.
+    grading_manifest_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    grading_manifest_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
 
 
@@ -120,6 +125,10 @@ class StudioAppAttempt(Base):
     )
     client_score: Mapped[int] = mapped_column(Integer, nullable=False)
     client_max_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Phase T2-B2 server-graded totals (verification="server_graded" rows).
+    server_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    server_max_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    round_results_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)

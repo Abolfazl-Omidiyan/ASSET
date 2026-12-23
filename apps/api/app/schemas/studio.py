@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.game import GameAnswer
+
 StudioProjectStatus = Literal["draft", "active", "archived"]
 
 
@@ -161,6 +163,22 @@ class StudioAppAttemptSubmit(BaseModel):
     client_score: int = Field(ge=0, le=100000)
     client_max_score: int | None = Field(default=None, ge=0, le=100000)
     payload: dict | None = None
+
+
+class StudioAppGradedAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    round_index: int = Field(ge=0, le=10000)
+    answer: GameAnswer
+
+
+class StudioAppGradedAttemptSubmit(BaseModel):
+    """Learner answers (never scores) for server-side grading (T2-B2)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    idempotency_key: str = Field(min_length=8, max_length=128)
+    answers: list[StudioAppGradedAnswer] = Field(min_length=1, max_length=100)
 
 
 class StudioMessageOut(BaseModel):

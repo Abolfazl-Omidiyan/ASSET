@@ -1115,14 +1115,15 @@ def _attempt_summary(attempt: StudioAppAttempt, deduplicated: bool = False) -> d
     }
 
 
-def submit_app_attempt(
-    db: Session, share_token: str, learner: User, capability: str, payload: dict
-) -> dict:
-    """Validate and persist one unverified learner attempt (idempotent).
+def _resolve_attempt_scope(
+    db: Session, share_token: str, learner: User, capability: str
+) -> tuple[StudioProject, int]:
+    """Shared T2-B1/B2 gate: published project + valid scoped capability.
 
-    Rejection taxonomy: unknown/unpublished share → 404; missing/invalid/
-    expired capability or learner mismatch → 403; capability minted for a
-    superseded published version → 409; schema/bounds violations → 422.
+    Returns (project, capability_version_id). Rejection taxonomy:
+    unknown/unpublished share → 404; missing/invalid/expired capability or
+    learner mismatch → 403; capability minted for a superseded published
+    version → 409.
     """
     import hmac
     import time
@@ -1148,6 +1149,14 @@ def submit_app_attempt(
         raise HTTPException(
             status_code=409, detail="Published version changed since this attempt began"
         )
+    return project, cap_version_id
+
+
+def submit_app_attempt(
+    db: Session, share_token: str, learner: User, capability: str, payload: dict
+) -> dict:
+    """Validate and persist one unverified learner attempt (idempotent)."""
+    project, _cap_version_id = _resolve_attempt_scope(db, share_token, learner, capability)
 
     # Payload bounds (schema also enforces; re-checked for direct callers).
     idempotency_key = str(payload.get("idempotency_key") or "")
@@ -1206,3 +1215,239 @@ def submit_app_attempt(
         raise
     db.refresh(attempt)
     return _attempt_summary(attempt)
+
+
+# --- Server-side grading for published apps (Phase T2-B2) -------------------------
+# A grading manifest (GameV2 artifact incl. evaluation answer keys) is
+# registered server-only against one immutable app version. Learners submit
+# answers (never scores); the server grades with the existing GameV2
+# evaluators, persists one server_graded attempt, and records per-round
+# outcomes through progress_service.record_attempt inside ONE transaction
+# (commit=False), so attempt + mastery updates commit or roll back together.
+
+
+def _canonical_manifest(manifest: dict) -> tuple[str, str]:
+    import hashlib
+
+    canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":"))
+    return canonical, hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def register_grading_manifest(
+    db: Session, project: StudioProject, version_id: int, manifest: dict
+) -> dict:
+    """Owner-registered immutable grading manifest for one built version.
+
+    Validates with the existing GameV2 parser; speaking-category manifests
+    are rejected (no deterministic grader exists for speech). Re-registering
+    the identical manifest is idempotent; a different one conflicts (409).
+    """
+    from app.services.game_artifact_service import parse_game_artifact
+
+    version = get_app_version(db, project, version_id)  # 404 cross-project
+    if version.build_status != "succeeded" or not version.artifact_key:
+        raise HTTPException(
+            status_code=409, detail="Only a successfully built version can be graded"
+        )
+    try:
+        parsed = parse_game_artifact(manifest)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422, detail=f"Invalid grading manifest: {str(exc)[:300]}"
+        ) from exc
+    if parsed.typed is not None and parsed.typed.category == "speaking":
+        raise HTTPException(
+            status_code=422,
+            detail="Speaking activities cannot be server-graded deterministically",
+        )
+    if parsed.legacy is not None:
+        for round_ in parsed.legacy.get("rounds") or []:
+            if isinstance(round_, dict) and round_.get("mechanic") in ("speaking", "speech"):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Speaking activities cannot be server-graded deterministically",
+                )
+    canonical, digest = _canonical_manifest(manifest)
+    if version.grading_manifest_hash:
+        if version.grading_manifest_hash == digest:
+            return {
+                "version_id": version.id,
+                "manifest_hash": digest,
+                "already_registered": True,
+            }
+        raise HTTPException(
+            status_code=409, detail="A different grading manifest is already registered"
+        )
+    version.grading_manifest_json = canonical
+    version.grading_manifest_hash = digest
+    db.commit()
+    db.refresh(version)
+    return {
+        "version_id": version.id,
+        "manifest_hash": digest,
+        "already_registered": False,
+    }
+
+
+def _load_graded_rounds(version: StudioAppVersion):
+    """Return (loaded_rounds, total_points, default_skill) for a version's
+    manifest, verifying the pinned hash first (fail closed on mismatch)."""
+    from app.services.game_artifact_service import parse_game_artifact
+    from app.services.game_service import LoadedGameRound
+
+    if not version.grading_manifest_json or not version.grading_manifest_hash:
+        raise HTTPException(
+            status_code=409, detail="This published version has no grading manifest"
+        )
+    canonical, digest = _canonical_manifest(json.loads(version.grading_manifest_json))
+    if digest != version.grading_manifest_hash:
+        raise HTTPException(
+            status_code=409, detail="Grading manifest integrity check failed"
+        )
+    try:
+        parsed = parse_game_artifact(json.loads(canonical))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=409, detail="Grading manifest is invalid"
+        ) from exc
+    if parsed.typed is not None:
+        typed = parsed.typed
+        loaded = [
+            LoadedGameRound(
+                round_index=i,
+                total_rounds=len(typed.rounds),
+                typed_round=round_,
+                game_type=typed.game_type,
+            )
+            for i, round_ in enumerate(typed.rounds)
+        ]
+        return loaded, sum(r.evaluation.points for r in typed.rounds), typed.skill
+    legacy = parsed.legacy or {}
+    rounds = legacy.get("rounds") or []
+    loaded = [
+        LoadedGameRound(round_index=i, total_rounds=len(rounds), legacy_round=r)
+        for i, r in enumerate(rounds)
+    ]
+    return loaded, len(rounds), str(legacy.get("skill") or "game")
+
+
+def _round_skill(loaded_round, default_skill: str) -> str:
+    if loaded_round.legacy_round is not None:
+        skill = loaded_round.legacy_round.get("skill")
+        return str(skill) if skill else default_skill
+    return default_skill
+
+
+def _graded_summary(attempt: StudioAppAttempt, deduplicated: bool = False) -> dict:
+    summary = _attempt_summary(attempt, deduplicated=deduplicated)
+    summary["server_score"] = attempt.server_score
+    summary["server_max_score"] = attempt.server_max_score
+    try:
+        summary["rounds"] = json.loads(attempt.round_results_json or "[]")
+    except (TypeError, ValueError):
+        summary["rounds"] = []
+    return summary
+
+
+def submit_graded_app_attempt(
+    db: Session, share_token: str, learner: User, capability: str, payload: dict
+) -> dict:
+    """Grade learner answers server-side and persist atomically.
+
+    The attempt row and every progress/mastery update commit together or
+    not at all (progress_service.record_attempt(commit=False)); idempotent
+    retries return the original record without duplicate progress writes.
+    """
+    from app.services import progress_service
+    from app.services.game_service import evaluate_answer
+
+    project, _cap_version_id = _resolve_attempt_scope(db, share_token, learner, capability)
+    version = db.get(StudioAppVersion, project.published_app_version_id)
+    loaded_rounds, max_score, default_skill = _load_graded_rounds(version)
+
+    idempotency_key = str(payload.get("idempotency_key") or "")
+    answers = payload.get("answers")
+    if not (8 <= len(idempotency_key) <= 128) or not isinstance(answers, list) or not answers:
+        raise HTTPException(status_code=422, detail="Attempt payload invalid")
+    if len(json.dumps(answers).encode()) > 16384:
+        raise HTTPException(status_code=422, detail="Attempt payload invalid")
+
+    existing = db.scalar(
+        select(StudioAppAttempt).where(
+            StudioAppAttempt.learner_id == learner.id,
+            StudioAppAttempt.idempotency_key == idempotency_key,
+        )
+    )
+    if existing is not None:
+        return _graded_summary(existing, deduplicated=True)
+
+    total = len(loaded_rounds)
+    by_index: dict[int, object] = {}
+    for entry in answers:
+        if not isinstance(entry, dict) or "round_index" not in entry or "answer" not in entry:
+            raise HTTPException(status_code=422, detail="Attempt payload invalid")
+        idx = entry["round_index"]
+        if not isinstance(idx, int) or isinstance(idx, bool) or idx in by_index:
+            raise HTTPException(status_code=422, detail="Attempt payload invalid")
+        by_index[idx] = entry["answer"]
+    if set(by_index) != set(range(total)):
+        raise HTTPException(
+            status_code=422, detail="Every round must be answered exactly once"
+        )
+
+    # Grade everything BEFORE any write.
+    results = []
+    server_score = 0
+    for loaded in loaded_rounds:
+        evaluation = evaluate_answer(loaded, by_index[loaded.round_index])
+        server_score += evaluation.points_awarded
+        results.append({
+            "round_index": loaded.round_index,
+            "correct": evaluation.is_correct,
+            "points_awarded": evaluation.points_awarded,
+        })
+
+    attempt = StudioAppAttempt(
+        learner_id=learner.id,
+        project_id=project.id,
+        app_version_id=version.id,
+        status="submitted_verified",
+        verification="server_graded",
+        client_score=server_score,
+        client_max_score=max_score,
+        server_score=server_score,
+        server_max_score=max_score,
+        completed=True,
+        payload_json=json.dumps({"answers": answers}),
+        round_results_json=json.dumps(results),
+        idempotency_key=idempotency_key,
+    )
+    db.add(attempt)
+    try:
+        db.flush()
+        for loaded, result in zip(loaded_rounds, results):
+            answer = by_index[loaded.round_index]
+            given = answer if isinstance(answer, str) else json.dumps(answer)
+            progress_service.record_attempt(
+                db,
+                learner_id=learner.id,
+                is_correct=result["correct"],
+                skill=_round_skill(loaded, default_skill),
+                given_answer=given[:500],
+                session_id=f"app-attempt:{attempt.id}",
+                commit=False,
+            )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raced = db.scalar(
+            select(StudioAppAttempt).where(
+                StudioAppAttempt.learner_id == learner.id,
+                StudioAppAttempt.idempotency_key == idempotency_key,
+            )
+        )
+        if raced is not None and raced.verification == "server_graded":
+            return _graded_summary(raced, deduplicated=True)
+        raise
+    db.refresh(attempt)
+    return _graded_summary(attempt)

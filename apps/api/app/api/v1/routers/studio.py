@@ -7,7 +7,7 @@ import logging
 import queue
 import threading
 
-from fastapi import APIRouter, Depends, Header, Query, status
+from fastapi import APIRouter, Body, Depends, Header, Query, status
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.orm import Session
 
@@ -19,6 +19,7 @@ from app.schemas.chat import ChatMessageOut
 from app.schemas.studio import (
     StudioAppAttemptSubmit,
     StudioAppFileOut,
+    StudioAppGradedAttemptSubmit,
     StudioAppVersionOut,
     StudioJobEventOut,
     StudioJobOut,
@@ -464,6 +465,20 @@ def mint_project_app_attempt_token(
     return studio_builder_service.mint_attempt_token(db, project_id, user)
 
 
+@router.post("/projects/{project_id}/app/versions/{version_id}/grading-manifest")
+def register_project_app_grading_manifest(
+    project_id: int,
+    version_id: int,
+    manifest: dict = Body(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Owner-only: register the immutable server-only grading manifest for
+    one successfully built version (answer keys never leave the server)."""
+    project = studio_project_service.get_project(db, project_id, user)
+    return studio_builder_service.register_grading_manifest(db, project, version_id, manifest)
+
+
 @router.post("/public/apps/{share_token}/attempts")
 def submit_public_app_attempt(
     share_token: str,
@@ -479,6 +494,21 @@ def submit_public_app_attempt(
     client-reported results — never as server-graded correctness (T2-B1).
     """
     return studio_builder_service.submit_app_attempt(
+        db, share_token, user, x_attempt_token, payload.model_dump()
+    )
+
+
+@router.post("/public/apps/{share_token}/attempts/graded")
+def submit_public_app_attempt_graded(
+    share_token: str,
+    payload: StudioAppGradedAttemptSubmit,
+    x_attempt_token: str = Header(default=""),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Learner answers (never scores) graded server-side against the
+    published version's private manifest (T2-B2). Atomic with progress."""
+    return studio_builder_service.submit_graded_app_attempt(
         db, share_token, user, x_attempt_token, payload.model_dump()
     )
 
