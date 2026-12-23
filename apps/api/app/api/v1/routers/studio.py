@@ -353,11 +353,19 @@ def mint_project_app_preview_url(
     return studio_builder_service.mint_app_preview_url(db, project, version_id)
 
 
-_PREVIEW_CSP = (
-    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; "
-    "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
-)
+def _preview_csp() -> str:
+    import re
+
+    from app.core.config import settings
+
+    parent = (settings.studio_preview_parent_origin or "").strip().rstrip("/")
+    if not re.fullmatch(r"https?://[A-Za-z0-9.\-]+(:\d+)?", parent):
+        parent = "'self'"
+    return (
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; "
+        f"object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors {parent}"
+    )
 
 
 def _preview_response(db: Session, project_id: int, version_id: int, path: str, t: str, exp: int) -> Response:
@@ -368,10 +376,17 @@ def _preview_response(db: Session, project_id: int, version_id: int, path: str, 
         content=content,
         media_type=media_type,
         headers={
-            "Content-Security-Policy": _PREVIEW_CSP,
+            "Content-Security-Policy": _preview_csp(),
             "X-Content-Type-Options": "nosniff",
             "Cache-Control": "private, no-store",
             "Referrer-Policy": "no-referrer",
+            # The sandboxed iframe runs with an opaque origin ('null'), so
+            # its module scripts/stylesheets are CORS-mode requests that
+            # require ACAO. The signed token in the URL is the capability —
+            # ACAO * grants nothing without it, and CSP connect-src 'none'
+            # still blocks generated-code network access (found in VPS-5A
+            # browser playtest: without this, assets fail to load).
+            "Access-Control-Allow-Origin": "*",
         },
     )
 
