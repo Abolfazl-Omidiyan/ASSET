@@ -28,6 +28,9 @@ export interface AppEnvironmentProps {
   displayVersionId?: number | null;
   isHistorical?: boolean;
   historicalVersion?: StudioVersionDetail | null;
+  /** Signed URL for a built app preview (kind=app projects); sandboxed iframe. */
+  appPreviewUrl?: string | null;
+  appPreviewVersionId?: number | null;
   previewLoading?: boolean;
   versions?: StudioVersion[];
   versionsLoading?: boolean;
@@ -85,6 +88,8 @@ export function AppEnvironment({
   displayVersionId = null,
   isHistorical = false,
   historicalVersion = null,
+  appPreviewUrl = null,
+  appPreviewVersionId = null,
   previewLoading = false,
   versions = [],
   versionsLoading = false,
@@ -325,7 +330,29 @@ export function AppEnvironment({
           </div>
         )}
 
-        {!previewLoading && state.kind === "ready" && previewMode === "preview" && artifact && (
+        {!previewLoading && state.kind === "ready" && previewMode === "preview" && appPreviewUrl && (
+          <div className="space-y-3">
+            {state.warning && (
+              <p className="rounded-xl border border-warning-soft bg-warning-soft px-3 py-2 text-[11px] text-warning" role="status">
+                The last change did not complete: {state.warning} The preview
+                below still shows the last successfully created version.
+              </p>
+            )}
+            {/* Built-app preview: sandboxed iframe (scripts only — no
+                allow-same-origin, so generated code gets an opaque origin:
+                no parent access, no cookies/storage, and the served CSP
+                blocks network calls back into ASSET. */}
+            <iframe
+              key={appPreviewVersionId ?? appPreviewUrl}
+              title="Generated application preview"
+              src={appPreviewUrl}
+              sandbox="allow-scripts"
+              referrerPolicy="no-referrer"
+              className="h-[560px] w-full rounded-xl border border-border bg-white"
+            />
+          </div>
+        )}
+        {!previewLoading && state.kind === "ready" && previewMode === "preview" && artifact && !appPreviewUrl && (
           <div className="space-y-3">
             {state.warning && (
               <p className="rounded-xl border border-warning-soft bg-warning-soft px-3 py-2 text-[11px] text-warning" role="status">

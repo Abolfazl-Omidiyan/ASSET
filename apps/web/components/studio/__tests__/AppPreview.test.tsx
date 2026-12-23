@@ -1,0 +1,55 @@
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+
+import type { StudioProject } from "@/lib/api";
+import { StudioWorkspace } from "../StudioWorkspace";
+import { derivePreviewState } from "../previewState";
+
+const project: StudioProject = {
+  id: 3,
+  owner_id: 7,
+  content_module_id: null,
+  kind: "app",
+  chat_session_id: "studio_app",
+  title: "Travel game",
+  status: "active",
+  created_at: "2026-12-23T00:00:00",
+  updated_at: "2026-12-23T00:00:00",
+};
+
+describe("built-app preview (VPS-3)", () => {
+  it("derives ready state from a minted app preview without an artifact", () => {
+    const state = derivePreviewState({
+      artifact: null,
+      appPreviewReady: true,
+      busy: false,
+      statusText: "",
+      stage: "idle",
+      lastError: "",
+      previewError: "",
+    });
+    expect(state.kind).toBe("ready");
+  });
+
+  it("renders the generated app in a scripts-only sandboxed iframe", () => {
+    render(
+      <StudioWorkspace
+        project={project}
+        messages={[]}
+        artifact={null}
+        appPreviewUrl="/api/v1/studio/projects/3/app/versions/2/preview?exp=1&t=x"
+        appPreviewVersionId={2}
+        appCurrentVersionId={2}
+        onSendMessage={vi.fn().mockResolvedValue(undefined)}
+        onBack={vi.fn()}
+      />,
+    );
+    const frame = screen.getByTitle("Generated application preview");
+    expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+    expect(frame.getAttribute("sandbox") ?? "").not.toContain("allow-same-origin");
+    expect(frame).toHaveAttribute(
+      "src",
+      "/api/v1/studio/projects/3/app/versions/2/preview?exp=1&t=x",
+    );
+  });
+});

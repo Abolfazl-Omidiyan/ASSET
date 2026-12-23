@@ -58,6 +58,9 @@ export function StudioWorkspace({
   versionsLoading = false,
   versionsError = "",
   historicalVersion = null,
+  appPreviewUrl = null,
+  appPreviewVersionId = null,
+  appCurrentVersionId = null,
   projects = [],
   projectsLoading = false,
   projectsError = "",
@@ -90,6 +93,9 @@ export function StudioWorkspace({
   versionsLoading?: boolean;
   versionsError?: string;
   historicalVersion?: StudioVersionDetail | null;
+  appPreviewUrl?: string | null;
+  appPreviewVersionId?: number | null;
+  appCurrentVersionId?: number | null;
   projects?: StudioProject[];
   projectsLoading?: boolean;
   projectsError?: string;
@@ -113,13 +119,18 @@ export function StudioWorkspace({
 
   const displayArtifact = historicalVersion?.artifact ?? artifact;
   const displayModuleType = historicalVersion?.module_type ?? moduleType;
-  const displayVersionId = historicalVersion?.id ?? currentVersionId;
+  const displayVersionId =
+    historicalVersion?.id ?? appPreviewVersionId ?? currentVersionId;
   const isHistorical = Boolean(
-    historicalVersion && !historicalVersion.is_current,
+    (historicalVersion && !historicalVersion.is_current) ||
+      (appPreviewVersionId != null &&
+        appCurrentVersionId != null &&
+        appPreviewVersionId !== appCurrentVersionId),
   );
 
   const previewState = derivePreviewState({
     artifact: displayArtifact,
+    appPreviewReady: Boolean(appPreviewUrl),
     busy: busy || jobActive,
     statusText: agentStatus,
     stage: activityStage,
@@ -188,6 +199,8 @@ export function StudioWorkspace({
           displayVersionId={displayVersionId}
           isHistorical={isHistorical}
           historicalVersion={historicalVersion}
+          appPreviewUrl={appPreviewUrl}
+          appPreviewVersionId={appPreviewVersionId}
           previewLoading={previewLoading}
           versions={versions}
           versionsLoading={versionsLoading}

@@ -309,6 +309,7 @@ export interface StudioProject {
   id: number;
   owner_id: number;
   content_module_id: number | null;
+  kind?: string;
   chat_session_id: string;
   title: string;
   status: string;
@@ -334,6 +335,25 @@ export interface StudioVersionDetail extends StudioVersion {
   module_id: number;
   module_type: string;
   artifact: Record<string, unknown> | null;
+}
+
+export interface StudioAppVersion {
+  id: number;
+  project_id: number;
+  version_number: number;
+  template_version: string;
+  artifact_key: string | null;
+  build_status: string;
+  description: string | null;
+  is_current: boolean;
+  created_at: string;
+}
+
+export interface StudioAppPreviewUrl {
+  url: string;
+  expires_at: number;
+  version_id: number;
+  version_number: number;
 }
 
 export interface StudioVersionRestore {
@@ -1282,6 +1302,15 @@ export const api = {
     restoreVersion(projectId: number, versionId: number): Promise<StudioVersionRestore> {
       return request<StudioVersionRestore>(
         `${API}/studio/projects/${projectId}/versions/${versionId}/restore`,
+        { method: "POST" },
+      );
+    },
+    appVersions(projectId: number): Promise<StudioAppVersion[]> {
+      return request<StudioAppVersion[]>(`${API}/studio/projects/${projectId}/app/versions`);
+    },
+    appPreviewUrl(projectId: number, versionId: number): Promise<StudioAppPreviewUrl> {
+      return request<StudioAppPreviewUrl>(
+        `${API}/studio/projects/${projectId}/app/versions/${versionId}/preview-url`,
         { method: "POST" },
       );
     },

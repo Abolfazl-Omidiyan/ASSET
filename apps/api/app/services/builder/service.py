@@ -797,3 +797,141 @@ def restore_app_version(
     db.commit()
     db.refresh(restored)
     return restored
+
+
+# --- Real preview delivery (Phase VPS-3) --------------------------------------
+# Built artifacts (executor zips / mock tarballs) are persisted in the
+# content-addressed store. The preview endpoint serves dist files from that
+# store under short-lived, project+version-scoped HMAC URLs minted only for
+# the project owner. The Studio iframe additionally sandboxes the document
+# (see web AppEnvironment: sandbox="allow-scripts", no allow-same-origin),
+# and responses carry a restrictive CSP (connect-src 'none') — generated code
+# gets no credentials, no cookies, and no route to internal APIs.
+
+PREVIEW_TOKEN_TTL_SECONDS = 600
+
+_PREVIEW_MEDIA_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+
+def _preview_token(project_id: int, version_id: int, exp: int) -> str:
+    import hashlib
+    import hmac
+
+    msg = f"studio-preview-v1|{project_id}|{version_id}|{exp}".encode()
+    return hmac.new(settings.secret_key.encode(), msg, hashlib.sha256).hexdigest()
+
+
+def mint_app_preview_url(db: Session, project: StudioProject, version_id: int) -> dict:
+    """Owner-only: mint a short-lived signed path URL for one app version."""
+    import time
+
+    version = get_app_version(db, project, version_id)  # 404 cross-owner/unknown
+    if not version.artifact_key:
+        raise HTTPException(status_code=409, detail="This version has no built preview yet")
+    exp = int(time.time()) + PREVIEW_TOKEN_TTL_SECONDS
+    token = _preview_token(project.id, version.id, exp)
+    url = (
+        f"/api/v1/studio/projects/{project.id}/app/versions/{version.id}/preview"
+        f"?exp={exp}&t={token}"
+    )
+    return {"url": url, "expires_at": exp, "version_id": version.id,
+            "version_number": version.version_number}
+
+
+def _preview_archive_members(raw: bytes) -> dict[str, bytes]:
+    import io
+    import tarfile
+    import zipfile
+
+    members: dict[str, bytes] = {}
+    if zipfile.is_zipfile(io.BytesIO(raw)):
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            for name in zf.namelist():
+                if not name.endswith("/"):
+                    members[name] = zf.read(name)
+        return members
+    try:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tf:
+            for info in tf.getmembers():
+                if info.isfile():
+                    extracted = tf.extractfile(info)
+                    if extracted is not None:
+                        members[info.name] = extracted.read()
+    except tarfile.TarError as exc:
+        raise HTTPException(status_code=404, detail="Preview artifact unreadable") from exc
+    return members
+
+
+def read_app_preview_file(
+    db: Session, project_id: int, version_id: int, path: str, exp: int, token: str
+) -> tuple[bytes, str]:
+    """Verify the signed URL, then serve one dist file from the stored artifact."""
+    import hmac
+    import posixpath
+    import time
+
+    expected = _preview_token(project_id, version_id, exp)
+    if int(exp) < int(time.time()) or not hmac.compare_digest(expected, token or ""):
+        raise HTTPException(status_code=403, detail="Preview link expired or invalid")
+    version = db.get(StudioAppVersion, version_id)
+    if version is None or version.project_id != int(project_id):
+        raise HTTPException(status_code=404, detail="App version not found")
+    if not version.artifact_key:
+        raise HTTPException(status_code=404, detail="No built preview for this version")
+    from app.services.builder.storage import get_artifact_store
+
+    raw = get_artifact_store(settings.studio_builder_artifact_dir or None).get(
+        version.artifact_key
+    )
+    if not raw:
+        raise HTTPException(status_code=404, detail="Preview artifact not found in storage")
+    normalized = posixpath.normpath((path or "").replace("\\", "/").lstrip("/"))
+    if normalized in ("", "."):
+        normalized = "index.html"
+    if normalized.startswith("../") or normalized == ".." or "/../" in f"/{normalized}/":
+        raise HTTPException(status_code=404, detail="Preview file not found")
+    members = _preview_archive_members(raw)
+    for candidate in (f"dist/{normalized}", normalized):
+        if candidate in members:
+            suffix = "." + candidate.rsplit(".", 1)[-1].lower() if "." in candidate else ""
+            data = members[candidate]
+            if suffix == ".html":
+                # Vite emits absolute /assets/... URLs; scope them under this
+                # signed preview prefix (with the same token) so subresources
+                # resolve inside the preview and stay authenticated.
+                import re
+
+                prefix = (
+                    f"/api/v1/studio/projects/{project_id}/app/versions/{version_id}/preview"
+                )
+                text = data.decode("utf-8", "replace")
+                text = re.sub(
+                    r'((?:src|href)=")/(?!/)',
+                    rf'\1{prefix}/',
+                    text,
+                )
+                # Append token query to rewritten asset URLs.
+                text = re.sub(
+                    rf'({re.escape(prefix)}[^"\'\s<>]*?)(")',
+                    rf'\1?exp={exp}&t={token}\2',
+                    text,
+                )
+                data = text.encode("utf-8")
+            return data, _PREVIEW_MEDIA_TYPES.get(suffix, "application/octet-stream")
+    raise HTTPException(status_code=404, detail="Preview file not found")

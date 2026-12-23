@@ -64,12 +64,51 @@ export function StudioProjectLoader({
   const [versionsError, setVersionsError] = useState("");
   const [historicalVersion, setHistoricalVersion] =
     useState<StudioVersionDetail | null>(null);
+  const [appPreviewUrl, setAppPreviewUrl] = useState<string | null>(null);
+  const [appPreviewVersionId, setAppPreviewVersionId] = useState<number | null>(null);
+  const [appCurrentVersionId, setAppCurrentVersionId] = useState<number | null>(null);
   const [projects, setProjects] = useState<StudioProject[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [projectsError, setProjectsError] = useState("");
   const [creatingProject, setCreatingProject] = useState(false);
   const [jobActive, setJobActive] = useState(false);
   const [activityStage, setActivityStage] = useState<AgentActivityStage>("idle");
+
+  const loadAppPreview = useCallback(
+    async (versionId?: number) => {
+      try {
+        const rows = await api.studio.appVersions(projectId);
+        setVersions(
+          rows.map((v) => ({
+            id: v.id,
+            version_number: v.version_number,
+            description: v.description,
+            created_at: v.created_at,
+            is_current: v.is_current,
+            is_published: false,
+            origin: "builder",
+            job_status: v.build_status,
+          })),
+        );
+        const current = rows.find((v) => v.is_current) ?? rows[0];
+        if (current) setAppCurrentVersionId(current.id);
+        const target =
+          rows.find((v) => v.id === versionId) ?? current ?? null;
+        if (!target) {
+          setAppPreviewUrl(null);
+          setAppPreviewVersionId(null);
+          return;
+        }
+        const minted = await api.studio.appPreviewUrl(projectId, target.id);
+        setAppPreviewUrl(minted.url);
+        setAppPreviewVersionId(target.id);
+        setPreviewError("");
+      } catch {
+        setPreviewError("Could not load the application preview.");
+      }
+    },
+    [projectId],
+  );
 
   const streamText = useCallback(
     async (text: string, currentTitle: string | undefined) => {
@@ -157,6 +196,10 @@ export function StudioProjectLoader({
             setAgentStatus("New artifact version saved…");
           },
           onPreviewReady: (data) => {
+            const appVersionId = data.version_id;
+            if (typeof appVersionId === "number") {
+              void loadAppPreview(appVersionId);
+            }
             const moduleId = data.module_id;
             if (typeof moduleId === "number") {
               void api.content
@@ -218,7 +261,7 @@ export function StudioProjectLoader({
       throw new Error(streamError || "The message was not saved.");
     }
     },
-    [projectId],
+    [projectId, loadAppPreview],
   );
 
   const handleNewProject = useCallback(async () => {
@@ -254,6 +297,9 @@ export function StudioProjectLoader({
         if (!active) return;
         setProject(loadedProject);
         setMessages(loadedMessages);
+        if (loadedProject.kind === "app") {
+          void loadAppPreview();
+        }
 
         if (loadedProject.content_module_id) {
           setPreviewLoading(true);
@@ -311,6 +357,10 @@ export function StudioProjectLoader({
                   if (active) setAgentStatus(status);
                 },
                 onPreviewReady: (data) => {
+                  const appVersionId = data.version_id;
+                  if (typeof appVersionId === "number") {
+                    void loadAppPreview(appVersionId);
+                  }
                   const moduleId = data.module_id;
                   if (typeof moduleId === "number") {
                     void api.content
@@ -396,7 +446,7 @@ export function StudioProjectLoader({
     return () => {
       active = false;
     };
-  }, [projectId, streamText]);
+  }, [projectId, streamText, loadAppPreview]);
 
   if (loading) {
     return (
@@ -442,13 +492,25 @@ export function StudioProjectLoader({
       versionsLoading={versionsLoading}
       versionsError={versionsError}
       historicalVersion={historicalVersion}
+      appPreviewUrl={appPreviewUrl}
+      appPreviewVersionId={appPreviewVersionId}
+      appCurrentVersionId={appCurrentVersionId}
       onSelectVersion={(versionId) => {
+        if (project.kind === "app") {
+          void loadAppPreview(versionId);
+          return;
+        }
         void api.studio
           .version(projectId, versionId)
           .then(setHistoricalVersion)
           .catch(() => setVersionsError("Could not load that version."));
       }}
-      onReturnToCurrent={() => setHistoricalVersion(null)}
+      onReturnToCurrent={() => {
+        setHistoricalVersion(null);
+        if (project.kind === "app") {
+          void loadAppPreview(appCurrentVersionId ?? undefined);
+        }
+      }}
       onRestoreVersion={async (versionId) => {
         const restored = await api.studio.restoreVersion(projectId, versionId);
         const loaded = await api.content.get(restored.module_id);
