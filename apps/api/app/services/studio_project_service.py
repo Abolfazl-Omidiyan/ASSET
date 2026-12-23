@@ -247,6 +247,9 @@ def delete_project(db: Session, project_id: int, user: User) -> None:
     if getattr(project, "current_app_version_id", None) is not None:
         project.current_app_version_id = None
         db.flush()
+    if getattr(project, "published_app_version_id", None) is not None:
+        project.published_app_version_id = None
+        db.flush()
     db.execute(
         delete(StudioAppVersion).where(StudioAppVersion.project_id == project.id)
     )

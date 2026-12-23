@@ -64,6 +64,7 @@ export function StudioProjectLoader({
   const [versionsError, setVersionsError] = useState("");
   const [historicalVersion, setHistoricalVersion] =
     useState<StudioVersionDetail | null>(null);
+  const [appPublication, setAppPublication] = useState<import("@/lib/api").StudioAppPublication | null>(null);
   const [appPreviewUrl, setAppPreviewUrl] = useState<string | null>(null);
   const [appPreviewVersionId, setAppPreviewVersionId] = useState<number | null>(null);
   const [appCurrentVersionId, setAppCurrentVersionId] = useState<number | null>(null);
@@ -103,6 +104,11 @@ export function StudioProjectLoader({
         setAppPreviewUrl(minted.url);
         setAppPreviewVersionId(target.id);
         setPreviewError("");
+        try {
+          setAppPublication(await api.studio.appPublication(projectId));
+        } catch {
+          setAppPublication(null);
+        }
       } catch {
         setPreviewError("Could not load the application preview.");
       }
@@ -495,6 +501,15 @@ export function StudioProjectLoader({
       appPreviewUrl={appPreviewUrl}
       appPreviewVersionId={appPreviewVersionId}
       appCurrentVersionId={appCurrentVersionId}
+      appPublication={appPublication}
+      onPublishApp={async () => {
+        await api.studio.publishApp(projectId, appCurrentVersionId);
+        await loadAppPreview();
+      }}
+      onUnpublishApp={async () => {
+        await api.studio.unpublishApp(projectId);
+        await loadAppPreview();
+      }}
       onSelectVersion={(versionId) => {
         if (project.kind === "app") {
           void loadAppPreview(versionId);

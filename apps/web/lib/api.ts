@@ -349,6 +349,17 @@ export interface StudioAppVersion {
   created_at: string;
 }
 
+export interface StudioAppPublication {
+  published: boolean;
+  share_token: string | null;
+  published_version_id: number | null;
+  published_version_number: number | null;
+  current_version_id: number | null;
+  current_version_number: number | null;
+  is_current_published: boolean;
+  url?: string;
+}
+
 export interface StudioAppPreviewUrl {
   url: string;
   expires_at: number;
@@ -1307,6 +1318,20 @@ export const api = {
     },
     appVersions(projectId: number): Promise<StudioAppVersion[]> {
       return request<StudioAppVersion[]>(`${API}/studio/projects/${projectId}/app/versions`);
+    },
+    appPublication(projectId: number): Promise<StudioAppPublication> {
+      return request<StudioAppPublication>(`${API}/studio/projects/${projectId}/app/publication`);
+    },
+    publishApp(projectId: number, versionId?: number | null): Promise<StudioAppPublication> {
+      const qs = versionId != null ? `?version_id=${versionId}` : "";
+      return request<StudioAppPublication>(`${API}/studio/projects/${projectId}/app/publish${qs}`, {
+        method: "POST",
+      });
+    },
+    unpublishApp(projectId: number): Promise<StudioAppPublication> {
+      return request<StudioAppPublication>(`${API}/studio/projects/${projectId}/app/unpublish`, {
+        method: "POST",
+      });
     },
     appPreviewUrl(projectId: number, versionId: number): Promise<StudioAppPreviewUrl> {
       return request<StudioAppPreviewUrl>(

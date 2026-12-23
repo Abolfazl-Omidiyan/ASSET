@@ -16,7 +16,7 @@ import { useState } from "react";
 
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
-import type { StudioVersion, StudioVersionDetail } from "@/lib/api";
+import type { StudioAppPublication, StudioVersion, StudioVersionDetail } from "@/lib/api";
 import { ArtifactRenderer } from "./ArtifactRenderer";
 import type { PreviewState } from "./previewState";
 
@@ -31,6 +31,9 @@ export interface AppEnvironmentProps {
   /** Signed URL for a built app preview (kind=app projects); sandboxed iframe. */
   appPreviewUrl?: string | null;
   appPreviewVersionId?: number | null;
+  appPublication?: StudioAppPublication | null;
+  onPublishApp?: () => Promise<void>;
+  onUnpublishApp?: () => Promise<void>;
   previewLoading?: boolean;
   versions?: StudioVersion[];
   versionsLoading?: boolean;
@@ -90,6 +93,9 @@ export function AppEnvironment({
   historicalVersion = null,
   appPreviewUrl = null,
   appPreviewVersionId = null,
+  appPublication = null,
+  onPublishApp,
+  onUnpublishApp,
   previewLoading = false,
   versions = [],
   versionsLoading = false,
@@ -106,6 +112,8 @@ export function AppEnvironment({
   const [restoringId, setRestoringId] = useState<number | null>(null);
   const [restoreMessage, setRestoreMessage] = useState("");
   const [restoreError, setRestoreError] = useState("");
+  const [pubBusy, setPubBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   const restore = async (versionId: number) => {
     if (!onRestoreVersion || restoringId !== null) return;
@@ -337,6 +345,93 @@ export function AppEnvironment({
                 The last change did not complete: {state.warning} The preview
                 below still shows the last successfully created version.
               </p>
+            )}
+            {appPublication && (
+              <div className="rounded-xl border border-border bg-surface-2 p-3 text-xs">
+                {appPublication.published ? (
+                  <>
+                    <p className="font-semibold">
+                      Published v{appPublication.published_version_number} — students can
+                      open this link:
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <input
+                        readOnly
+                        aria-label="Learner share URL"
+                        value={
+                          appPublication.share_token
+                            ? `${typeof window !== "undefined" ? window.location.origin : ""}/api/v1/studio/public/apps/${appPublication.share_token}`
+                            : ""
+                        }
+                        className="min-w-0 flex-1 rounded-lg border border-border bg-background px-2 py-1.5"
+                      />
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          const url = `${window.location.origin}/api/v1/studio/public/apps/${appPublication.share_token}`;
+                          void navigator.clipboard?.writeText(url).then(() => setCopied(true)).catch(() => undefined);
+                        }}
+                      >
+                        {copied ? "Copied" : "Copy link"}
+                      </Button>
+                      {onUnpublishApp && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={pubBusy}
+                          onClick={() => {
+                            setPubBusy(true);
+                            void onUnpublishApp().finally(() => setPubBusy(false));
+                          }}
+                        >
+                          Unpublish
+                        </Button>
+                      )}
+                    </div>
+                    {!appPublication.is_current_published &&
+                      appPublication.current_version_number != null && (
+                        <p className="mt-2 text-muted">
+                          v{appPublication.current_version_number} is built but not yet
+                          published.{" "}
+                          {onPublishApp && (
+                            <button
+                              type="button"
+                              className="font-bold text-brand underline"
+                              disabled={pubBusy}
+                              onClick={() => {
+                                setPubBusy(true);
+                                void onPublishApp().finally(() => setPubBusy(false));
+                              }}
+                            >
+                              Publish v{appPublication.current_version_number}
+                            </button>
+                          )}
+                        </p>
+                      )}
+                  </>
+                ) : (
+                  <p className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold">Not published yet.</span>
+                    {onPublishApp && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={pubBusy}
+                        onClick={() => {
+                          setPubBusy(true);
+                          void onPublishApp().finally(() => setPubBusy(false));
+                        }}
+                      >
+                        Publish current version
+                      </Button>
+                    )}
+                  </p>
+                )}
+              </div>
             )}
             {/* Built-app preview: sandboxed iframe (scripts only — no
                 allow-same-origin, so generated code gets an opaque origin:

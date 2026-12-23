@@ -891,7 +891,6 @@ def read_app_preview_file(
 ) -> tuple[bytes, str]:
     """Verify the signed URL, then serve one dist file from the stored artifact."""
     import hmac
-    import posixpath
     import time
 
     expected = _preview_token(project_id, version_id, exp)
@@ -900,6 +899,18 @@ def read_app_preview_file(
     version = db.get(StudioAppVersion, version_id)
     if version is None or version.project_id != int(project_id):
         raise HTTPException(status_code=404, detail="App version not found")
+    prefix = f"/api/v1/studio/projects/{project_id}/app/versions/{version_id}/preview"
+    return _serve_version_file(db, version, path, prefix, f"exp={exp}&t={token}")
+
+
+def _serve_version_file(
+    db: Session, version: StudioAppVersion, path: str, prefix: str, asset_query: str
+) -> tuple[bytes, str]:
+    """Serve one dist file from a version's stored artifact (owner or public
+    share-token callers). ``asset_query`` is appended to rewritten HTML asset
+    URLs so subresources resolve under the same authorization scope."""
+    import posixpath
+
     if not version.artifact_key:
         raise HTTPException(status_code=404, detail="No built preview for this version")
     from app.services.builder.storage import get_artifact_store
@@ -925,9 +936,6 @@ def read_app_preview_file(
                 # resolve inside the preview and stay authenticated.
                 import re
 
-                prefix = (
-                    f"/api/v1/studio/projects/{project_id}/app/versions/{version_id}/preview"
-                )
                 text = data.decode("utf-8", "replace")
                 text = re.sub(
                     r'((?:src|href)=")/(?!/)',
@@ -937,9 +945,112 @@ def read_app_preview_file(
                 # Append token query to rewritten asset URLs.
                 text = re.sub(
                     rf'({re.escape(prefix)}[^"\'\s<>]*?)(")',
-                    rf'\1?exp={exp}&t={token}\2',
+                    rf'\1?{asset_query}\2',
                     text,
                 )
                 data = text.encode("utf-8")
             return data, _PREVIEW_MEDIA_TYPES.get(suffix, "application/octet-stream")
     raise HTTPException(status_code=404, detail="Preview file not found")
+
+
+# --- Built-app publication (Phase T2-A) -----------------------------------------
+# Mirrors the content publishing conventions (publishing_service): an
+# immutable version pointer + a capability share token on the project row.
+# Builds never move the published pointer — only an explicit publish does —
+# and unpublishing (clearing both fields) revokes public access instantly.
+# Public serving reuses _serve_version_file with the share token as the
+# subresource query scope; generated code stays sandboxed (CSP + iframe
+# sandbox on the embedding side) with no credential or API access (T2-B
+# scoring callbacks are a separate, later contract).
+
+
+def _new_app_share_token(db: Session) -> str:
+    import secrets
+
+    for _ in range(5):
+        token = secrets.token_urlsafe(32)
+        existing = db.scalar(
+            select(StudioProject.id).where(StudioProject.app_share_token == token)
+        )
+        if existing is None:
+            return token
+    raise HTTPException(status_code=500, detail="Share token generation failed")
+
+
+def _publication_summary(db: Session, project: StudioProject) -> dict:
+    published_number = None
+    if project.published_app_version_id is not None:
+        published = db.get(StudioAppVersion, project.published_app_version_id)
+        published_number = published.version_number if published else None
+    current_number = None
+    if project.current_app_version_id is not None:
+        current = db.get(StudioAppVersion, project.current_app_version_id)
+        current_number = current.version_number if current else None
+    return {
+        "published": project.published_app_version_id is not None,
+        "share_token": project.app_share_token if project.published_app_version_id else None,
+        "published_version_id": project.published_app_version_id,
+        "published_version_number": published_number,
+        "current_version_id": project.current_app_version_id,
+        "current_version_number": current_number,
+        "is_current_published": (
+            project.published_app_version_id is not None
+            and project.published_app_version_id == project.current_app_version_id
+        ),
+    }
+
+
+def get_app_publication(db: Session, project: StudioProject) -> dict:
+    return _publication_summary(db, project)
+
+
+def publish_app_version(
+    db: Session, project: StudioProject, version_id: int | None = None
+) -> dict:
+    """Publish one successfully built version (default: current). Owner-only
+    is enforced by the router's project loading; version scope is enforced
+    here via get_app_version (404 cross-project)."""
+    target_id = version_id if version_id is not None else project.current_app_version_id
+    if target_id is None:
+        raise HTTPException(status_code=409, detail="No built version to publish yet")
+    version = get_app_version(db, project, target_id)
+    if version.build_status != "succeeded" or not version.artifact_key:
+        raise HTTPException(
+            status_code=409, detail="Only a successfully built version can be published"
+        )
+    if not project.app_share_token:
+        project.app_share_token = _new_app_share_token(db)
+    project.published_app_version_id = version.id
+    db.commit()
+    db.refresh(project)
+    summary = _publication_summary(db, project)
+    summary["url"] = f"/api/v1/studio/public/apps/{project.app_share_token}"
+    return summary
+
+
+def unpublish_app(db: Session, project: StudioProject) -> dict:
+    """Revoke public access immediately (pointer + token cleared together)."""
+    project.published_app_version_id = None
+    project.app_share_token = None
+    db.commit()
+    db.refresh(project)
+    return _publication_summary(db, project)
+
+
+def read_published_preview_file(
+    db: Session, share_token: str, path: str
+) -> tuple[bytes, str]:
+    """Unauthenticated learner read: only the exact published version of the
+    project owning this share token. Unknown/revoked references fail closed."""
+    if not share_token:
+        raise HTTPException(status_code=404, detail="Published application not found")
+    project = db.scalar(
+        select(StudioProject).where(StudioProject.app_share_token == share_token)
+    )
+    if project is None or project.published_app_version_id is None:
+        raise HTTPException(status_code=404, detail="Published application not found")
+    version = db.get(StudioAppVersion, project.published_app_version_id)
+    if version is None or version.project_id != project.id:
+        raise HTTPException(status_code=404, detail="Published application not found")
+    prefix = f"/api/v1/studio/public/apps/{share_token}"
+    return _serve_version_file(db, version, path, prefix, f"s={share_token}")

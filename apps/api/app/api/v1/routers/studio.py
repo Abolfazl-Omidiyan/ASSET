@@ -368,10 +368,7 @@ def _preview_csp() -> str:
     )
 
 
-def _preview_response(db: Session, project_id: int, version_id: int, path: str, t: str, exp: int) -> Response:
-    content, media_type = studio_builder_service.read_app_preview_file(
-        db, project_id, version_id, path, exp, t
-    )
+def _preview_bytes_response(content: bytes, media_type: str) -> Response:
     return Response(
         content=content,
         media_type=media_type,
@@ -389,6 +386,13 @@ def _preview_response(db: Session, project_id: int, version_id: int, path: str, 
             "Access-Control-Allow-Origin": "*",
         },
     )
+
+
+def _preview_response(db: Session, project_id: int, version_id: int, path: str, t: str, exp: int) -> Response:
+    content, media_type = studio_builder_service.read_app_preview_file(
+        db, project_id, version_id, path, exp, t
+    )
+    return _preview_bytes_response(content, media_type)
 
 
 @router.get("/projects/{project_id}/app/versions/{version_id}/preview")
@@ -412,6 +416,63 @@ def get_project_app_preview_file(
     db: Session = Depends(get_db),
 ):
     return _preview_response(db, project_id, version_id, path, t, exp)
+
+
+# --- Built-app publication (T2-A): owner management + public read-only play ---
+
+
+@router.get("/projects/{project_id}/app/publication")
+def get_project_app_publication(
+    project_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = studio_project_service.get_project(db, project_id, user)
+    return studio_builder_service.get_app_publication(db, project)
+
+
+@router.post("/projects/{project_id}/app/publish")
+def publish_project_app(
+    project_id: int,
+    version_id: int | None = Query(default=None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = studio_project_service.get_project(db, project_id, user)
+    return studio_builder_service.publish_app_version(db, project, version_id)
+
+
+@router.post("/projects/{project_id}/app/unpublish")
+def unpublish_project_app(
+    project_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = studio_project_service.get_project(db, project_id, user)
+    return studio_builder_service.unpublish_app(db, project)
+
+
+@router.get("/public/apps/{share_token}")
+def get_public_app_index(
+    share_token: str,
+    db: Session = Depends(get_db),
+):
+    content, media_type = studio_builder_service.read_published_preview_file(
+        db, share_token, ""
+    )
+    return _preview_bytes_response(content, media_type)
+
+
+@router.get("/public/apps/{share_token}/{path:path}")
+def get_public_app_file(
+    share_token: str,
+    path: str,
+    db: Session = Depends(get_db),
+):
+    content, media_type = studio_builder_service.read_published_preview_file(
+        db, share_token, path
+    )
+    return _preview_bytes_response(content, media_type)
 
 
 @router.get("/builder/bundles/{job_id}")
