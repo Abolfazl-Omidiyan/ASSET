@@ -453,6 +453,21 @@ def test_urllib_transport_strips_authorization_on_cross_host_redirect():
         redir_srv.shutdown()
 
 
+def test_github_executor_rejects_loopback_or_http_public_base_url(gh_settings, monkeypatch):
+    # VPS-5A readiness: a tunnel-only pilot value (http://127.0.0.1:8000) can
+    # never be fetched by a GitHub-hosted runner, and plain HTTP would expose
+    # the signed bundle token — both must fail before any API call.
+    for bad in ("http://127.0.0.1:8000", "https://127.0.0.1:8000",
+                "https://localhost:8000", "http://api.example.test"):
+        monkeypatch.setattr(settings, "studio_builder_public_base_url", bad, raising=False)
+        http = FakeHttp()
+        executor = GitHubActionsExecutor(http_client=http, poll_interval_s=0.01, timeout_s=30)
+        with pytest.raises(BuilderError) as excinfo:
+            executor.execute(_request("sj_badbase"))
+        assert excinfo.value.code == "builder_unavailable"
+        assert http.calls == []
+
+
 def test_github_artifact_download_retries_transient_404(gh_settings):
     # Found live in 9C-5C: artifacts can lag run completion (eventual consistency).
     http = FakeHttp(zip_fail_times=2)
