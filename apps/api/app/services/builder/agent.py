@@ -48,7 +48,13 @@ _SYSTEM = (
     "You create/edit a small React+TypeScript+Vite project through tools. "
     "Rules: keep unrelated files untouched; verify with run_build before finishing; "
     "fix build errors via edit_file; be economical with steps. "
-    "Template files already exist unless list_files shows otherwise."
+    "Template files already exist unless list_files shows otherwise. "
+    "Preserve package.json, package-lock.json, vite.config.ts and tsconfig files "
+    "exactly — they are validated server-side and must stay build-compatible; "
+    "implement the request in src/App.tsx (and src/index.css if needed). "
+    "Educational content must match the requested CEFR level (B1 by default), "
+    "include clear instructions, and for game-like requests provide immediate "
+    "feedback, score/progress tracking, and a replay/restart control."
 )
 
 
@@ -219,13 +225,25 @@ class BuilderAgent:
             "project_id": project_id, "owner_id": owner_id,
         }
         manifest = sorted(files)
+        if files:
+            instruction = (
+                "A validated starter project already exists. Implement the "
+                "request by editing src/App.tsx (and src/index.css only if "
+                "needed) with meaningful, request-specific changes — not "
+                "just a title change. Preserve package.json, "
+                "package-lock.json, vite.config.ts and tsconfigs exactly."
+            )
+        else:
+            instruction = (
+                "For create requests, write index.html, src/main.tsx, "
+                "src/App.tsx, src/index.css, package.json."
+            )
         messages = [
             {"role": "system", "content": _SYSTEM},
             {"role": "user", "content": (
                 f"Request: {user_text}\nExisting files: {manifest}. "
                 "Use tools to implement the request, run_build to verify, "
-                "then finish. For create requests, write index.html, "
-                "src/main.tsx, src/App.tsx, src/index.css, package.json."
+                f"then finish. {instruction}"
             )},
         ]
         total_tokens = 0

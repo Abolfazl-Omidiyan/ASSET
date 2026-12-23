@@ -572,9 +572,17 @@ def execute_app_job(
 
         agent = BuilderAgent()
     if agent is not None:
+        # T1: on creation, seed the agent with the validated starter project
+        # so it makes request-specific edits to working files instead of
+        # recreating the toolchain (and its pinned lockfile) from scratch.
+        # Enforcement below still uses the true base ({}), so starter files
+        # pass only via the verbatim-template exemption.
+        agent_base_files = dict(base_files)
+        if current is None and not base_files:
+            agent_base_files = template_files(text)
         try:
             agent_result = agent.run(
-                base_files=base_files, user_text=text,
+                base_files=agent_base_files, user_text=text,
                 job_id=job.id, project_id=project.id, owner_id=owner.id,
             )
             files = agent_result.files
