@@ -64,7 +64,7 @@ class Settings(BaseSettings):
     # --- App metadata ---
     app_name: str = "ASSET AI"
     version: str = "2.2.0"
-    environment: str = "development"  # development | staging | production
+    environment: str = "development"  # development | staging | production | pilot
     debug: bool = False
     api_v1_prefix: str = "/api/v1"
 
@@ -109,6 +109,11 @@ class Settings(BaseSettings):
     # empty = bundle delivery fails closed.
     studio_builder_bundle_secret: str = ""
     github_builder_token: str = ""
+    # Phase VPS-3/5A: origin allowed to frame built-app previews via CSP
+    # frame-ancestors (e.g. "http://localhost:3000" for the tunnel pilot, or
+    # the public Studio origin). Empty = 'self' (preview served same-origin
+    # through the web proxy).
+    studio_preview_parent_origin: str = ""
 
     # --- Login rate limiting (failed attempts per window) ---
     login_rate_limit: int = 10
@@ -276,6 +281,45 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _validate_production_configuration(self) -> Settings:
         environment = self.environment.strip().lower()
+        if environment == "pilot":
+            # Isolated SSH-tunnel pilot: validated like staging/production for
+            # secrets/database/debug, but HTTP localhost CORS and
+            # COOKIE_SECURE=false are permitted (no public TLS surface yet).
+            pilot_problems: list[str] = []
+            if not self.database_url.startswith("postgresql+psycopg://"):
+                pilot_problems.append(
+                    "DATABASE_URL must use postgresql+psycopg in pilot"
+                )
+            if (
+                len(self.secret_key.strip()) < 32
+                or self.secret_key == "dev-insecure-change-me"
+            ):
+                pilot_problems.append("SECRET_KEY must be a strong explicit value")
+            if self.debug:
+                pilot_problems.append("DEBUG must be false in pilot")
+            if not self.cors_origins:
+                pilot_problems.append("CORS_ORIGINS must list the pilot origin")
+            else:
+                for origin in self.cors_origins:
+                    parsed = urlsplit(origin)
+                    host = (parsed.hostname or "").lower()
+                    is_local = host == "localhost" or host.endswith(".localhost")
+                    if not is_local and host:
+                        try:
+                            is_local = ipaddress.ip_address(host).is_loopback
+                        except ValueError:
+                            pass
+                    if "*" in origin or parsed.scheme != "http" or not is_local:
+                        pilot_problems.append(
+                            "CORS_ORIGINS must contain only explicit HTTP "
+                            "localhost pilot origins"
+                        )
+                        break
+            if pilot_problems:
+                raise ValueError(
+                    "Invalid pilot configuration: " + "; ".join(pilot_problems)
+                )
+            return self
         if environment not in {"staging", "production"}:
             return self
 
