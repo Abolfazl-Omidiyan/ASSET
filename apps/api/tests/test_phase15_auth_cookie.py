@@ -106,6 +106,38 @@ async def test_logout_clears_cookie(client):
     assert denied.status_code == 401
 
 
+async def test_cookie_flags_follow_secure_configuration(client, monkeypatch):
+    """Secure config: issued AND cleared cookies carry Secure + mirrored
+    HttpOnly/SameSite/Path; insecure config: neither does."""
+    from app.core.config import settings
+
+    email = "cookie_flags@example.com"
+    await _signup(client, email)
+
+    monkeypatch.setattr(settings, "cookie_secure", True)
+    res = await client.post(f"{API}/auth/login", json={"email": email, "password": "supersecret1"})
+    assert res.status_code == 200
+    issued = res.headers.get("set-cookie", "").lower()
+    assert "; secure" in issued and "httponly" in issued and "samesite=lax" in issued
+    assert "domain=" not in issued  # host-only scope
+
+    out = await client.post(f"{API}/auth/logout")
+    cleared = out.headers.get("set-cookie", "").lower()
+    assert "asset_refresh=" in cleared
+    assert "; secure" in cleared and "httponly" in cleared and "samesite=lax" in cleared
+    assert "path=/" in cleared and "max-age=0" in cleared.replace(" ", "")
+    assert "domain=" not in cleared
+
+    monkeypatch.setattr(settings, "cookie_secure", False)
+    res = await client.post(f"{API}/auth/login", json={"email": email, "password": "supersecret1"})
+    assert res.status_code == 200
+    issued = res.headers.get("set-cookie", "").lower()
+    assert "; secure" not in issued
+    out = await client.post(f"{API}/auth/logout")
+    cleared = out.headers.get("set-cookie", "").lower()
+    assert "; secure" not in cleared and "httponly" in cleared
+
+
 def _app():
     from app.main import app
 

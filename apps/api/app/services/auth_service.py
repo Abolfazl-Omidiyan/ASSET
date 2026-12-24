@@ -93,7 +93,16 @@ def set_refresh_cookie(response: Response, refresh_token: str) -> None:
 
 
 def clear_refresh_cookie(response: Response) -> None:
-    response.delete_cookie(key=settings.refresh_cookie_name, path="/")
+    """Delete mirroring the issued cookie's attributes (path, HttpOnly,
+    Secure per current config, SameSite=Lax, host-only/no Domain) so browsers
+    reliably drop the cookie in both secure and non-secure configurations."""
+    response.delete_cookie(
+        key=settings.refresh_cookie_name,
+        path="/",
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="lax",
+    )
 
 
 def refresh_credentials(
