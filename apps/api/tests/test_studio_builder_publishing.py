@@ -133,6 +133,26 @@ def test_public_read_fails_closed_for_invalid_token_and_traversal():
         assert ei.value.status_code == 404
 
 
+def test_public_app_info_published_only():
+    # T2-C learner-page bootstrap: routing facts only, fail-closed otherwise.
+    with SessionLocal() as db:
+        owner, project = _make_project(db)
+        vid = _build(db, owner=owner, project=project)
+        summary = builder_service.publish_app_version(db, project, vid)
+        info = builder_service.public_app_info(db, summary["share_token"])
+        assert info["project_id"] == project.id
+        assert info["published_version_id"] == vid
+
+        with pytest.raises(HTTPException) as ei:
+            builder_service.public_app_info(db, "no-such-token")
+        assert ei.value.status_code == 404
+
+        builder_service.unpublish_app(db, project)
+        with pytest.raises(HTTPException) as ei:
+            builder_service.public_app_info(db, summary["share_token"])
+        assert ei.value.status_code == 404
+
+
 async def test_router_publish_public_and_unpublish_flow(client):
     # End-to-end at HTTP level: owner publishes via API, learner reads with
     # no auth header, unpublish revokes. Uses a fresh signed-up owner.

@@ -1196,6 +1196,28 @@ def unpublish_app(db: Session, project: StudioProject) -> dict:
     return _publication_summary(db, project)
 
 
+def public_app_info(db: Session, share_token: str) -> dict:
+    """Unauthenticated learner-page bootstrap: only non-sensitive routing
+    facts (project id + published version) for a currently published app.
+    Unknown/unpublished/revoked references fail closed with 404."""
+    if not share_token:
+        raise HTTPException(status_code=404, detail="Published application not found")
+    project = db.scalar(
+        select(StudioProject).where(StudioProject.app_share_token == share_token)
+    )
+    if project is None or project.published_app_version_id is None:
+        raise HTTPException(status_code=404, detail="Published application not found")
+    version = db.get(StudioAppVersion, project.published_app_version_id)
+    if version is None or version.project_id != project.id:
+        raise HTTPException(status_code=404, detail="Published application not found")
+    return {
+        "project_id": project.id,
+        "title": project.title,
+        "published_version_id": version.id,
+        "published_version_number": version.version_number,
+    }
+
+
 def read_published_preview_file(
     db: Session, share_token: str, path: str
 ) -> tuple[bytes, str]:

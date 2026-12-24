@@ -513,6 +513,15 @@ def submit_public_app_attempt_graded(
     )
 
 
+@router.get("/public/apps/{share_token}/info")
+def get_public_app_info(
+    share_token: str,
+    db: Session = Depends(get_db),
+):
+    """Learner-page bootstrap (no auth): routing facts only, fail-closed."""
+    return studio_builder_service.public_app_info(db, share_token)
+
+
 @router.get("/public/apps/{share_token}")
 def get_public_app_index(
     share_token: str,

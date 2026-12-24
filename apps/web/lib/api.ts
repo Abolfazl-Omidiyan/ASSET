@@ -361,6 +361,13 @@ export interface StudioAppPublication {
   url?: string;
 }
 
+export interface StudioAppPublicInfo {
+  project_id: number;
+  title: string;
+  published_version_id: number;
+  published_version_number: number;
+}
+
 export interface StudioAppPreviewUrl {
   url: string;
   expires_at: number;
@@ -1333,6 +1340,12 @@ export const api = {
       return request<StudioAppPublication>(`${API}/studio/projects/${projectId}/app/unpublish`, {
         method: "POST",
       });
+    },
+    publicAppInfo(shareToken: string): Promise<StudioAppPublicInfo> {
+      return request<StudioAppPublicInfo>(
+        `${API}/studio/public/apps/${encodeURIComponent(shareToken)}/info`,
+        { auth: false },
+      );
     },
     attemptToken(projectId: number): Promise<{ attempt_token: string; project_id: number; version_id: number; expires_at: number }> {
       return request(`${API}/studio/projects/${projectId}/app/attempt-token`, { method: "POST" });
