@@ -368,6 +368,27 @@ export interface StudioAppPublicInfo {
   published_version_number: number;
 }
 
+export interface StudioAppSourceFileInfo {
+  path: string;
+  size_bytes: number | null;
+  editable: boolean;
+}
+
+export interface StudioAppSourceFile {
+  path: string;
+  content: string;
+  editable: boolean;
+}
+
+export interface StudioAppSourceEditResult {
+  ok: boolean;
+  job_id: string;
+  version_id: number | null;
+  version_number?: number | null;
+  error_code: string | null;
+  deduplicated?: boolean;
+}
+
 export interface StudioAppPreviewUrl {
   url: string;
   expires_at: number;
@@ -1359,6 +1380,29 @@ export const api = {
         method: "POST",
         body: payload,
         headers: { "X-Attempt-Token": capability },
+      });
+    },
+    appSourceFiles(
+      projectId: number,
+      versionId: number,
+    ): Promise<{ version_id: number; version_number: number; files: StudioAppSourceFileInfo[] }> {
+      return request(`${API}/studio/projects/${projectId}/app/versions/${versionId}/source-files`);
+    },
+    appSourceFile(
+      projectId: number,
+      versionId: number,
+      path: string,
+    ): Promise<StudioAppSourceFile> {
+      return request(`${API}/studio/projects/${projectId}/app/versions/${versionId}/source-files/${path}`);
+    },
+    saveAppSourceEdit(
+      projectId: number,
+      versionId: number,
+      payload: { idempotency_key: string; edits: Record<string, string> },
+    ): Promise<StudioAppSourceEditResult> {
+      return request(`${API}/studio/projects/${projectId}/app/versions/${versionId}/source-edits`, {
+        method: "POST",
+        body: payload,
       });
     },
     appPreviewUrl(projectId: number, versionId: number): Promise<StudioAppPreviewUrl> {

@@ -19,6 +19,7 @@ from app.schemas.chat import ChatMessageOut
 from app.schemas.studio import (
     StudioAppAttemptSubmit,
     StudioAppFileOut,
+    StudioAppSourceEditRequest,
     StudioAppGradedAttemptSubmit,
     StudioAppVersionOut,
     StudioJobEventOut,
@@ -452,6 +453,47 @@ def unpublish_project_app(
 ):
     project = studio_project_service.get_project(db, project_id, user)
     return studio_builder_service.unpublish_app(db, project)
+
+
+@router.get("/projects/{project_id}/app/versions/{version_id}/source-files")
+def list_project_app_source_files(
+    project_id: int,
+    version_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = studio_project_service.get_project(db, project_id, user)
+    return studio_builder_service.list_app_source_files(db, project, version_id)
+
+
+@router.get("/projects/{project_id}/app/versions/{version_id}/source-files/{path:path}")
+def get_project_app_source_file(
+    project_id: int,
+    version_id: int,
+    path: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = studio_project_service.get_project(db, project_id, user)
+    return studio_builder_service.get_app_source_file(db, project, version_id, path)
+
+
+@router.post("/projects/{project_id}/app/versions/{version_id}/source-edits")
+def save_project_app_source_edit(
+    project_id: int,
+    version_id: int,
+    payload: StudioAppSourceEditRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Save validated source edits as a NEW immutable built version.
+
+    Build failures are reported in-band (ok=false) with the last successful
+    version left current; access/validation failures are HTTP errors."""
+    project = studio_project_service.get_project(db, project_id, user)
+    return studio_builder_service.save_source_edit(
+        db, project, user, version_id, payload.edits, payload.idempotency_key
+    )
 
 
 @router.post("/projects/{project_id}/app/attempt-token")

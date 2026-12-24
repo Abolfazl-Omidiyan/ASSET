@@ -671,7 +671,7 @@ def _enforce_writable_surface(base_files: dict[str, str], files: dict[str, str])
 
 def execute_app_job(
     db: Session, job: StudioJob, project: StudioProject, owner: User, text: str,
-    agent=None, artifact_store=None,
+    agent=None, artifact_store=None, source_edit_files: dict | None = None,
 ) -> BuilderJobOutcome:
     """Build (or rebuild) the app for one job. Persists a version only on success."""
     existing = _already_built(db, job)
@@ -710,12 +710,19 @@ def execute_app_job(
         return _error_outcome(db, project, "The saved application files are incomplete. Please start a new project.", exc.code, text)
 
     # Agent selection: explicit injection (tests) > settings ("llm") > stub.
+    # Direct source edits (T3-A) bypass agent/stub selection entirely: the
+    # caller supplies the exact new file set, built from the base version.
     agent_result = None
-    if agent is None and (settings.studio_builder_agent or "stub").strip().lower() == "llm":
+    if source_edit_files is not None:
+        files = dict(source_edit_files)
+        agent = None
+    if agent is None and source_edit_files is None and (settings.studio_builder_agent or "stub").strip().lower() == "llm":
         from app.services.builder.agent import BuilderAgent
 
         agent = BuilderAgent()
-    if agent is not None:
+    if source_edit_files is not None:
+        pass  # files preset above; validation pipeline below still applies
+    elif agent is not None:
         # T1: on creation, seed the agent with the validated starter project
         # so it makes request-specific edits to working files instead of
         # recreating the toolchain (and its pinned lockfile) from scratch.
@@ -1396,6 +1403,218 @@ def submit_app_attempt(
         raise
     db.refresh(attempt)
     return _attempt_summary(attempt)
+
+
+# --- Source editing (Phase T3-A) ---------------------------------------------------
+# Owner-only read/edit surface over persisted version files. Editable set is
+# deliberately narrow (src/ + index.html read-only view); manifests, lockfiles,
+# build/TS config and everything outside src/ are rejected. Saves run the
+# exact execute_app_job pipeline (dependency policy + build + artifact
+# validation) and create a NEW immutable version — history is never mutated,
+# and a failed build leaves the last successful version current.
+
+_SOURCE_READABLE_PREFIXES = ("src/", "public/")
+_SOURCE_READABLE_FILES = {"index.html"}
+_SOURCE_EDITABLE_PREFIXES = ("src/",)
+
+
+def _validate_source_path(path: str, *, editable: bool) -> str:
+    import posixpath
+
+    raw = (path or "").replace("\\", "/")
+    if not raw or raw.startswith("/") or "\x00" in raw:
+        raise HTTPException(status_code=404, detail="Source file not found")
+    normalized = posixpath.normpath(raw)
+    if normalized.startswith("../") or normalized == ".." or "/../" in f"/{normalized}/":
+        raise HTTPException(status_code=404, detail="Source file not found")
+    allowed_prefixes = _SOURCE_EDITABLE_PREFIXES if editable else (
+        _SOURCE_READABLE_PREFIXES + tuple(_SOURCE_READABLE_FILES)
+    )
+    in_prefix = any(normalized.startswith(p) for p in allowed_prefixes)
+    is_named = normalized in _SOURCE_READABLE_FILES and not editable
+    if not (in_prefix or is_named):
+        raise HTTPException(status_code=403, detail="Source file is not editable")
+    ext = "." + normalized.rsplit(".", 1)[-1].lower() if "." in normalized.rsplit("/", 1)[-1] else ""
+    from app.services.builder.types import ALLOWED_EXTENSIONS
+
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=403, detail="Source file type is not supported")
+    return normalized
+
+
+def list_app_source_files(db: Session, project: StudioProject, version_id: int) -> dict:
+    version = get_app_version(db, project, version_id)
+    manifest: dict = json.loads(version.manifest_json or "{}")
+    files = []
+    for path in sorted(manifest):
+        try:
+            _validate_source_path(path, editable=False)
+        except HTTPException:
+            continue
+        files.append({
+            "path": path,
+            "size_bytes": manifest[path].get("size"),
+            "editable": path.startswith(_SOURCE_EDITABLE_PREFIXES),
+        })
+    return {"version_id": version.id, "version_number": version.version_number, "files": files}
+
+
+def get_app_source_file(
+    db: Session, project: StudioProject, version_id: int, path: str
+) -> dict:
+    normalized = _validate_source_path(path, editable=False)
+    stored = get_app_file(db, project, version_id, normalized)
+    return {
+        "path": normalized,
+        "content": stored["content"],
+        "editable": normalized.startswith(_SOURCE_EDITABLE_PREFIXES),
+    }
+
+
+def _append_job_event(db: Session, job_id: str, event_type: str, payload: dict) -> None:
+    from app.models.studio_job import StudioJobEvent
+
+    seq = (db.scalar(
+        select(func.max(StudioJobEvent.seq)).where(StudioJobEvent.job_id == job_id)
+    ) or 0) + 1
+    db.add(StudioJobEvent(
+        job_id=job_id, seq=seq, event_type=event_type,
+        payload_json=json.dumps(payload),
+    ))
+    db.flush()
+
+
+def save_source_edit(
+    db: Session, project: StudioProject, owner: User,
+    base_version_id: int, edits: dict, idempotency_key: str,
+) -> dict:
+    """Apply validated source edits on top of the current version and build
+    a NEW immutable version through the existing pipeline (synchronous:
+    pilot-scale mock executor; see limitations). Returns an outcome summary;
+    build failures are reported in-band (ok=False) with the last successful
+    version left current and untouched."""
+    import uuid as _uuid
+    from datetime import UTC, datetime
+
+    from app.models.studio_job import StudioJob
+
+    if not isinstance(edits, dict) or not edits or len(edits) > 20:
+        raise HTTPException(status_code=422, detail="At least one edit is required")
+    if not (8 <= len(idempotency_key or "") <= 128):
+        raise HTTPException(status_code=422, detail="Invalid idempotency key")
+
+    # Idempotent replay: a prior save with this key returns its outcome.
+    existing = db.scalar(
+        select(StudioJob).where(
+            StudioJob.project_id == project.id,
+            StudioJob.idempotency_key == idempotency_key,
+        )
+    )
+    if existing is not None:
+        return {
+            "ok": existing.status == "succeeded",
+            "job_id": existing.id,
+            "version_id": existing.result_version_id,
+            "error_code": existing.error_code,
+            "deduplicated": True,
+        }
+
+    active = db.scalar(
+        select(StudioJob).where(StudioJob.active_key == project.id)
+    )
+    if active is not None:
+        raise HTTPException(
+            status_code=409, detail="A Studio job is already active for this project"
+        )
+
+    base_version = get_app_version(db, project, base_version_id)  # 404 cross-project
+    if project.current_app_version_id != base_version.id:
+        raise HTTPException(
+            status_code=409,
+            detail="This version is stale. Reload the latest application and try again.",
+        )
+
+    new_files = _load_version_files(db, base_version)
+    total_bytes = 0
+    for raw_path, content in edits.items():
+        normalized = _validate_source_path(str(raw_path), editable=True)
+        if not isinstance(content, str) or "\x00" in content:
+            raise HTTPException(status_code=422, detail="Edited content must be UTF-8 text")
+        encoded = content.encode("utf-8")
+        from app.services.builder.types import MAX_FILE_BYTES
+
+        if len(encoded) > MAX_FILE_BYTES:
+            raise HTTPException(status_code=422, detail="Edited file is too large")
+        total_bytes += len(encoded)
+        new_files[normalized] = content
+    from app.services.builder.types import MAX_TOTAL_BYTES
+
+    if total_bytes > MAX_TOTAL_BYTES:
+        raise HTTPException(status_code=422, detail="Edited files are too large in total")
+
+    paths_label = ", ".join(sorted(edits))[:200]
+    message = chat_service.add_message(
+        db, owner.id, project.chat_session_id, "user",
+        f"Edited source: {paths_label}", commit=False,
+    )
+    job = StudioJob(
+        id=f"sj_{_uuid.uuid4().hex[:20]}",
+        project_id=project.id,
+        owner_id=owner.id,
+        user_message_id=message.id,
+        job_type="app_edit",
+        status="running",
+        idempotency_key=idempotency_key,
+        active_key=project.id,
+        base_version_id=base_version.id,
+        attempt_count=0,
+    )
+    db.add(job)
+    _append_job_event(db, job.id, "status", {"stage": "accepted", "text": "Source edit accepted."})
+    db.commit()
+
+    outcome = execute_app_job(
+        db, job, project, owner, f"Edited source: {paths_label}",
+        source_edit_files=new_files,
+    )
+
+    # Finalize the job row + events (mirrors studio_job_service app branch).
+    if outcome.plan:
+        _append_job_event(db, job.id, "plan", outcome.plan)
+    if outcome.files:
+        _append_job_event(db, job.id, "files", {"files": outcome.files})
+    if outcome.build:
+        _append_job_event(db, job.id, "build", outcome.build)
+    if outcome.kind == "artifact":
+        _append_job_event(db, job.id, "preview_ready", {
+            "version_id": outcome.version_id,
+            "version_number": outcome.version_number,
+            "preview_ref": outcome.preview_ref,
+            "artifact_key": outcome.artifact_key,
+        })
+        job.status = "succeeded"
+        job.result_version_id = outcome.version_id
+    else:
+        _append_job_event(db, job.id, "error", {
+            "message_id": outcome.message_id,
+            "detail": outcome.text,
+            "code": outcome.error_code,
+        })
+        job.status = "failed"
+        job.error_code = outcome.error_code
+        job.error_message = outcome.text
+    job.active_key = None
+    job.completed_at = datetime.now(UTC)
+    _append_job_event(db, job.id, "done", {})
+    db.commit()
+    return {
+        "ok": outcome.kind == "artifact",
+        "job_id": job.id,
+        "version_id": outcome.version_id,
+        "version_number": outcome.version_number,
+        "error_code": outcome.error_code,
+        "deduplicated": False,
+    }
 
 
 # --- Server-side grading for published apps (Phase T2-B2) -------------------------

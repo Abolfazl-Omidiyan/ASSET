@@ -62,6 +62,7 @@ export function StudioWorkspace({
   appPreviewVersionId = null,
   appCurrentVersionId = null,
   appPublication = null,
+  onSourceSaved,
   onPublishApp,
   onUnpublishApp,
   projects = [],
@@ -100,6 +101,7 @@ export function StudioWorkspace({
   appPreviewVersionId?: number | null;
   appCurrentVersionId?: number | null;
   appPublication?: import("@/lib/api").StudioAppPublication | null;
+  onSourceSaved?: (newVersionId: number) => void;
   onPublishApp?: () => Promise<void>;
   onUnpublishApp?: () => Promise<void>;
   projects?: StudioProject[];
@@ -209,6 +211,7 @@ export function StudioWorkspace({
           appPreviewVersionId={appPreviewVersionId}
           appPublication={appPublication}
           projectId={project.id}
+          onSourceSaved={onSourceSaved}
           onPublishApp={onPublishApp}
           onUnpublishApp={onUnpublishApp}
           previewLoading={previewLoading}

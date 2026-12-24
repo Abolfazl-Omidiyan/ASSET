@@ -148,6 +148,19 @@ class StudioAppFileOut(BaseModel):
     content: str
 
 
+class StudioAppSourceEditRequest(BaseModel):
+    """Direct source edits (T3-A): path -> new UTF-8 text content.
+
+    Path/content allowlists are enforced server-side in the builder service
+    (src/ only, size caps); this schema only bounds the request shape.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    idempotency_key: str = Field(min_length=8, max_length=128)
+    edits: dict[str, str] = Field(min_length=1, max_length=20)
+
+
 class StudioAppAttemptSubmit(BaseModel):
     """Learner attempt report for a published built app (T2-B1).
 

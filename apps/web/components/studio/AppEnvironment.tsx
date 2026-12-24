@@ -18,6 +18,7 @@ import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import type { StudioAppPublication, StudioVersion, StudioVersionDetail } from "@/lib/api";
 import { ArtifactRenderer } from "./ArtifactRenderer";
+import { SourceEditorPanel } from "./SourceEditorPanel";
 import { useAppAttemptBridge } from "./appAttemptBridge";
 import type { PreviewState } from "./previewState";
 
@@ -34,6 +35,7 @@ export interface AppEnvironmentProps {
   appPreviewVersionId?: number | null;
   appPublication?: StudioAppPublication | null;
   projectId?: number | null;
+  onSourceSaved?: (newVersionId: number) => void;
   onPublishApp?: () => Promise<void>;
   onUnpublishApp?: () => Promise<void>;
   previewLoading?: boolean;
@@ -97,6 +99,7 @@ export function AppEnvironment({
   appPreviewVersionId = null,
   appPublication = null,
   projectId = null,
+  onSourceSaved,
   onPublishApp,
   onUnpublishApp,
   previewLoading = false,
@@ -109,7 +112,7 @@ export function AppEnvironment({
   onRefreshPreview,
   className = "",
 }: AppEnvironmentProps) {
-  const [previewMode, setPreviewMode] = useState<"preview" | "structure">("preview");
+  const [previewMode, setPreviewMode] = useState<"preview" | "structure" | "source">("preview");
   const [fullscreen, setFullscreen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [restoringId, setRestoringId] = useState<number | null>(null);
@@ -198,6 +201,17 @@ export function AppEnvironment({
           >
             Structure
           </Button>
+          {projectId != null && appPreviewVersionId != null && (
+            <Button
+              type="button"
+              size="sm"
+              variant={previewMode === "source" ? "primary" : "secondary"}
+              aria-pressed={previewMode === "source"}
+              onClick={() => setPreviewMode("source")}
+            >
+              Source
+            </Button>
+          )}
           {onRefreshPreview && !isHistorical && (
             <Button
               type="button"
@@ -474,6 +488,13 @@ export function AppEnvironment({
               mode="owner_preview"
             />
           </div>
+        )}
+        {!previewLoading && previewMode === "source" && projectId != null && appPreviewVersionId != null && (
+          <SourceEditorPanel
+            projectId={projectId}
+            versionId={appPreviewVersionId}
+            onSaved={onSourceSaved}
+          />
         )}
         {!previewLoading && state.kind === "ready" && previewMode === "structure" && artifact && (
           <div className="space-y-2">

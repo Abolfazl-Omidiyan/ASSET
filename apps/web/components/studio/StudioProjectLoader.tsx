@@ -502,6 +502,9 @@ export function StudioProjectLoader({
       appPreviewVersionId={appPreviewVersionId}
       appCurrentVersionId={appCurrentVersionId}
       appPublication={appPublication}
+      onSourceSaved={async (newVersionId) => {
+        await loadAppPreview(newVersionId);
+      }}
       onPublishApp={async () => {
         await api.studio.publishApp(projectId, appCurrentVersionId);
         await loadAppPreview();
