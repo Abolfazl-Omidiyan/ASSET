@@ -55,7 +55,11 @@ def test_stub_revision_without_title_keeps_game():
 
 
 def test_reference_game_create_and_revise_persist_versions():
-    from tests.test_studio_builder_github import _make_job, _make_project, finalize_test_job
+    from tests.test_studio_builder_github import (
+        _make_job,
+        _make_project,
+        finalize_test_job,
+    )
 
     with SessionLocal() as db:
         owner, project = _make_project(db)
