@@ -55,21 +55,21 @@ def test_stub_revision_without_title_keeps_game():
 
 
 def test_reference_game_create_and_revise_persist_versions():
-    from tests.test_studio_builder_github import _make_job, _make_project
+    from tests.test_studio_builder_github import _make_job, _make_project, finalize_test_job
 
     with SessionLocal() as db:
         owner, project = _make_project(db)
         job1 = _make_job(db, project, owner, PROMPT)
         out1 = builder_service.execute_app_job(db, job1, project, owner, PROMPT)
         assert out1.kind == "artifact", out1.error_code
-        job1.active_key = None  # simulate job-service lifecycle completion
-        db.commit()
+        finalize_test_job(db, job1)
 
         job2 = _make_job(db, project, owner, 'Change the title to "Airport Adventure"')
         out2 = builder_service.execute_app_job(
             db, job2, project, owner, 'Change the title to "Airport Adventure"'
         )
         assert out2.kind == "artifact", out2.error_code
+        finalize_test_job(db, job2)
         assert out2.version_id != out1.version_id
 
         db.expire_all()

@@ -18,7 +18,7 @@ from app.db.session import SessionLocal
 from app.models.studio_app import StudioAppVersion
 from app.services.builder import service as builder_service
 from app.services.builder.storage import get_artifact_store
-from tests.test_studio_builder_github import _make_job, _make_project
+from tests.test_studio_builder_github import _make_job, _make_project, finalize_test_job
 
 pytestmark = pytest.mark.anyio
 
@@ -35,6 +35,7 @@ def _build_mock_version(db, owner, project):
         db, job, project, owner, "Create a B1 travel vocabulary matching game."
     )
     assert outcome.kind == "artifact", outcome.error_code
+    finalize_test_job(db, job)
     return outcome.version_id
 
 

@@ -30,6 +30,7 @@ from app.services.builder.mock_executor import MockExecutor
 from app.services.builder.sandbox_executor import SandboxExecutor
 from app.services.builder.storage import LocalDirArtifactStore
 from app.services.builder.types import BuilderError, BuildRequest
+from tests.test_studio_builder_github import finalize_test_job
 
 pytestmark = pytest.mark.anyio
 
@@ -373,6 +374,7 @@ def test_llm_create_seeded_starter_produces_request_specific_app():
         outcome = builder_service.execute_app_job(db, job, project, owner, prompt, agent=agent)
         assert outcome.kind == "artifact", outcome.error_code
         assert outcome.version_id is not None
+        finalize_test_job(db, job)
 
         db.expire_all()
         version = db.get(StudioAppVersion, outcome.version_id)
@@ -469,6 +471,7 @@ def test_service_agent_success_persists_version_and_artifact(tmp_path):
         )
         assert outcome.kind == "artifact", outcome.error_code
         assert outcome.version_number == 1
+        finalize_test_job(db, job)
         db.expire_all()
         version = db.get(StudioAppVersion, outcome.version_id)
         assert version.artifact_key == outcome.artifact_key
@@ -525,11 +528,13 @@ def test_cross_owner_identical_blob_is_readable_by_second_owner():
         job_a = _make_job(db, project_a, owner_a, "Build a travel quiz app")
         out_a = builder_service.execute_app_job(db, job_a, project_a, owner_a, "Build a travel quiz app")
         assert out_a.kind == "artifact"
+        finalize_test_job(db, job_a)
 
         owner_b, project_b = _make_project(db)
         job_b = _make_job(db, project_b, owner_b, "Build a travel quiz app")
         out_b = builder_service.execute_app_job(db, job_b, project_b, owner_b, "Build a travel quiz app")
         assert out_b.kind == "artifact"
+        finalize_test_job(db, job_b)
 
         db.expire_all()
         pkg = builder_service.get_app_file(db, project_b, out_b.version_id, "package.json")
@@ -558,6 +563,7 @@ def test_recovery_preview_survives_executor_unavailable(monkeypatch):
         db.commit()
         outcome = builder_service.execute_app_job(db, job, project, owner, "Build recovered app")
         assert outcome.kind == "artifact"
+        finalize_test_job(db, job)
         assert outcome.version_id == version.id
         assert outcome.preview_ref == f"preview://projects/{project.id}/versions/1"
 

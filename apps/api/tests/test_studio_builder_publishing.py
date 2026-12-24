@@ -16,7 +16,7 @@ from app.models.studio_app import StudioAppVersion
 from app.models.studio_project import StudioProject
 from app.models.user import User
 from app.services.builder import service as builder_service
-from tests.test_studio_builder_github import _make_job, _make_project
+from tests.test_studio_builder_github import _make_job, _make_project, finalize_test_job
 
 pytestmark = pytest.mark.anyio
 
@@ -27,8 +27,7 @@ def _build(db, project, owner, text=PROMPT):
     job = _make_job(db, project, owner, text)
     outcome = builder_service.execute_app_job(db, job, project, owner, text)
     assert outcome.kind == "artifact", outcome.error_code
-    job.active_key = None
-    db.commit()
+    finalize_test_job(db, job)
     return outcome.version_id
 
 

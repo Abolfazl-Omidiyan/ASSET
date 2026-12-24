@@ -284,6 +284,21 @@ def _make_job(db, project, owner, text):
     return job
 
 
+def finalize_test_job(db, job) -> None:
+    """Mark a directly-executed test job terminal (succeeded, no active key).
+
+    Builder tests execute jobs synchronously via execute_app_job, bypassing
+    the job service lifecycle that normally finalizes rows. Without this,
+    dozens of QUEUED rows accumulate in the shared test DB and
+    recover_jobs() (oldest-first, limit 50) starves later queued-job tests
+    (PR #17 CI diagnosis). Call ONLY after a successful execution; failure
+    tests intentionally leave their job untouched.
+    """
+    job.status = "succeeded"
+    job.active_key = None
+    db.commit()
+
+
 def test_service_writable_surface_rejects_config_tampering():
     class TamperingAgent:
         def run(self, *, base_files, user_text, job_id, project_id, owner_id):
@@ -320,6 +335,7 @@ def test_service_github_executor_success_persists_version(monkeypatch, gh_settin
         )
         assert outcome.kind == "artifact", outcome.error_code
         assert outcome.version_number == 1
+        finalize_test_job(db, job)
         db.expire_all()
         version = db.get(StudioAppVersion, outcome.version_id)
         assert version.artifact_key == outcome.artifact_key
