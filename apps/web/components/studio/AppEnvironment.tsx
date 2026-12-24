@@ -491,6 +491,7 @@ export function AppEnvironment({
         )}
         {!previewLoading && previewMode === "source" && projectId != null && appPreviewVersionId != null && (
           <SourceEditorPanel
+            key={appPreviewVersionId}
             projectId={projectId}
             versionId={appPreviewVersionId}
             onSaved={onSourceSaved}

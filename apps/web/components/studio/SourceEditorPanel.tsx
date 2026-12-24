@@ -47,8 +47,6 @@ export function SourceEditorPanel({
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setError("");
     void (async () => {
       try {
         const list = await api.studio.appSourceFiles(projectId, versionId);
