@@ -24,6 +24,9 @@ class StudioProject(Base):
         UniqueConstraint(
             "chat_session_id", name="uq_studio_projects_chat_session_id"
         ),
+        UniqueConstraint(
+            "app_share_token", name="uq_studio_projects_app_share_token"
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
@@ -47,6 +50,19 @@ class StudioProject(Base):
         ),
         nullable=True,
     )
+    # Phase T2-A built-app publication: immutable published version pointer +
+    # capability share token (same convention as ContentModule.share_token).
+    # Both null = unpublished; clearing them revokes public access instantly.
+    published_app_version_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "studio_app_versions.id",
+            name="fk_studio_projects_published_app_version_id",
+            use_alter=True,
+        ),
+        nullable=True,
+    )
+    app_share_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
     chat_session_id: Mapped[str] = mapped_column(String(100), nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="draft", nullable=False)

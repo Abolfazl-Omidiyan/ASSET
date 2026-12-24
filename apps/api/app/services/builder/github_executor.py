@@ -59,6 +59,36 @@ def _secret() -> str:
     return secret
 
 
+def _validate_public_base_url(base_url: str) -> None:
+    """Fail fast unless the bundle URL is HTTPS on a non-loopback host.
+
+    The bundle URL carries a signed token and is fetched by a GitHub-hosted
+    runner: plain HTTP would expose it in transit, and a loopback/localhost
+    base (e.g. an SSH-tunnel-only pilot) is unreachable from the runner, so
+    either misconfiguration must surface here — before any dispatch — rather
+    than as an opaque workflow failure minutes later (VPS-5A readiness).
+    """
+    from urllib.parse import urlparse
+
+    parsed = urlparse(base_url)
+    host = (parsed.hostname or "").lower()
+    is_local = host in ("localhost", "") or host.endswith(".localhost")
+    if not is_local and host:
+        try:
+            import ipaddress
+
+            is_local = ipaddress.ip_address(host).is_loopback or ipaddress.ip_address(
+                host
+            ).is_unspecified
+        except ValueError:
+            pass
+    if parsed.scheme != "https" or is_local:
+        raise BuilderError(
+            ERR_BUILDER_UNAVAILABLE,
+            "Public base URL for bundle delivery must be a non-loopback HTTPS URL.",
+        )
+
+
 def make_bundle_token(job_id: str, exp: int) -> str:
     mac = hmac.new(_secret().encode(), f"{job_id}|{exp}".encode(), hashlib.sha256)
     return mac.hexdigest()
@@ -208,6 +238,7 @@ class GitHubActionsExecutor(BaseExecutor):
                 ERR_BUILDER_UNAVAILABLE,
                 "Public base URL for bundle delivery is not configured.",
             )
+        _validate_public_base_url(settings.studio_builder_public_base_url)
         # 9C-5D choke point: refuse to bundle/dispatch any file set whose
         # package.json/lockfile deviates from the allowlisted registry-only
         # template shapes, whatever path produced the request.

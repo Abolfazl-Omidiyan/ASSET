@@ -7,8 +7,8 @@ import logging
 import queue
 import threading
 
-from fastapi import APIRouter, Depends, Header, Query, status
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Body, Depends, Header, Query, status
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user, get_db
@@ -17,7 +17,10 @@ from app.models.studio_job import StudioJob
 from app.models.user import User
 from app.schemas.chat import ChatMessageOut
 from app.schemas.studio import (
+    StudioAppAttemptSubmit,
     StudioAppFileOut,
+    StudioAppSourceEditRequest,
+    StudioAppGradedAttemptSubmit,
     StudioAppVersionOut,
     StudioJobEventOut,
     StudioJobOut,
@@ -339,6 +342,249 @@ def restore_project_app_version(
         is_current=True,
         created_at=restored.created_at,
     )
+
+
+@router.post("/projects/{project_id}/app/versions/{version_id}/preview-url")
+def mint_project_app_preview_url(
+    project_id: int,
+    version_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Owner-only: mint a short-lived signed preview URL for one app version."""
+    project = studio_project_service.get_project(db, project_id, user)
+    return studio_builder_service.mint_app_preview_url(db, project, version_id)
+
+
+def _preview_csp() -> str:
+    import re
+
+    from app.core.config import settings
+
+    parent = (settings.studio_preview_parent_origin or "").strip().rstrip("/")
+    if not re.fullmatch(r"https?://[A-Za-z0-9.\-]+(:\d+)?", parent):
+        parent = "'self'"
+    return (
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; "
+        f"object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors {parent}"
+    )
+
+
+def _preview_bytes_response(content: bytes, media_type: str) -> Response:
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Content-Security-Policy": _preview_csp(),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+            # The sandboxed iframe runs with an opaque origin ('null'), so
+            # its module scripts/stylesheets are CORS-mode requests that
+            # require ACAO. The signed token in the URL is the capability —
+            # ACAO * grants nothing without it, and CSP connect-src 'none'
+            # still blocks generated-code network access (found in VPS-5A
+            # browser playtest: without this, assets fail to load).
+            "Access-Control-Allow-Origin": "*",
+        },
+    )
+
+
+def _preview_response(db: Session, project_id: int, version_id: int, path: str, t: str, exp: int) -> Response:
+    content, media_type = studio_builder_service.read_app_preview_file(
+        db, project_id, version_id, path, exp, t
+    )
+    return _preview_bytes_response(content, media_type)
+
+
+@router.get("/projects/{project_id}/app/versions/{version_id}/preview")
+def get_project_app_preview_index(
+    project_id: int,
+    version_id: int,
+    t: str = Query(default=""),
+    exp: int = Query(default=0),
+    db: Session = Depends(get_db),
+):
+    return _preview_response(db, project_id, version_id, "", t, exp)
+
+
+@router.get("/projects/{project_id}/app/versions/{version_id}/preview/{path:path}")
+def get_project_app_preview_file(
+    project_id: int,
+    version_id: int,
+    path: str,
+    t: str = Query(default=""),
+    exp: int = Query(default=0),
+    db: Session = Depends(get_db),
+):
+    return _preview_response(db, project_id, version_id, path, t, exp)
+
+
+# --- Built-app publication (T2-A): owner management + public read-only play ---
+
+
+@router.get("/projects/{project_id}/app/publication")
+def get_project_app_publication(
+    project_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = studio_project_service.get_project(db, project_id, user)
+    return studio_builder_service.get_app_publication(db, project)
+
+
+@router.post("/projects/{project_id}/app/publish")
+def publish_project_app(
+    project_id: int,
+    version_id: int | None = Query(default=None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = studio_project_service.get_project(db, project_id, user)
+    return studio_builder_service.publish_app_version(db, project, version_id)
+
+
+@router.post("/projects/{project_id}/app/unpublish")
+def unpublish_project_app(
+    project_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = studio_project_service.get_project(db, project_id, user)
+    return studio_builder_service.unpublish_app(db, project)
+
+
+@router.get("/projects/{project_id}/app/versions/{version_id}/source-files")
+def list_project_app_source_files(
+    project_id: int,
+    version_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = studio_project_service.get_project(db, project_id, user)
+    return studio_builder_service.list_app_source_files(db, project, version_id)
+
+
+@router.get("/projects/{project_id}/app/versions/{version_id}/source-files/{path:path}")
+def get_project_app_source_file(
+    project_id: int,
+    version_id: int,
+    path: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = studio_project_service.get_project(db, project_id, user)
+    return studio_builder_service.get_app_source_file(db, project, version_id, path)
+
+
+@router.post("/projects/{project_id}/app/versions/{version_id}/source-edits")
+def save_project_app_source_edit(
+    project_id: int,
+    version_id: int,
+    payload: StudioAppSourceEditRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Save validated source edits as a NEW immutable built version.
+
+    Build failures are reported in-band (ok=false) with the last successful
+    version left current; access/validation failures are HTTP errors."""
+    project = studio_project_service.get_project(db, project_id, user)
+    return studio_builder_service.save_source_edit(
+        db, project, user, version_id, payload.edits, payload.idempotency_key
+    )
+
+
+@router.post("/projects/{project_id}/app/attempt-token")
+def mint_project_app_attempt_token(
+    project_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Authenticated learner: mint a short-lived attempt capability scoped to
+    (learner, project, currently published version). Unpublished → 404."""
+    return studio_builder_service.mint_attempt_token(db, project_id, user)
+
+
+@router.post("/projects/{project_id}/app/versions/{version_id}/grading-manifest")
+def register_project_app_grading_manifest(
+    project_id: int,
+    version_id: int,
+    manifest: dict = Body(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Owner-only: register the immutable server-only grading manifest for
+    one successfully built version (answer keys never leave the server)."""
+    project = studio_project_service.get_project(db, project_id, user)
+    return studio_builder_service.register_grading_manifest(db, project, version_id, manifest)
+
+
+@router.post("/public/apps/{share_token}/attempts")
+def submit_public_app_attempt(
+    share_token: str,
+    payload: StudioAppAttemptSubmit,
+    x_attempt_token: str = Header(default=""),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Learner submits a completed attempt for a published app version.
+
+    Requires the learner's normal access token (identity) plus the scoped
+    attempt capability (scope). Scores are recorded as unverified
+    client-reported results — never as server-graded correctness (T2-B1).
+    """
+    return studio_builder_service.submit_app_attempt(
+        db, share_token, user, x_attempt_token, payload.model_dump()
+    )
+
+
+@router.post("/public/apps/{share_token}/attempts/graded")
+def submit_public_app_attempt_graded(
+    share_token: str,
+    payload: StudioAppGradedAttemptSubmit,
+    x_attempt_token: str = Header(default=""),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Learner answers (never scores) graded server-side against the
+    published version's private manifest (T2-B2). Atomic with progress."""
+    return studio_builder_service.submit_graded_app_attempt(
+        db, share_token, user, x_attempt_token, payload.model_dump()
+    )
+
+
+@router.get("/public/apps/{share_token}/info")
+def get_public_app_info(
+    share_token: str,
+    db: Session = Depends(get_db),
+):
+    """Learner-page bootstrap (no auth): routing facts only, fail-closed."""
+    return studio_builder_service.public_app_info(db, share_token)
+
+
+@router.get("/public/apps/{share_token}")
+def get_public_app_index(
+    share_token: str,
+    db: Session = Depends(get_db),
+):
+    content, media_type = studio_builder_service.read_published_preview_file(
+        db, share_token, ""
+    )
+    return _preview_bytes_response(content, media_type)
+
+
+@router.get("/public/apps/{share_token}/{path:path}")
+def get_public_app_file(
+    share_token: str,
+    path: str,
+    db: Session = Depends(get_db),
+):
+    content, media_type = studio_builder_service.read_published_preview_file(
+        db, share_token, path
+    )
+    return _preview_bytes_response(content, media_type)
 
 
 @router.get("/builder/bundles/{job_id}")

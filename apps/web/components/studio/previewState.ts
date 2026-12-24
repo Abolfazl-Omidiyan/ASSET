@@ -63,6 +63,8 @@ export type PreviewState =
 export interface PreviewStateInput {
   /** The artifact that would be rendered right now (current or historical). */
   artifact: Record<string, unknown> | null;
+  /** Built-app preview is ready (signed URL minted) — alternative to artifact. */
+  appPreviewReady?: boolean;
   /** True while a send/stream is in flight in this workspace. */
   busy: boolean;
   /** Genuine agent status text from the active/reconnected job, if any. */
@@ -81,7 +83,7 @@ export function derivePreviewState(input: PreviewStateInput): PreviewState {
   // A persisted artifact is always showable — even while a follow-up change
   // is building or after one failed (the failure surfaces as a warning, and
   // the conversation keeps the real error). Never the reverse.
-  if (input.artifact) {
+  if (input.artifact || input.appPreviewReady) {
     return {
       kind: "ready",
       warning: !building && input.lastError ? input.lastError : null,

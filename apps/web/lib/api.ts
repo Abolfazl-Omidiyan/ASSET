@@ -52,6 +52,7 @@ interface RequestOptions {
   method?: string;
   body?: unknown;
   auth?: boolean;
+  headers?: Record<string, string>;
   /** Internal: this call is already a refresh retry — never recurse. */
   _isRetry?: boolean;
 }
@@ -121,8 +122,8 @@ async function refreshExpiredSession(): Promise<boolean> {
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = "GET", body, auth = true, _isRetry = false } = options;
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const { method = "GET", body, auth = true, headers: extraHeaders, _isRetry = false } = options;
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...(extraHeaders ?? {}) };
 
   if (auth) {
     const tokens = getTokens();
@@ -309,6 +310,7 @@ export interface StudioProject {
   id: number;
   owner_id: number;
   content_module_id: number | null;
+  kind?: string;
   chat_session_id: string;
   title: string;
   status: string;
@@ -334,6 +336,64 @@ export interface StudioVersionDetail extends StudioVersion {
   module_id: number;
   module_type: string;
   artifact: Record<string, unknown> | null;
+}
+
+export interface StudioAppVersion {
+  id: number;
+  project_id: number;
+  version_number: number;
+  template_version: string;
+  artifact_key: string | null;
+  build_status: string;
+  description: string | null;
+  is_current: boolean;
+  created_at: string;
+}
+
+export interface StudioAppPublication {
+  published: boolean;
+  share_token: string | null;
+  published_version_id: number | null;
+  published_version_number: number | null;
+  current_version_id: number | null;
+  current_version_number: number | null;
+  is_current_published: boolean;
+  url?: string;
+}
+
+export interface StudioAppPublicInfo {
+  project_id: number;
+  title: string;
+  published_version_id: number;
+  published_version_number: number;
+}
+
+export interface StudioAppSourceFileInfo {
+  path: string;
+  size_bytes: number | null;
+  editable: boolean;
+}
+
+export interface StudioAppSourceFile {
+  path: string;
+  content: string;
+  editable: boolean;
+}
+
+export interface StudioAppSourceEditResult {
+  ok: boolean;
+  job_id: string;
+  version_id: number | null;
+  version_number?: number | null;
+  error_code: string | null;
+  deduplicated?: boolean;
+}
+
+export interface StudioAppPreviewUrl {
+  url: string;
+  expires_at: number;
+  version_id: number;
+  version_number: number;
 }
 
 export interface StudioVersionRestore {
@@ -1282,6 +1342,72 @@ export const api = {
     restoreVersion(projectId: number, versionId: number): Promise<StudioVersionRestore> {
       return request<StudioVersionRestore>(
         `${API}/studio/projects/${projectId}/versions/${versionId}/restore`,
+        { method: "POST" },
+      );
+    },
+    appVersions(projectId: number): Promise<StudioAppVersion[]> {
+      return request<StudioAppVersion[]>(`${API}/studio/projects/${projectId}/app/versions`);
+    },
+    appPublication(projectId: number): Promise<StudioAppPublication> {
+      return request<StudioAppPublication>(`${API}/studio/projects/${projectId}/app/publication`);
+    },
+    publishApp(projectId: number, versionId?: number | null): Promise<StudioAppPublication> {
+      const qs = versionId != null ? `?version_id=${versionId}` : "";
+      return request<StudioAppPublication>(`${API}/studio/projects/${projectId}/app/publish${qs}`, {
+        method: "POST",
+      });
+    },
+    unpublishApp(projectId: number): Promise<StudioAppPublication> {
+      return request<StudioAppPublication>(`${API}/studio/projects/${projectId}/app/unpublish`, {
+        method: "POST",
+      });
+    },
+    publicAppInfo(shareToken: string): Promise<StudioAppPublicInfo> {
+      return request<StudioAppPublicInfo>(
+        `${API}/studio/public/apps/${encodeURIComponent(shareToken)}/info`,
+        { auth: false },
+      );
+    },
+    attemptToken(projectId: number): Promise<{ attempt_token: string; project_id: number; version_id: number; expires_at: number }> {
+      return request(`${API}/studio/projects/${projectId}/app/attempt-token`, { method: "POST" });
+    },
+    submitGradedAttempt(
+      shareToken: string,
+      capability: string,
+      payload: { idempotency_key: string; answers: Array<{ round_index: number; answer: unknown }> },
+    ): Promise<Record<string, unknown>> {
+      return request(`${API}/studio/public/apps/${encodeURIComponent(shareToken)}/attempts/graded`, {
+        method: "POST",
+        body: payload,
+        headers: { "X-Attempt-Token": capability },
+      });
+    },
+    appSourceFiles(
+      projectId: number,
+      versionId: number,
+    ): Promise<{ version_id: number; version_number: number; files: StudioAppSourceFileInfo[] }> {
+      return request(`${API}/studio/projects/${projectId}/app/versions/${versionId}/source-files`);
+    },
+    appSourceFile(
+      projectId: number,
+      versionId: number,
+      path: string,
+    ): Promise<StudioAppSourceFile> {
+      return request(`${API}/studio/projects/${projectId}/app/versions/${versionId}/source-files/${path}`);
+    },
+    saveAppSourceEdit(
+      projectId: number,
+      versionId: number,
+      payload: { idempotency_key: string; edits: Record<string, string> },
+    ): Promise<StudioAppSourceEditResult> {
+      return request(`${API}/studio/projects/${projectId}/app/versions/${versionId}/source-edits`, {
+        method: "POST",
+        body: payload,
+      });
+    },
+    appPreviewUrl(projectId: number, versionId: number): Promise<StudioAppPreviewUrl> {
+      return request<StudioAppPreviewUrl>(
+        `${API}/studio/projects/${projectId}/app/versions/${versionId}/preview-url`,
         { method: "POST" },
       );
     },

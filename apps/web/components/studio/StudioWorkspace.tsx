@@ -58,6 +58,13 @@ export function StudioWorkspace({
   versionsLoading = false,
   versionsError = "",
   historicalVersion = null,
+  appPreviewUrl = null,
+  appPreviewVersionId = null,
+  appCurrentVersionId = null,
+  appPublication = null,
+  onSourceSaved,
+  onPublishApp,
+  onUnpublishApp,
   projects = [],
   projectsLoading = false,
   projectsError = "",
@@ -90,6 +97,13 @@ export function StudioWorkspace({
   versionsLoading?: boolean;
   versionsError?: string;
   historicalVersion?: StudioVersionDetail | null;
+  appPreviewUrl?: string | null;
+  appPreviewVersionId?: number | null;
+  appCurrentVersionId?: number | null;
+  appPublication?: import("@/lib/api").StudioAppPublication | null;
+  onSourceSaved?: (newVersionId: number) => void;
+  onPublishApp?: () => Promise<void>;
+  onUnpublishApp?: () => Promise<void>;
   projects?: StudioProject[];
   projectsLoading?: boolean;
   projectsError?: string;
@@ -113,13 +127,18 @@ export function StudioWorkspace({
 
   const displayArtifact = historicalVersion?.artifact ?? artifact;
   const displayModuleType = historicalVersion?.module_type ?? moduleType;
-  const displayVersionId = historicalVersion?.id ?? currentVersionId;
+  const displayVersionId =
+    historicalVersion?.id ?? appPreviewVersionId ?? currentVersionId;
   const isHistorical = Boolean(
-    historicalVersion && !historicalVersion.is_current,
+    (historicalVersion && !historicalVersion.is_current) ||
+      (appPreviewVersionId != null &&
+        appCurrentVersionId != null &&
+        appPreviewVersionId !== appCurrentVersionId),
   );
 
   const previewState = derivePreviewState({
     artifact: displayArtifact,
+    appPreviewReady: Boolean(appPreviewUrl),
     busy: busy || jobActive,
     statusText: agentStatus,
     stage: activityStage,
@@ -188,6 +207,13 @@ export function StudioWorkspace({
           displayVersionId={displayVersionId}
           isHistorical={isHistorical}
           historicalVersion={historicalVersion}
+          appPreviewUrl={appPreviewUrl}
+          appPreviewVersionId={appPreviewVersionId}
+          appPublication={appPublication}
+          projectId={project.id}
+          onSourceSaved={onSourceSaved}
+          onPublishApp={onPublishApp}
+          onUnpublishApp={onUnpublishApp}
           previewLoading={previewLoading}
           versions={versions}
           versionsLoading={versionsLoading}

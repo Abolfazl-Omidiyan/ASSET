@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.game import GameAnswer
+
 StudioProjectStatus = Literal["draft", "active", "archived"]
 
 
@@ -144,6 +146,52 @@ class StudioAppFileOut(BaseModel):
     sha256: str
     size_bytes: int
     content: str
+
+
+class StudioAppSourceEditRequest(BaseModel):
+    """Direct source edits (T3-A): path -> new UTF-8 text content.
+
+    Path/content allowlists are enforced server-side in the builder service
+    (src/ only, size caps); this schema only bounds the request shape.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    idempotency_key: str = Field(min_length=8, max_length=128)
+    edits: dict[str, str] = Field(min_length=1, max_length=20)
+
+
+class StudioAppAttemptSubmit(BaseModel):
+    """Learner attempt report for a published built app (T2-B1).
+
+    Scores are client-reported and unverified by design — the answer key
+    lives in generated code, so the server records these without claiming
+    correctness (see StudioAppAttempt). Extra fields are rejected.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    idempotency_key: str = Field(min_length=8, max_length=128)
+    completed: bool
+    client_score: int = Field(ge=0, le=100000)
+    client_max_score: int | None = Field(default=None, ge=0, le=100000)
+    payload: dict | None = None
+
+
+class StudioAppGradedAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    round_index: int = Field(ge=0, le=10000)
+    answer: GameAnswer
+
+
+class StudioAppGradedAttemptSubmit(BaseModel):
+    """Learner answers (never scores) for server-side grading (T2-B2)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    idempotency_key: str = Field(min_length=8, max_length=128)
+    answers: list[StudioAppGradedAnswer] = Field(min_length=1, max_length=100)
 
 
 class StudioMessageOut(BaseModel):

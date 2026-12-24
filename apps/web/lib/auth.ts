@@ -37,12 +37,23 @@ function isBrowser(): boolean {
   return typeof window !== "undefined";
 }
 
+/**
+ * Build the marker-cookie string. `Secure` mirrors the API's refresh-cookie
+ * posture: set exactly when the page itself is served over HTTPS (the web
+ * tier cannot read backend settings; protocol is the consistent signal),
+ * for both issuance and deletion so browsers reliably drop the cookie.
+ */
+export function buildAuthMarkerCookie(present: boolean, secure: boolean): string {
+  const attrs = `path=/; samesite=lax${secure ? "; secure" : ""}`;
+  return present
+    ? `${AUTH_COOKIE}=1; ${attrs}; max-age=${14 * 24 * 60 * 60}`
+    : `${AUTH_COOKIE}=; ${attrs}; max-age=0`;
+}
+
 /** Non-httpOnly marker cookie used only for optimistic route gating in proxy.ts. */
 function setAuthCookie(present: boolean): void {
   if (!isBrowser()) return;
-  document.cookie = present
-    ? `${AUTH_COOKIE}=1; path=/; max-age=${14 * 24 * 60 * 60}; samesite=lax`
-    : `${AUTH_COOKIE}=; path=/; max-age=0; samesite=lax`;
+  document.cookie = buildAuthMarkerCookie(present, window.location.protocol === "https:");
 }
 
 export function getTokens(): TokenPair | null {

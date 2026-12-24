@@ -96,7 +96,14 @@ def record_attempt(
     session_id: str | None = None,
     module_id: int | None = None,
     module_question_id: int | None = None,
+    commit: bool = True,
 ) -> Attempt:
+    """Record one server-graded attempt (+ mastery/memory side effects).
+
+    ``commit=False`` (T2-B2 graded app attempts) flushes inside the caller's
+    transaction instead of committing, so the attempt row and every mastery
+    update commit or roll back together. Default preserves existing callers.
+    """
     attempt = Attempt(
         learner_id=learner_id,
         session_id=session_id,
@@ -114,6 +121,21 @@ def record_attempt(
         if is_correct:
             mastery.correct += 1
         schedule_review(mastery, is_correct=is_correct)
+
+    if not commit:
+        db.flush()
+        if skill and not is_correct:
+            memory_service.add_memory(
+                db,
+                learner_id=learner_id,
+                kind="error",
+                content=f"Missed a {skill} question (answered {given_answer or 'nothing'!r}).",
+                skill=skill,
+                importance=2,
+                source_ref=f"attempt:{attempt.id}",
+                commit=False,
+            )
+        return attempt
 
     db.commit()
     db.refresh(attempt)

@@ -30,6 +30,7 @@ from app.services.builder.mock_executor import MockExecutor
 from app.services.builder.sandbox_executor import SandboxExecutor
 from app.services.builder.storage import LocalDirArtifactStore
 from app.services.builder.types import BuilderError, BuildRequest
+from tests.test_studio_builder_github import finalize_test_job
 
 pytestmark = pytest.mark.anyio
 
@@ -319,6 +320,132 @@ def test_service_agent_failure_creates_no_version(tmp_path):
         assert db.get(StudioProject, project.id).current_app_version_id is None
 
 
+# --- T1: LLM-agent create seeded with the validated starter project ----------------
+
+_FLASHCARD_TSX = '''
+import "./index.css";
+import { useState } from "react";
+
+const CARDS = [
+  { word: "itinerary", meaning: "a travel plan with dates and places" },
+  { word: "luggage", meaning: "the bags you take on a trip" },
+  { word: "passport", meaning: "an official identity document for travel abroad" },
+];
+
+export default function App() {
+  const [index, setIndex] = useState(0);
+  const [flipped, setFlipped] = useState(false);
+  const [known, setKnown] = useState(0);
+  const card = CARDS[index % CARDS.length];
+  return (
+    <main style={{ fontFamily: "system-ui", padding: 16 }}>
+      <h1>Travel Flashcards</h1>
+      <p>Card {index + 1} · Known: {known}</p>
+      <button onClick={() => setFlipped(!flipped)}>
+        {flipped ? card.meaning : card.word}
+      </button>
+      <button onClick={() => { setKnown(known + 1); setIndex(index + 1); setFlipped(false); }}>
+        I know this word
+      </button>
+      <button onClick={() => { setIndex(index + 1); setFlipped(false); }}>
+        Next card
+      </button>
+    </main>
+  );
+}
+'''
+
+
+def test_llm_create_seeded_starter_produces_request_specific_app():
+    # T1: scripted fake provider + mock executor. On create the agent must be
+    # seeded with the validated starter files and produce meaningful,
+    # request-specific changes (a flashcard game, not the starter matching
+    # game with a new title), while toolchain files stay byte-identical.
+    responses = [
+        _call("write_file", {"path": "src/App.tsx", "content": _FLASHCARD_TSX}),
+        _call("run_build", {}),
+        _call("finish", {"summary": "flashcard flip game built"}),
+    ]
+    agent = BuilderAgent(complete_fn=_scripted(responses), executor=MockExecutor())
+    prompt = "Create a B1 travel flashcard flip game"
+    with SessionLocal() as db:
+        owner, project = _make_project(db)
+        job = _make_job(db, project, owner, prompt)
+        outcome = builder_service.execute_app_job(db, job, project, owner, prompt, agent=agent)
+        assert outcome.kind == "artifact", outcome.error_code
+        assert outcome.version_id is not None
+        finalize_test_job(db, job)
+
+        db.expire_all()
+        version = db.get(StudioAppVersion, outcome.version_id)
+        files = builder_service._load_version_files(db, version)
+        starter = builder_service.template_files(prompt)
+
+        # Meaningful change: flashcard mechanics present, starter matching
+        # mechanics gone, content differs far beyond a title.
+        assert "flipped" in files["src/App.tsx"]
+        assert "Travel Flashcards" in files["src/App.tsx"]
+        assert "pickDef" not in files["src/App.tsx"]
+        assert files["src/App.tsx"] != starter["src/App.tsx"]
+
+        # Starter toolchain preserved exactly; dependency policy passes.
+        assert files["package.json"] == starter["package.json"]
+        assert files["package-lock.json"] == starter["package-lock.json"]
+        builder_service.validate_dependency_policy(files)
+
+        # Preview pipeline compatibility: signed URL serves the artifact.
+        minted = builder_service.mint_app_preview_url(db, project, version.id)
+        from urllib.parse import parse_qs, urlparse
+
+        q = parse_qs(urlparse(minted["url"]).query)
+        data, _media = builder_service.read_app_preview_file(
+            db, project.id, version.id, "", int(q["exp"][0]), q["t"][0]
+        )
+        assert b"mock-build" in data
+
+
+def test_llm_create_evil_dependency_rejected_no_version():
+    # The agent writes a URL dependency spec; run_build must reject it via
+    # the dependency policy, finish must never succeed, and no version may
+    # be persisted (last-good state untouched — here: still no version).
+    import json as _json
+
+    evil_pkg = _json.loads(builder_service.template_files("x")["package.json"])
+    evil_pkg["dependencies"]["react"] = "https://evil.example/react.tgz"
+    responses = [
+        _call("write_file", {"path": "package.json", "content": _json.dumps(evil_pkg)}),
+        _call("run_build", {}),
+        _call("finish", {"summary": "done anyway"}),
+    ]
+    agent = BuilderAgent(complete_fn=_scripted(responses), executor=MockExecutor())
+    prompt = "Create a B1 travel flashcard flip game"
+    with SessionLocal() as db:
+        owner, project = _make_project(db)
+        job = _make_job(db, project, owner, prompt)
+        outcome = builder_service.execute_app_job(db, job, project, owner, prompt, agent=agent)
+        assert outcome.kind == "error"
+        db.expire_all()
+        assert db.scalar(select(StudioAppVersion).where(StudioAppVersion.project_id == project.id)) is None
+        assert db.get(StudioProject, project.id).current_app_version_id is None
+
+
+def test_provider_failure_leaves_project_state_consistent():
+    def boom(messages, tools):
+        raise RuntimeError("provider down")
+
+    agent = BuilderAgent(complete_fn=boom, executor=MockExecutor())
+    prompt = "Create a B1 travel flashcard flip game"
+    with SessionLocal() as db:
+        owner, project = _make_project(db)
+        job = _make_job(db, project, owner, prompt)
+        outcome = builder_service.execute_app_job(db, job, project, owner, prompt, agent=agent)
+        assert outcome.kind == "error"
+        assert outcome.error_code == "builder_unavailable"
+        db.expire_all()
+        assert db.scalar(select(StudioAppVersion).where(StudioAppVersion.project_id == project.id)) is None
+        assert db.get(StudioProject, project.id).current_app_version_id is None
+
+
 def test_service_agent_success_persists_version_and_artifact(tmp_path):
     store = LocalDirArtifactStore(str(tmp_path))
 
@@ -344,6 +471,7 @@ def test_service_agent_success_persists_version_and_artifact(tmp_path):
         )
         assert outcome.kind == "artifact", outcome.error_code
         assert outcome.version_number == 1
+        finalize_test_job(db, job)
         db.expire_all()
         version = db.get(StudioAppVersion, outcome.version_id)
         assert version.artifact_key == outcome.artifact_key
@@ -400,11 +528,13 @@ def test_cross_owner_identical_blob_is_readable_by_second_owner():
         job_a = _make_job(db, project_a, owner_a, "Build a travel quiz app")
         out_a = builder_service.execute_app_job(db, job_a, project_a, owner_a, "Build a travel quiz app")
         assert out_a.kind == "artifact"
+        finalize_test_job(db, job_a)
 
         owner_b, project_b = _make_project(db)
         job_b = _make_job(db, project_b, owner_b, "Build a travel quiz app")
         out_b = builder_service.execute_app_job(db, job_b, project_b, owner_b, "Build a travel quiz app")
         assert out_b.kind == "artifact"
+        finalize_test_job(db, job_b)
 
         db.expire_all()
         pkg = builder_service.get_app_file(db, project_b, out_b.version_id, "package.json")
@@ -433,6 +563,7 @@ def test_recovery_preview_survives_executor_unavailable(monkeypatch):
         db.commit()
         outcome = builder_service.execute_app_job(db, job, project, owner, "Build recovered app")
         assert outcome.kind == "artifact"
+        finalize_test_job(db, job)
         assert outcome.version_id == version.id
         assert outcome.preview_ref == f"preview://projects/{project.id}/versions/1"
 
