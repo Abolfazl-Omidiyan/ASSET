@@ -23,7 +23,7 @@ def preview_edit(db: Session, module_id: int, user, instruction: str, current_ve
     )
     user_prompt = f"Module type: {module.module_type}\nCurrent artifact: {json.dumps(current_artifact)[:4000]}\nInstruction: {instruction}\n"
     try:
-        result = complete_json(system, user_prompt, temperature=0.4, max_tokens=2000)
+        result = complete_json(system, user_prompt, surface="studio", temperature=0.4, max_tokens=2000)
     except Exception as exc:
         return {"module_id": module_id, "current_version_id": module.current_version_id, "proposed_artifact": current_artifact, "change_summary": f"LLM failed: {exc}", "validation_ok": False, "issues": [str(exc)]}
     data = result.data

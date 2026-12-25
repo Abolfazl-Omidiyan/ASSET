@@ -77,7 +77,7 @@ async def test_greeting_uses_light_path_without_memory_or_directive(
         for i in range(12):
             chat_service.add_message(db, owner.id, "router-simple", "user", f"history {i}")
 
-    monkeypatch.setattr(chat_router_module, "is_configured", lambda: True)
+    monkeypatch.setattr(chat_router_module, "is_configured", lambda *args, **kwargs: True)
     monkeypatch.setattr(llm, "stream", fake_stream)
     monkeypatch.setattr(orchestrator, "stream_tutor_reply", must_not_run("full tutor path"))
     monkeypatch.setattr(orchestrator, "build_module", must_not_run("generation pipeline"))
@@ -135,7 +135,7 @@ async def test_complex_request_keeps_agent_path(client, teacher_token, monkeypat
             {"prompt_tokens": 1, "completion_tokens": 1, "attempts": 1},
         )
 
-    monkeypatch.setattr(chat_router_module, "is_configured", lambda: True)
+    monkeypatch.setattr(chat_router_module, "is_configured", lambda *args, **kwargs: True)
     monkeypatch.setattr(orchestrator, "structured_turn", fake_structured)
     monkeypatch.setattr(
         orchestrator,

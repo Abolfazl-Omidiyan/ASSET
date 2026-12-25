@@ -72,7 +72,7 @@ def plan(*, prompt: str, level: str, module_type: str) -> tuple[ModulePlan, int,
     )
 
     try:
-        result = complete_json(_SYSTEM, user_prompt, temperature=0.4, max_tokens=700)
+        result = complete_json(_SYSTEM, user_prompt, surface="studio", temperature=0.4, max_tokens=700)
     except Exception:
         return _fallback(prompt, level, module_type), 0, 0
 
@@ -173,7 +173,7 @@ def analyze_requirements(prompt: str, module_type: str | None = None, proficienc
         user_prompt += f"Explicit level: {proficiency_level}\n"
     try:
         from app.agents.llm import complete_json
-        result = complete_json(system, user_prompt, temperature=0.3, max_tokens=800)
+        result = complete_json(system, user_prompt, surface="studio", temperature=0.3, max_tokens=800)
     except Exception:
         return _deterministic_brief(prompt, module_type, proficiency_level)
     data = result.data

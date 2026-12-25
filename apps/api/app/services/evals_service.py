@@ -346,7 +346,7 @@ def run_evals(
             prompt_tokens=meta.get("prompt_tokens", 0),
             completion_tokens=meta.get("completion_tokens", 0),
         )
-        if judge and is_configured():
+        if judge and is_configured("companion"):
             _judge_run(db, case, payload, run)
         results.append(run)
         db.add(run)
@@ -385,6 +385,7 @@ def _judge_run(db: Session, case: EvalCase, payload: Any, run: EvalRun) -> None:
             "replies, 10 for level-appropriate, helpful and natural ones.",
             f"Learner level: {case.p_level}\nLearner message: {case.input_text}\n"
             f"Assistant reply: {reply[:1500]}",
+            surface="companion",
             temperature=0.2,
             max_tokens=150,
             model=settings.tutor_model,

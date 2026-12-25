@@ -84,7 +84,7 @@ async def _measure(client, token: str, text: str, session_id: str) -> dict:
 async def test_simple_greeting_is_faster_and_lighter_than_the_full_path(
     client, learner_token, monkeypatch
 ):
-    monkeypatch.setattr(chat_router_module, "is_configured", lambda: True)
+    monkeypatch.setattr(chat_router_module, "is_configured", lambda *args, **kwargs: True)
     original = llm.stream
     try:
         simple = [

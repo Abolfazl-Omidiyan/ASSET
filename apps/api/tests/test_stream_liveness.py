@@ -44,7 +44,7 @@ def _install_stream(monkeypatch: Any, chunks: list[Any]) -> None:
     def fake_chat_completions(client: Any, **kwargs: Any) -> Any:
         return iter(chunks)
 
-    monkeypatch.setattr(llm, "get_client", lambda: object())
+    monkeypatch.setattr(llm, "get_client", lambda surface: object())
     monkeypatch.setattr(llm, "_chat_completions", fake_chat_completions)
 
 
@@ -74,7 +74,7 @@ def test_stream_yields_content_then_pings_then_clean_timeout(monkeypatch: Any) -
     monkeypatch.setattr(llm.settings, "ai_stream_heartbeat_s", 0.1)
     monkeypatch.setattr(llm.settings, "ai_stream_silence_s", 0.4)
 
-    monkeypatch.setattr(llm, "get_client", lambda: object())
+    monkeypatch.setattr(llm, "get_client", lambda surface: object())
 
     class _NeverEnding:
         """One content chunk, then silence forever (simulates a dying queue)."""
@@ -98,7 +98,7 @@ def test_stream_yields_content_then_pings_then_clean_timeout(monkeypatch: Any) -
         return _NeverEnding()
 
     monkeypatch.setattr(llm, "_chat_completions", fake_chat_completions)
-    gen = llm.stream("sys", "hello")
+    gen = llm.stream("sys", "hello", surface="companion")
     items, error = _drive_sync(gen, limit=400)
 
     assert items and items[0] == "Hi"
@@ -109,7 +109,7 @@ def test_stream_yields_content_then_pings_then_clean_timeout(monkeypatch: Any) -
 
 def test_stream_happy_path_has_no_pings_and_no_sentinel_leak(monkeypatch: Any) -> None:
     _install_stream(monkeypatch, [_chunk("Hel"), _chunk("lo!")])
-    gen = llm.stream("sys", "hello")
+    gen = llm.stream("sys", "hello", surface="companion")
     items, error = _drive_sync(gen)
     assert error is None
     assert items == ["Hel", "lo!"]
@@ -120,9 +120,9 @@ def test_stream_provider_error_surfaces_as_agent_error(monkeypatch: Any) -> None
     def fake_chat_completions(client: Any, **kwargs: Any) -> Any:
         raise RuntimeError("429 too many requests")
 
-    monkeypatch.setattr(llm, "get_client", lambda: object())
+    monkeypatch.setattr(llm, "get_client", lambda surface: object())
     monkeypatch.setattr(llm, "_chat_completions", fake_chat_completions)
-    gen = llm.stream("sys", "hello")
+    gen = llm.stream("sys", "hello", surface="companion")
     items, error = _drive_sync(gen)
     assert items == []
     assert isinstance(error, AgentError)

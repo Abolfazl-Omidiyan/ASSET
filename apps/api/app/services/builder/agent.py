@@ -16,7 +16,6 @@ import logging
 from dataclasses import dataclass
 
 from app.agents.llm import extract_json
-from app.core.config import settings
 from app.services.builder.types import (
     ERR_BUILDER_UNAVAILABLE,
     BuilderError,
@@ -87,11 +86,11 @@ class BuilderAgent:
     # -- provider transport ---------------------------------------------------
     def _default_complete(self, messages, tools):
         from app.agents import llm
-        from app.agents.providers import get_client
+        from app.agents.providers import get_client, resolve_model_name
 
-        client = get_client()
+        client = get_client("studio")
         kwargs = {
-            "model": settings.ai_model_name,
+            "model": resolve_model_name("studio"),
             "messages": messages,
             "temperature": 0.3,
             "max_tokens": 4000,
@@ -102,7 +101,7 @@ class BuilderAgent:
                 {"type": "function", "function": t} for t in tools
             ]
             kwargs["tool_choice"] = "auto"
-        completion = llm._chat_completions(client, **kwargs)
+        completion = llm._chat_completions(client, surface="studio", **kwargs)
         message = completion.choices[0].message
         calls = []
         for tc in getattr(message, "tool_calls", None) or []:

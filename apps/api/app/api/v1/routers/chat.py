@@ -358,9 +358,10 @@ def stream_message(
     structured path and emit a single ``quiz`` event (so answers stay server-side).
     """
     chat_service.reject_studio_session(db, payload.session_id)
-    if not is_configured():
+    if not is_configured("companion"):
         raise AgentNotConfigured(
-            "No AI_API_KEY configured. Add it to apps/api/.env to enable agent generation."
+            "No API key configured for the companion surface. Add "
+            "COMPANION_AI_API_KEY (or the legacy AI_API_KEY) to enable agent generation."
         )
 
     observability.check_ceiling(db, current_user.id)

@@ -71,17 +71,17 @@ class _OtherError(Exception):
 
 @pytest.fixture(autouse=True)
 def _fresh_process(monkeypatch):
-    monkeypatch.setattr(llm, "_working_model", None)
+    monkeypatch.setattr(llm, "_working_models", {"studio": None, "companion": None})
     yield
-    llm._working_model = None
+    llm._working_models = {"studio": None, "companion": None}
 
 
 def test_fails_over_when_the_model_is_retired(monkeypatch):
     client = FakeClient({RETIRED})
-    monkeypatch.setattr(llm, "get_client", lambda: client)
+    monkeypatch.setattr(llm, "get_client", lambda surface: client)
 
     content, prompt_tokens, completion_tokens = llm.complete(
-        "sys", "user", model=RETIRED
+        "sys", "user", surface="companion", model=RETIRED
     )
 
     assert content == "hello"
@@ -91,11 +91,11 @@ def test_fails_over_when_the_model_is_retired(monkeypatch):
 
 def test_working_model_is_remembered_for_the_process(monkeypatch):
     client = FakeClient({RETIRED})
-    monkeypatch.setattr(llm, "get_client", lambda: client)
+    monkeypatch.setattr(llm, "get_client", lambda surface: client)
 
-    llm.complete("sys", "user", model=RETIRED)
+    llm.complete("sys", "user", surface="companion", model=RETIRED)
     client.asked.clear()
-    llm.complete("sys", "user", model=RETIRED)
+    llm.complete("sys", "user", surface="companion", model=RETIRED)
 
     # The retired id is never asked again — the proven model answers directly.
     assert client.asked == [PRIMARY]
@@ -103,9 +103,9 @@ def test_working_model_is_remembered_for_the_process(monkeypatch):
 
 def test_stream_fails_over_too(monkeypatch):
     client = FakeClient({RETIRED})
-    monkeypatch.setattr(llm, "get_client", lambda: client)
+    monkeypatch.setattr(llm, "get_client", lambda surface: client)
 
-    streamed = "".join(llm.stream("sys", "user", model=RETIRED, max_tokens=50))
+    streamed = "".join(llm.stream("sys", "user", surface="companion", model=RETIRED, max_tokens=50))
 
     assert streamed == "hello"
     assert client.asked == [RETIRED, PRIMARY]
@@ -119,10 +119,10 @@ def test_non_404_errors_are_not_masked(monkeypatch):
         raise _OtherError("401 Unauthorized: invalid api key")
 
     monkeypatch.setattr(client.chat.completions, "create", auth_failure)
-    monkeypatch.setattr(llm, "get_client", lambda: client)
+    monkeypatch.setattr(llm, "get_client", lambda surface: client)
 
     with pytest.raises(llm.AgentError) as error:
-        llm.complete("sys", "user", model="whatever")
+        llm.complete("sys", "user", surface="studio", model="whatever")
 
     # An auth problem must not silently swap models (or hammer the chain).
     assert client.asked == ["whatever"]
@@ -131,10 +131,10 @@ def test_non_404_errors_are_not_masked(monkeypatch):
 
 def test_every_candidate_gone_reports_the_provider_error(monkeypatch):
     client = FakeClient({RETIRED, PRIMARY, "nvidia/nemotron-3.5-lightning-30b-a3b"})
-    monkeypatch.setattr(llm, "get_client", lambda: client)
+    monkeypatch.setattr(llm, "get_client", lambda surface: client)
 
     with pytest.raises(llm.AgentError) as error:
-        llm.complete("sys", "user", model=RETIRED)
+        llm.complete("sys", "user", surface="companion", model=RETIRED)
 
     assert len(client.asked) == len(llm._model_candidates(RETIRED))
     assert "LLM provider error" in str(error.value)

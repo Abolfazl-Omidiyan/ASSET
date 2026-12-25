@@ -62,7 +62,7 @@ def test_complete_json_retries_unparseable_output_without_thinking() -> None:
     with patch("app.agents.llm.complete", side_effect=fake_complete), patch(
         "app.agents.llm.time.sleep"
     ):
-        result = complete_json("system", "user", max_tokens=2000, retries=1)
+        result = complete_json("system", "user", surface="studio", max_tokens=2000, retries=1)
 
     assert result.raw_ok is True
     assert len(result.data["questions"]) == 1
@@ -77,7 +77,7 @@ def test_complete_json_returns_last_unparseable_result_after_retries() -> None:
     with patch("app.agents.llm.complete", side_effect=fake_complete), patch(
         "app.agents.llm.time.sleep"
     ):
-        result = complete_json("system", "user", retries=1)
+        result = complete_json("system", "user", surface="studio", retries=1)
 
     # Callers (planner/analyzer) rely on this to fall back deterministically.
     assert result.raw_ok is False

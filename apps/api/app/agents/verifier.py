@@ -119,7 +119,7 @@ def _llm_review(payload: AgentPayload) -> list[VerificationIssue]:
 
     user = json.dumps(payload.model_dump(), ensure_ascii=False)[:6000]
     try:
-        result = complete_json(system, user, temperature=0.0, max_tokens=600, retries=0)
+        result = complete_json(system, user, surface="studio", temperature=0.0, max_tokens=600, retries=0)
     except Exception:
         return []
     raw_issues = result.data.get("issues")

@@ -92,7 +92,7 @@ def generate(
     if extra_guidance:
         user_prompt += f"\nA previous attempt was rejected. Fix these issues: {extra_guidance}\n"
 
-    result = complete_json(_SYSTEM, user_prompt, temperature=0.6, max_tokens=2000)
+    result = complete_json(_SYSTEM, user_prompt, surface="studio", temperature=0.6, max_tokens=2000)
     payload = normalize_agent_payload(result.data)
 
     # Backfill a title/skill if the model omitted them.
