@@ -48,6 +48,7 @@ vi.mock("@/lib/api", () => {
         activeJob: vi.fn().mockResolvedValue(null),
         streamJob: vi.fn(),
         versions: vi.fn().mockResolvedValue([]),
+        gamesCatalogue: vi.fn().mockResolvedValue({ games: [] }),
       },
       content: { get: vi.fn(), publish: vi.fn(), getShare: vi.fn() },
     },

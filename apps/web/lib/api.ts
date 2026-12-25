@@ -361,6 +361,18 @@ export interface StudioAppPublication {
   url?: string;
 }
 
+export interface StudioCatalogueGame {
+  id: string;
+  name: string;
+  category: string;
+  skill: string;
+  mechanic: string;
+  renderer: string;
+  evaluation: string;
+  learner_input: string;
+  implementation_status: string;
+}
+
 export interface StudioAppPublicInfo {
   project_id: number;
   title: string;
@@ -1361,6 +1373,9 @@ export const api = {
       return request<StudioAppPublication>(`${API}/studio/projects/${projectId}/app/unpublish`, {
         method: "POST",
       });
+    },
+    gamesCatalogue(): Promise<{ games: StudioCatalogueGame[] }> {
+      return request<{ games: StudioCatalogueGame[] }>(`${API}/studio/games/catalogue`);
     },
     publicAppInfo(shareToken: string): Promise<StudioAppPublicInfo> {
       return request<StudioAppPublicInfo>(

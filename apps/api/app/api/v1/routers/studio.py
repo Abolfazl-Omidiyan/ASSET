@@ -19,8 +19,8 @@ from app.schemas.chat import ChatMessageOut
 from app.schemas.studio import (
     StudioAppAttemptSubmit,
     StudioAppFileOut,
-    StudioAppSourceEditRequest,
     StudioAppGradedAttemptSubmit,
+    StudioAppSourceEditRequest,
     StudioAppVersionOut,
     StudioJobEventOut,
     StudioJobOut,
@@ -610,6 +610,14 @@ def download_builder_bundle(
     if data is None:
         raise _HTTPException(status_code=404, detail="Bundle not found")
     return _Response(content=data, media_type="application/gzip")
+
+
+@router.get("/games/catalogue")
+def list_games_catalogue(user: User = Depends(get_current_user)):
+    """Authenticated catalogue listing for the Studio game picker (T2-C/Batch 1)."""
+    from app.games.catalogue import catalogue_payload
+
+    return {"games": catalogue_payload()}
 
 
 @router.post("/projects/{project_id}/stream")
