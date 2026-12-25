@@ -27,6 +27,7 @@ python-jose[cryptography]==3.3.0
 
 # --- LLM provider (OpenAI-compatible) ---
 openai>=1.30
+pydantic-ai==2.84.0
 
 # --- Misc ---
 cryptography==42.0.5

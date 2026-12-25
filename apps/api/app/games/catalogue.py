@@ -127,11 +127,11 @@ GAME_CATALOGUE: tuple[GameCatalogueEntry, ...] = (
     _e("reading.reading_comprehension_quiz", "Reading Comprehension Quiz", "reading", "Reading", "choice", "exact_choice", "choice", learner_input="answer comprehension MCQs", media_required=("passage",), implementation_status="implemented"),
     _e("reading.find_the_evidence", "Find the Evidence", "reading", "Reading", "span_selection", "span_key", "span_selection", learner_input="select the supporting span", media_required=("passage",)),
     _e("reading.inference_challenge", "Inference Challenge", "reading", "Reading", "text_entry", "rubric_planned", "text_entry", learner_input="explain an inference", media_required=("passage",), rubric_reference="rubric.reading.inference"),
-    _e("reading.main_idea_challenge", "Main Idea Challenge", "reading", "Reading", "choice", "exact_choice", "choice", learner_input="identify the main idea", media_required=("passage",)),
+    _e("reading.main_idea_challenge", "Main Idea Challenge", "reading", "Reading", "choice", "exact_choice", "choice", learner_input="identify the main idea", media_required=("passage",), implementation_status="implemented"),
     _e("reading.skimming_challenge", "Skimming Challenge", "reading", "Reading", "choice", "exact_choice", "choice", learner_input="answer a timed gist question", wrappers=("timed",), media_required=("passage",)),
-    _e("reading.scanning_challenge", "Scanning Challenge", "reading", "Reading", "text_entry", "normalized_text", "text_entry", learner_input="find specific information", media_required=("passage",)),
-    _e("reading.headline_matching", "Headline Matching", "reading", "Reading", "matching", "exact_matching", "matching", learner_input="match headlines to texts", media_required=("passage",)),
-    _e("reading.missing_sentence", "Missing Sentence", "reading", "Reading", "choice", "exact_choice", "choice", learner_input="choose the missing sentence", media_required=("passage",)),
+    _e("reading.scanning_challenge", "Scanning Challenge", "reading", "Reading", "text_entry", "normalized_text", "text_entry", learner_input="find specific information", media_required=("passage",), implementation_status="implemented"),
+    _e("reading.headline_matching", "Headline Matching", "reading", "Reading", "matching", "exact_matching", "matching", learner_input="match headlines to texts", media_required=("passage",), implementation_status="implemented"),
+    _e("reading.missing_sentence", "Missing Sentence", "reading", "Reading", "choice", "exact_choice", "choice", learner_input="choose the missing sentence", media_required=("passage",), implementation_status="implemented"),
 
     # --- Speaking and Pronunciation (10) ---
     _e("speaking.pronunciation_challenge", "Pronunciation Challenge", "speaking", "Speaking & Pronunciation", "speech", "speech_transcript", "speech", learner_input="read the target aloud", devices=("microphone", "speech_recognition")),

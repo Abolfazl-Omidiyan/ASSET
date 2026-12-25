@@ -116,10 +116,14 @@ def test_catalogue_is_complete_and_valid():
         "integrated.mystery_word",
         "integrated.emoji_vocabulary_quiz",
         "integrated.dialogue_ordering",
+        "reading.main_idea_challenge",
+        "reading.scanning_challenge",
+        "reading.headline_matching",
+        "reading.missing_sentence",
     }
     assert sum(
         entry.implementation_status == "planned" for entry in GAME_CATALOGUE
-    ) == 54
+    ) == 50
 
 
 def test_classification_game_remains_deferred():

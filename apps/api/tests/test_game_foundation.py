@@ -124,10 +124,10 @@ def test_catalogue_has_80_unique_namespaced_games():
     assert all(entry.category in category_counts() for entry in GAME_CATALOGUE)
     assert sum(
         entry.implementation_status == "implemented" for entry in GAME_CATALOGUE
-    ) == 26
+    ) == 30
     assert sum(
         entry.implementation_status == "planned" for entry in GAME_CATALOGUE
-    ) == 54
+    ) == 50
     assert category_counts() == {
         "vocabulary": 15,
         "grammar": 15,

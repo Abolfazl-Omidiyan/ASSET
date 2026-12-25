@@ -39,11 +39,20 @@ _EXISTING_MECHANICS = {"choice", "text_entry", "ordering", "matching"}
 _DETERMINISTIC_EVALS = {"exact_choice", "normalized_text", "accepted_set", "exact_order", "exact_matching"}
 
 
+BATCH1B_IDS = {
+    "reading.main_idea_challenge",
+    "reading.scanning_challenge",
+    "reading.headline_matching",
+    "reading.missing_sentence",
+}
+
+
 def test_catalogue_invariants_and_batch1_activation():
     validate_catalogue()
     implemented = {e.id for e in GAME_CATALOGUE if e.implementation_status == "implemented"}
     assert BATCH1_IDS <= implemented
-    assert len(implemented) == 26
+    assert BATCH1B_IDS <= implemented
+    assert len(implemented) == 30
     for e in GAME_CATALOGUE:
         if e.implementation_status != "implemented":
             continue
@@ -105,6 +114,60 @@ def _representative_artifacts():
         }],
     }
     return scramble, builder
+
+
+def test_batch1b_reading_games_parse_project_and_grade():
+    # Inline-passage policy: passage lives in prompt text (no external asset);
+    # learner projection must not carry evaluation keys; grading via existing
+    # evaluators scores exact matches.
+    import json as _json
+
+    passage = (
+        "Lisbon is a bright city by the sea. Many visitors come for the "
+        "old streets, the food, and the music called fado."
+    )
+    headline = {
+        "type": "game", "schema_version": 2,
+        "game_type": "reading.headline_matching", "category": "reading",
+        "skill": "Reading", "title": "Headline Matching",
+        "instructions": "Match each headline with its text.",
+        "rounds": [{
+            "mechanic": "matching",
+            "prompt": passage,
+            "interaction": {
+                "left_items": [{"id": "h1", "text": "A City by the Sea"}],
+                "right_items": [{"id": "t1", "text": passage}],
+            },
+            "evaluation": {"correct_matches": {"h1": "t1"}, "points": 3},
+        }],
+    }
+    scanning = {
+        "type": "game", "schema_version": 2,
+        "game_type": "reading.scanning_challenge", "category": "reading",
+        "skill": "Reading", "title": "Scanning Challenge",
+        "instructions": passage,
+        "rounds": [{
+            "mechanic": "text_entry",
+            "prompt": "Which city is described in the passage?",
+            "interaction": {"placeholder": "your answer", "max_length": 50},
+            "evaluation": {"accepted_answers": ["Lisbon"], "points": 2},
+        }],
+    }
+    for artifact, correct, wrong, points in (
+        (headline, {"h1": "t1"}, {"h1": "nope"}, 3),
+        (scanning, "Lisbon", "Porto", 2),
+    ):
+        parsed = parse_game_artifact(artifact)
+        assert parsed.typed is not None
+        safe = learner_safe_artifact(artifact, "game")
+        assert "evaluation" not in _json.dumps(safe)
+        assert "correct_matches" not in _json.dumps(safe)
+        loaded = LoadedGameRound(
+            round_index=0, total_rounds=1,
+            typed_round=parsed.typed.rounds[0], game_type=parsed.typed.game_type,
+        )
+        assert evaluate_answer(loaded, correct).points_awarded == points
+        assert evaluate_answer(loaded, wrong).is_correct is False
 
 
 def test_representative_games_parse_project_and_grade():
