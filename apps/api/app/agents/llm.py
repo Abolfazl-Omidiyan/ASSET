@@ -183,22 +183,60 @@ def provider_error_code(exc: BaseException) -> str | None:
     return None
 
 
+# Hard cap on any single Retry-After sleep: a hostile/buggy provider header
+# must never stall a request for minutes, and the turn deadline clamps
+# further when one is bound.
+_RETRY_AFTER_CAP_S = 60.0
+
+
+def _parse_retry_after(raw: object) -> float | None:
+    """Parse a Retry-After value: delta-seconds or an HTTP-date."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        pass
+    try:
+        from datetime import datetime, timezone
+        from email.utils import parsedate_to_datetime
+
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    delta = (when - datetime.now(timezone.utc)).total_seconds()
+    return max(0.0, delta)
+
+
 def _retry_after_seconds(exc: BaseException | None) -> float | None:
-    """The provider's Retry-After hint (seconds), when it sent one."""
+    """The provider's Retry-After hint (seconds), when it sent one.
+
+    Looks at ``response.headers`` and, for SDK errors that expose headers
+    directly, ``exc.headers`` across the whole cause chain. Pure parsing:
+    no credential or surface is involved, and nothing is retried here.
+    """
     if exc is None:
         return None
     for current in _chain(exc):
-        response = getattr(current, "response", None)
-        headers = getattr(response, "headers", None)
+        headers = getattr(getattr(current, "response", None), "headers", None)
+        if not headers:
+            headers = getattr(current, "headers", None)
         if not headers:
             continue
-        raw = headers.get("Retry-After") or headers.get("retry-after")
+        try:
+            raw = headers.get("Retry-After") or headers.get("retry-after")
+        except AttributeError:
+            continue
         if raw is None:
             continue
-        try:
-            return max(0.0, float(raw))
-        except (TypeError, ValueError):
-            return None
+        return _parse_retry_after(raw)
     return None
 
 
@@ -480,7 +518,7 @@ def complete_json(
             if retry_after is not None:
                 # Honor the provider's own backoff hint, bounded so a bad
                 # header cannot stall the request for minutes.
-                delay = max(delay, min(retry_after, 60.0))
+                delay = max(delay, min(retry_after, _RETRY_AFTER_CAP_S))
             control = current_turn_control()
             remaining = control.remaining() if control is not None else None
             if remaining is not None:
