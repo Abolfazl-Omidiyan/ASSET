@@ -47,7 +47,7 @@ def test_permanent_provider_error_is_not_retried(monkeypatch):
     monkeypatch.setattr(llm.time, "sleep", lambda s: sleeps.append(s))
 
     with pytest.raises(llm.AgentError):
-        llm.complete_json("system", "user")
+        llm.complete_json("system", "user", surface="companion")
     assert len(calls) == 1
     assert sleeps == []
 
@@ -65,7 +65,7 @@ def test_transient_provider_error_is_retried_then_succeeds(monkeypatch):
     monkeypatch.setattr(llm, "complete", fake_complete)
     monkeypatch.setattr(llm.time, "sleep", lambda s: sleeps.append(s))
 
-    result = llm.complete_json("system", "user")
+    result = llm.complete_json("system", "user", surface="companion")
     assert result.data == {"ok": True}
     assert result.attempts == 2
     assert len(calls) == 2
@@ -101,7 +101,7 @@ def test_provider_retry_after_header_is_honored(monkeypatch):
     monkeypatch.setattr(llm, "complete", fake_complete)
     monkeypatch.setattr(llm.time, "sleep", lambda s: sleeps.append(s))
 
-    result = llm.complete_json("system", "user")
+    result = llm.complete_json("system", "user", surface="companion")
     assert result.data == {"ok": True}
     assert sleeps and sleeps[0] >= 7.0  # provider hint beats the tiny backoff
 
@@ -131,7 +131,7 @@ def test_unparseable_output_retries_with_thinking_disabled(monkeypatch):
     monkeypatch.setattr(llm.time, "sleep", lambda s: None)
     monkeypatch.setattr(settings, "agent_max_retries", 1)
 
-    result = llm.complete_json("system", "user")
+    result = llm.complete_json("system", "user", surface="companion")
     assert result.data == {"fixed": True}
     assert seen == [False, True]
 
@@ -145,7 +145,7 @@ def test_exhausted_transient_retries_raise(monkeypatch):
     monkeypatch.setattr(settings, "agent_max_retries", 1)
 
     with pytest.raises(llm.AgentError):
-        llm.complete_json("system", "user")
+        llm.complete_json("system", "user", surface="companion")
 
 
 # --- Context management -------------------------------------------------------

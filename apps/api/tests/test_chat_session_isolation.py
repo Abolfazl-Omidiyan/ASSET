@@ -128,7 +128,7 @@ def test_complete_json_stops_when_turn_cancelled(monkeypatch):
     llm.bind_turn_control(control)
     try:
         with pytest.raises(llm.AgentError, match="cancelled"):
-            llm.complete_json("system", "user")
+            llm.complete_json("system", "user", surface="companion")
     finally:
         llm.bind_turn_control(None)
     assert called == []
@@ -159,7 +159,7 @@ def test_complete_json_respects_remaining_deadline(monkeypatch):
     llm.bind_turn_control(control)
     try:
         with pytest.raises(llm.AgentError):
-            llm.complete_json("system", "user")
+            llm.complete_json("system", "user", surface="companion")
     finally:
         llm.bind_turn_control(None)
     # The retry sleep is clamped to the remaining deadline and no further

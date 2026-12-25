@@ -122,6 +122,7 @@ def judge_word_order(
         result = complete_json(
             _SYSTEM,
             json.dumps(payload, ensure_ascii=False),
+            surface="companion",
             temperature=0.0,
             max_tokens=settings.word_order_judge_max_tokens,
             model=settings.tutor_model,

@@ -81,7 +81,7 @@ def send_message(
 ) -> TutorReply:
     """Persist the user's turn, run the tutor agent, persist and return the reply."""
     chat_service.reject_studio_session(db, payload.session_id)
-    observability.check_ceiling(db, current_user.id)
+    observability.check_ceiling(db, current_user.id, surface="companion")
 
     verdict = moderation.check(payload.text)
     if verdict.flagged:
@@ -358,12 +358,13 @@ def stream_message(
     structured path and emit a single ``quiz`` event (so answers stay server-side).
     """
     chat_service.reject_studio_session(db, payload.session_id)
-    if not is_configured():
+    if not is_configured("companion"):
         raise AgentNotConfigured(
-            "No AI_API_KEY configured. Add it to apps/api/.env to enable agent generation."
+            "No API key configured for the companion surface. Add "
+            "COMPANION_AI_API_KEY (or the legacy AI_API_KEY) to enable agent generation."
         )
 
-    observability.check_ceiling(db, current_user.id)
+    observability.check_ceiling(db, current_user.id, surface="companion")
     verdict = moderation.check(payload.text)
     if verdict.flagged:
         raise HTTPException(status_code=400, detail=verdict.reason)

@@ -30,6 +30,7 @@ from app.services import (
     content_service,
     edit_service,
     listening_service,
+    observability,
     publication_snapshot,
     version_service,
     video_service,
@@ -406,6 +407,9 @@ def _initial_generation(
         module_type=module_type,
         game_type=game_type,
         item_count=state.item_count,
+        on_step=observability.step_recorder(
+            db, user_id=project.owner_id, flow="studio", surface="studio"
+        ),
     )
     content_verdict = moderation.check_agent_payload(outcome.payload)
     if content_verdict.flagged:
@@ -597,6 +601,9 @@ def _regenerate(
         module_type=module_type,
         game_type=game_type,
         item_count=state.item_count,
+        on_step=observability.step_recorder(
+            db, user_id=project.owner_id, flow="studio", surface="studio"
+        ),
     )
     content_verdict = moderation.check_agent_payload(outcome.payload)
     if content_verdict.flagged:

@@ -24,27 +24,63 @@ def _utcday_start() -> datetime:
     return datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
 
 
-def usage_today(db: Session, user_id: int) -> int:
-    return (
-        db.scalar(
-            select(func.count())
-            .select_from(AgentRun)
-            .where(
-                AgentRun.user_id == user_id,
-                AgentRun.billable == 1,
-                AgentRun.created_at >= _utcday_start(),
-            )
+# AgentRun.flow values owned by each LLM surface. Companion chat records
+# flow="tutor"; Studio generation records flow="studio" (see
+# studio_generation_service). "chat" is a historical alias for tutor runs.
+SURFACE_FLOWS: dict[str, tuple[str, ...]] = {
+    "companion": ("tutor", "chat"),
+    "studio": ("studio",),
+}
+
+
+def _surface_flows(surface: str | None) -> tuple[str, ...] | None:
+    if surface is None:
+        return None
+    if surface not in SURFACE_FLOWS:
+        raise ValueError(f"Unknown LLM surface {surface!r}.")
+    return SURFACE_FLOWS[surface]
+
+
+def _ceiling_for(surface: str | None) -> int:
+    """Per-surface ceiling, falling back to the legacy shared ceiling."""
+    if surface == "studio" and settings.studio_max_daily_agent_calls > 0:
+        return settings.studio_max_daily_agent_calls
+    if surface == "companion" and settings.companion_max_daily_agent_calls > 0:
+        return settings.companion_max_daily_agent_calls
+    return settings.max_daily_agent_calls
+
+
+def usage_today(db: Session, user_id: int, surface: str | None = None) -> int:
+    """Billable model requests today for a user, optionally per surface."""
+    flows = _surface_flows(surface)
+    stmt = (
+        select(func.count())
+        .select_from(AgentRun)
+        .where(
+            AgentRun.user_id == user_id,
+            AgentRun.billable == 1,
+            AgentRun.created_at >= _utcday_start(),
         )
-        or 0
     )
+    if flows is not None:
+        stmt = stmt.where(AgentRun.flow.in_(flows))
+    return db.scalar(stmt) or 0
 
 
-def check_ceiling(db: Session, user_id: int) -> None:
-    """Raise 429 when the user has exhausted today's LLM-call budget."""
-    limit = settings.max_daily_agent_calls
+def check_ceiling(
+    db: Session, user_id: int, surface: str | None = None
+) -> None:
+    """Raise 429 when today's budget for ``surface`` (or overall) is spent.
+
+    With ``surface`` given, only that surface's recorded usage counts and
+    only its ceiling applies — exhausting Companion never blocks Studio
+    and vice versa. Without it, legacy shared-ceiling behaviour is kept.
+    """
+    _surface_flows(surface)  # validate surface eagerly
+    limit = _ceiling_for(surface)
     if limit <= 0:
         return
-    if usage_today(db, user_id) >= limit:
+    if usage_today(db, user_id, surface=surface) >= limit:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Daily AI generation limit reached. Please try again tomorrow.",
@@ -89,9 +125,19 @@ def record_run(
 
 
 def step_recorder(
-    db: Session, *, user_id: int | None, flow: str, module_id: int | None = None
+    db: Session,
+    *,
+    user_id: int | None,
+    flow: str,
+    module_id: int | None = None,
+    surface: str | None = None,
 ):
-    """Return an ``on_step`` callback bound to a DB session."""
+    """Return an ``on_step`` callback bound to a DB session.
+
+    Each emitted step becomes one AgentRun row, so a Studio pipeline turn
+    (plan/generate/verify) records one row per model-requesting step.
+    """
+    _surface_flows(surface)
 
     def _record(step: dict[str, Any]) -> None:
         record_run(
@@ -106,6 +152,7 @@ def step_recorder(
             completion_tokens=int(step.get("completion_tokens", 0) or 0),
             module_id=module_id,
             billable=bool(step.get("billable", True)),
+            detail={"surface": surface} if surface else None,
         )
 
     return _record

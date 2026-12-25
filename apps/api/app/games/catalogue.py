@@ -77,17 +77,17 @@ def _e(
 GAME_CATALOGUE: tuple[GameCatalogueEntry, ...] = (
     # --- Vocabulary (15) ---
     _e("vocab.word_matching", "Word Matching", "vocabulary", "Vocabulary", "matching", "exact_matching", "matching", learner_input="select word-meaning pairs", implementation_status="implemented"),
-    _e("vocab.word_scramble", "Word Scramble", "vocabulary", "Vocabulary", "text_entry", "normalized_text", "text_entry", learner_input="type the unscrambled word"),
+    _e("vocab.word_scramble", "Word Scramble", "vocabulary", "Vocabulary", "text_entry", "normalized_text", "text_entry", learner_input="type the unscrambled word", implementation_status="implemented"),
     _e("vocab.missing_letters", "Missing Letters", "vocabulary", "Vocabulary", "cloze", "normalized_text", "text_entry", learner_input="complete the missing letters"),
     _e("vocab.picture_quiz", "Picture Quiz", "vocabulary", "Vocabulary", "choice", "exact_choice", "choice", learner_input="choose the word for the image", media_required=("image",)),
-    _e("vocab.word_association", "Word Association", "vocabulary", "Vocabulary", "text_entry", "accepted_set", "text_entry", learner_input="list associated words"),
+    _e("vocab.word_association", "Word Association", "vocabulary", "Vocabulary", "text_entry", "accepted_set", "text_entry", learner_input="list associated words", implementation_status="implemented"),
     _e("vocab.odd_one_out", "Odd One Out", "vocabulary", "Vocabulary", "choice", "exact_choice", "choice", learner_input="choose the unrelated item", implementation_status="implemented"),
     _e("vocab.synonym_challenge", "Synonym Challenge", "vocabulary", "Vocabulary", "choice", "exact_choice", "choice", learner_input="choose a synonym", implementation_status="implemented"),
     _e("vocab.antonym_challenge", "Antonym Challenge", "vocabulary", "Vocabulary", "choice", "exact_choice", "choice", learner_input="choose an antonym", implementation_status="implemented"),
     _e("vocab.vocabulary_race", "Vocabulary Race", "vocabulary", "Vocabulary", "choice", "exact_choice", "choice", learner_input="answer rapid vocabulary items", composition=("text_entry",), wrappers=("timed",)),
     _e("vocab.word_classification", "Word Classification", "vocabulary", "Vocabulary", "classification", "exact_matching", "classification", learner_input="group words into categories"),
-    _e("vocab.word_formation", "Word Formation", "vocabulary", "Vocabulary", "text_entry", "accepted_set", "text_entry", learner_input="type the derived word"),
-    _e("vocab.guess_the_word", "Guess the Word", "vocabulary", "Vocabulary", "text_entry", "normalized_text", "text_entry", learner_input="guess from clues or letters"),
+    _e("vocab.word_formation", "Word Formation", "vocabulary", "Vocabulary", "text_entry", "accepted_set", "text_entry", learner_input="type the derived word", implementation_status="implemented"),
+    _e("vocab.guess_the_word", "Guess the Word", "vocabulary", "Vocabulary", "text_entry", "normalized_text", "text_entry", learner_input="guess from clues or letters", implementation_status="implemented"),
     _e("vocab.crossword_puzzle", "Crossword Puzzle", "vocabulary", "Vocabulary", "grid", "grid_state", "grid", learner_input="enter letters in the grid"),
     _e("vocab.word_search", "Word Search", "vocabulary", "Vocabulary", "grid", "grid_state", "grid", learner_input="select hidden words"),
     _e("vocab.hangman", "Hangman", "vocabulary", "Vocabulary", "letter_state", "stateful_key", "hangman", learner_input="guess letters"),
@@ -96,18 +96,18 @@ GAME_CATALOGUE: tuple[GameCatalogueEntry, ...] = (
     _e("grammar.sentence_builder", "Sentence Builder", "grammar", "Grammar", "ordering", "exact_order", "ordering", learner_input="arrange word tokens", implementation_status="implemented"),
     _e("grammar.fill_in_the_blanks", "Fill in the Blanks", "grammar", "Grammar", "text_entry", "normalized_text", "text_entry", learner_input="type the missing word", implementation_status="implemented"),
     _e("grammar.grammar_detective", "Grammar Detective", "grammar", "Grammar", "span_selection", "span_key", "span_selection", learner_input="select the erroneous span"),
-    _e("grammar.tense_challenge", "Tense Challenge", "grammar", "Grammar", "choice", "exact_choice", "choice", learner_input="identify the tense"),
+    _e("grammar.tense_challenge", "Tense Challenge", "grammar", "Grammar", "choice", "exact_choice", "choice", learner_input="identify the tense", implementation_status="implemented"),
     _e("grammar.true_or_false", "True or False", "grammar", "Grammar", "choice", "exact_choice", "choice", learner_input="judge the sentence", implementation_status="implemented"),
-    _e("grammar.sentence_transformation", "Sentence Transformation", "grammar", "Grammar", "text_entry", "accepted_set", "text_entry", learner_input="rewrite the sentence"),
-    _e("grammar.error_correction", "Error Correction", "grammar", "Grammar", "text_entry", "accepted_set", "text_entry", learner_input="correct the sentence"),
-    _e("grammar.question_builder", "Question Builder", "grammar", "Grammar", "ordering", "exact_order", "ordering", learner_input="build a question"),
+    _e("grammar.sentence_transformation", "Sentence Transformation", "grammar", "Grammar", "text_entry", "accepted_set", "text_entry", learner_input="rewrite the sentence", implementation_status="implemented"),
+    _e("grammar.error_correction", "Error Correction", "grammar", "Grammar", "text_entry", "accepted_set", "text_entry", learner_input="correct the sentence", implementation_status="implemented"),
+    _e("grammar.question_builder", "Question Builder", "grammar", "Grammar", "ordering", "exact_order", "ordering", learner_input="build a question", implementation_status="implemented"),
     _e("grammar.preposition_challenge", "Preposition Challenge", "grammar", "Grammar", "choice", "exact_choice", "choice", learner_input="choose the preposition", implementation_status="implemented"),
     _e("grammar.article_challenge", "Article Challenge", "grammar", "Grammar", "choice", "exact_choice", "choice", learner_input="choose the article", implementation_status="implemented"),
-    _e("grammar.verb_conjugation", "Verb Conjugation", "grammar", "Grammar", "text_entry", "accepted_set", "text_entry", learner_input="type the conjugated form"),
-    _e("grammar.conditional_challenge", "Conditional Challenge", "grammar", "Grammar", "text_entry", "accepted_set", "text_entry", learner_input="transform the conditional"),
-    _e("grammar.passive_voice_challenge", "Passive Voice Challenge", "grammar", "Grammar", "text_entry", "accepted_set", "text_entry", learner_input="transform active and passive"),
+    _e("grammar.verb_conjugation", "Verb Conjugation", "grammar", "Grammar", "text_entry", "accepted_set", "text_entry", learner_input="type the conjugated form", implementation_status="implemented"),
+    _e("grammar.conditional_challenge", "Conditional Challenge", "grammar", "Grammar", "text_entry", "accepted_set", "text_entry", learner_input="transform the conditional", implementation_status="implemented"),
+    _e("grammar.passive_voice_challenge", "Passive Voice Challenge", "grammar", "Grammar", "text_entry", "accepted_set", "text_entry", learner_input="transform active and passive", implementation_status="implemented"),
     _e("grammar.sentence_completion", "Sentence Completion", "grammar", "Grammar", "cloze", "normalized_text", "text_entry", learner_input="complete the sentence"),
-    _e("grammar.grammar_quiz", "Grammar Quiz", "grammar", "Grammar", "choice", "exact_choice", "choice", learner_input="answer grammar MCQs"),
+    _e("grammar.grammar_quiz", "Grammar Quiz", "grammar", "Grammar", "choice", "exact_choice", "choice", learner_input="answer grammar MCQs", implementation_status="implemented"),
 
     # --- Listening (10) ---
     _e("listening.listen_and_choose", "Listen and Choose", "listening", "Listening", "choice", "exact_choice", "choice", learner_input="choose after listening", media_required=("audio", "transcript"), devices=("audio_playback",)),
@@ -127,11 +127,11 @@ GAME_CATALOGUE: tuple[GameCatalogueEntry, ...] = (
     _e("reading.reading_comprehension_quiz", "Reading Comprehension Quiz", "reading", "Reading", "choice", "exact_choice", "choice", learner_input="answer comprehension MCQs", media_required=("passage",), implementation_status="implemented"),
     _e("reading.find_the_evidence", "Find the Evidence", "reading", "Reading", "span_selection", "span_key", "span_selection", learner_input="select the supporting span", media_required=("passage",)),
     _e("reading.inference_challenge", "Inference Challenge", "reading", "Reading", "text_entry", "rubric_planned", "text_entry", learner_input="explain an inference", media_required=("passage",), rubric_reference="rubric.reading.inference"),
-    _e("reading.main_idea_challenge", "Main Idea Challenge", "reading", "Reading", "choice", "exact_choice", "choice", learner_input="identify the main idea", media_required=("passage",)),
+    _e("reading.main_idea_challenge", "Main Idea Challenge", "reading", "Reading", "choice", "exact_choice", "choice", learner_input="identify the main idea", media_required=("passage",), implementation_status="implemented"),
     _e("reading.skimming_challenge", "Skimming Challenge", "reading", "Reading", "choice", "exact_choice", "choice", learner_input="answer a timed gist question", wrappers=("timed",), media_required=("passage",)),
-    _e("reading.scanning_challenge", "Scanning Challenge", "reading", "Reading", "text_entry", "normalized_text", "text_entry", learner_input="find specific information", media_required=("passage",)),
-    _e("reading.headline_matching", "Headline Matching", "reading", "Reading", "matching", "exact_matching", "matching", learner_input="match headlines to texts", media_required=("passage",)),
-    _e("reading.missing_sentence", "Missing Sentence", "reading", "Reading", "choice", "exact_choice", "choice", learner_input="choose the missing sentence", media_required=("passage",)),
+    _e("reading.scanning_challenge", "Scanning Challenge", "reading", "Reading", "text_entry", "normalized_text", "text_entry", learner_input="find specific information", media_required=("passage",), implementation_status="implemented"),
+    _e("reading.headline_matching", "Headline Matching", "reading", "Reading", "matching", "exact_matching", "matching", learner_input="match headlines to texts", media_required=("passage",), implementation_status="implemented"),
+    _e("reading.missing_sentence", "Missing Sentence", "reading", "Reading", "choice", "exact_choice", "choice", learner_input="choose the missing sentence", media_required=("passage",), implementation_status="implemented"),
 
     # --- Speaking and Pronunciation (10) ---
     _e("speaking.pronunciation_challenge", "Pronunciation Challenge", "speaking", "Speaking & Pronunciation", "speech", "speech_transcript", "speech", learner_input="read the target aloud", devices=("microphone", "speech_recognition")),
@@ -152,7 +152,7 @@ GAME_CATALOGUE: tuple[GameCatalogueEntry, ...] = (
     _e("integrated.spin_the_wheel", "Spin the Wheel", "integrated", "Integrated", "choice", "exact_choice", "wheel", learner_input="spin then answer the selected task", wrappers=("randomizer",)),
     _e("integrated.grammar_boss_battle", "Grammar Boss Battle", "integrated", "Integrated", "choice", "stateful_key", "choice", learner_input="answer to reduce boss HP", composition=("text_entry",), wrappers=("story", "boss")),
     _e("integrated.daily_language_challenge", "Daily Language Challenge", "integrated", "Integrated", "choice", "stateful_key", "choice", learner_input="complete the daily task", composition=("text_entry",), wrappers=("daily",)),
-    _e("integrated.mystery_word", "Mystery Word", "integrated", "Integrated", "text_entry", "normalized_text", "text_entry", learner_input="guess the mystery word"),
+    _e("integrated.mystery_word", "Mystery Word", "integrated", "Integrated", "text_entry", "normalized_text", "text_entry", learner_input="guess the mystery word", implementation_status="implemented"),
     _e("integrated.virtual_scavenger_hunt", "Virtual Scavenger Hunt", "integrated", "Integrated", "matching", "stateful_key", "matching", learner_input="explore and match scene items", composition=("choice",), wrappers=("story",), media_required=("image",)),
     _e("integrated.language_memory_game", "Language Memory Game", "integrated", "Integrated", "memory", "exact_matching", "memory", learner_input="flip and match pairs"),
     _e("integrated.quiz_battle", "Quiz Battle", "integrated", "Integrated", "choice", "multiplayer_key", "choice", learner_input="answer against an opponent", wrappers=("multiplayer",)),
@@ -161,14 +161,33 @@ GAME_CATALOGUE: tuple[GameCatalogueEntry, ...] = (
     _e("integrated.story_completion", "Story Completion", "integrated", "Integrated", "text_entry", "rubric_planned", "text_entry", learner_input="complete the narrative", rubric_reference="rubric.integrated.story_completion"),
     _e("integrated.find_the_mistake", "Find the Mistake", "integrated", "Integrated", "span_selection", "span_key", "span_selection", learner_input="locate the error", composition=("text_entry",)),
     _e("integrated.situation_challenge", "Situation Challenge", "integrated", "Integrated", "choice", "rubric_planned", "choice", learner_input="choose a response in context", composition=("dialogue",), rubric_reference="rubric.integrated.situation"),
-    _e("integrated.emoji_vocabulary_quiz", "Emoji Vocabulary Quiz", "integrated", "Integrated", "choice", "exact_choice", "choice", learner_input="guess the word from emoji"),
-    _e("integrated.dialogue_ordering", "Dialogue Ordering", "integrated", "Integrated", "ordering", "exact_order", "ordering", learner_input="order dialogue turns"),
+    _e("integrated.emoji_vocabulary_quiz", "Emoji Vocabulary Quiz", "integrated", "Integrated", "choice", "exact_choice", "choice", learner_input="guess the word from emoji", implementation_status="implemented"),
+    _e("integrated.dialogue_ordering", "Dialogue Ordering", "integrated", "Integrated", "ordering", "exact_order", "ordering", learner_input="order dialogue turns", implementation_status="implemented"),
     _e("integrated.mystery_story", "Mystery Story", "integrated", "Integrated", "text_entry", "rubric_planned", "text_entry", learner_input="solve the mystery", composition=("choice",), wrappers=("story",), rubric_reference="rubric.integrated.mystery"),
     _e("integrated.timed_challenge", "Timed Challenge", "integrated", "Integrated", "choice", "exact_choice", "choice", learner_input="complete mixed timed tasks", composition=("text_entry", "ordering", "matching"), wrappers=("timed",)),
     _e("integrated.final_boss_quiz", "Final Boss Quiz", "integrated", "Integrated", "choice", "stateful_key", "choice", learner_input="complete the multi-skill final quiz", composition=("text_entry", "ordering", "matching"), wrappers=("boss",)),
 )
 
 CATALOGUE_BY_ID = {entry.id: entry for entry in GAME_CATALOGUE}
+
+
+def catalogue_payload() -> list[dict]:
+    """Teacher/learner-safe catalogue listing (entries are definitions only;
+    they contain no answer material)."""
+    return [
+        {
+            "id": e.id,
+            "name": e.name,
+            "category": e.category,
+            "skill": e.primary_skill,
+            "mechanic": e.base_mechanic,
+            "renderer": e.renderer_id,
+            "evaluation": e.evaluation_strategy_id,
+            "learner_input": e.learner_input,
+            "implementation_status": e.implementation_status,
+        }
+        for e in GAME_CATALOGUE
+    ]
 
 
 def get_game_type(game_type: str) -> GameCatalogueEntry | None:

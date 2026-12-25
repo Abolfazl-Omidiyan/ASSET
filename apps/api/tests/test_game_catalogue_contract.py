@@ -94,17 +94,36 @@ def test_catalogue_is_complete_and_valid():
         "vocab.odd_one_out",
         "vocab.synonym_challenge",
         "vocab.antonym_challenge",
+        "vocab.word_scramble",
+        "vocab.word_association",
+        "vocab.word_formation",
+        "vocab.guess_the_word",
         "grammar.sentence_builder",
         "grammar.fill_in_the_blanks",
         "grammar.true_or_false",
         "grammar.preposition_challenge",
         "grammar.article_challenge",
+        "grammar.tense_challenge",
+        "grammar.sentence_transformation",
+        "grammar.error_correction",
+        "grammar.question_builder",
+        "grammar.verb_conjugation",
+        "grammar.conditional_challenge",
+        "grammar.passive_voice_challenge",
+        "grammar.grammar_quiz",
         "reading.story_sequencing",
         "reading.reading_comprehension_quiz",
+        "integrated.mystery_word",
+        "integrated.emoji_vocabulary_quiz",
+        "integrated.dialogue_ordering",
+        "reading.main_idea_challenge",
+        "reading.scanning_challenge",
+        "reading.headline_matching",
+        "reading.missing_sentence",
     }
     assert sum(
         entry.implementation_status == "planned" for entry in GAME_CATALOGUE
-    ) == 69
+    ) == 50
 
 
 def test_classification_game_remains_deferred():

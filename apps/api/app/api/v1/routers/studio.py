@@ -19,8 +19,8 @@ from app.schemas.chat import ChatMessageOut
 from app.schemas.studio import (
     StudioAppAttemptSubmit,
     StudioAppFileOut,
-    StudioAppSourceEditRequest,
     StudioAppGradedAttemptSubmit,
+    StudioAppSourceEditRequest,
     StudioAppVersionOut,
     StudioJobEventOut,
     StudioJobOut,
@@ -612,6 +612,14 @@ def download_builder_bundle(
     return _Response(content=data, media_type="application/gzip")
 
 
+@router.get("/games/catalogue")
+def list_games_catalogue(user: User = Depends(get_current_user)):
+    """Authenticated catalogue listing for the Studio game picker (T2-C/Batch 1)."""
+    from app.games.catalogue import catalogue_payload
+
+    return {"games": catalogue_payload()}
+
+
 @router.post("/projects/{project_id}/stream")
 def stream_project_message(
     project_id: int,
@@ -627,7 +635,7 @@ def stream_project_message(
     disconnect; the database-backed job continues.
     """
     project = studio_project_service.get_project(db, project_id, user)
-    observability.check_ceiling(db, user.id)
+    observability.check_ceiling(db, user.id, surface="studio")
     job, _created = studio_job_service.create_or_get_job(
         db, project, user, payload.text, payload.idempotency_key
     )

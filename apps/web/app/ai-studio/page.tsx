@@ -20,7 +20,8 @@ import {
   stashPendingPrompt,
 } from "@/components/studio/projectTitle";
 import Button from "@/components/ui/Button";
-import { api, ApiError, type StudioProject } from "@/lib/api";
+import { api, ApiError, type StudioCatalogueGame, type StudioProject } from "@/lib/api";
+import { PLAYABLE_GAMES } from "@/lib/playableGames";
 import { getUser, isAuthenticated } from "@/lib/auth";
 
 export default function AIStudioPage() {
@@ -32,6 +33,19 @@ export default function AIStudioPage() {
   const [submitting, setSubmitting] = useState(false);
   const [creating, setCreating] = useState(false);
   const [submitError, setSubmitError] = useState("");
+  const [catalogueGames, setCatalogueGames] = useState<StudioCatalogueGame[]>(
+    PLAYABLE_GAMES.map((g) => ({
+      id: g.id,
+      name: g.name,
+      category: "",
+      skill: "",
+      mechanic: g.mechanic,
+      renderer: g.mechanic,
+      evaluation: "",
+      learner_input: "",
+      implementation_status: "implemented",
+    })),
+  );
 
   useEffect(() => {
     if (!isAuthenticated()) {
@@ -44,6 +58,14 @@ export default function AIStudioPage() {
       return;
     }
     let active = true;
+    api.studio
+      .gamesCatalogue()
+      .then((data) => {
+        if (active) {
+          setCatalogueGames(data.games.filter((g) => g.implementation_status === "implemented"));
+        }
+      })
+      .catch(() => undefined); // static PLAYABLE_GAMES fallback stays
     api.studio
       .projects()
       .then((rows) => {
@@ -135,6 +157,30 @@ export default function AIStudioPage() {
                 onOpen={openProject}
                 onNewProject={newProject}
               />
+            </div>
+
+            <div className="border-b border-border px-4 py-3">
+              <p className="text-[10px] font-bold uppercase tracking-widest text-brand-ink">
+                Start from a game
+              </p>
+              <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Playable games">
+                {catalogueGames.map((game) => (
+                  <button
+                    key={game.id}
+                    type="button"
+                    className="rounded-full border border-border bg-background px-3 py-1 text-[11px] font-semibold text-foreground hover:border-brand"
+                    onClick={() => {
+                      setDraft(`Create a B1 ${game.name} game for my students.`);
+                      document.getElementById("studio-home-message")?.focus();
+                    }}
+                  >
+                    {game.name}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1.5 text-[10px] text-muted">
+                {catalogueGames.length} playable games · more catalogue titles coming
+              </p>
             </div>
 
             <div className="flex-1" />

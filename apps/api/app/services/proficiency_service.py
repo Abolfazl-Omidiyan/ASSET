@@ -29,7 +29,7 @@ _SYSTEM = (
 
 def generate_test() -> list[dict[str, Any]]:
     """Generate 15 proficiency test questions (5 per level)."""
-    result = complete_json(_SYSTEM, "Generate the proficiency test now.", temperature=0.7, max_tokens=4000)
+    result = complete_json(_SYSTEM, "Generate the proficiency test now.", surface="studio", temperature=0.7, max_tokens=4000)
     if result.data.get("_parse_error"):
         return []
     raw = result.data.get("questions", [])

@@ -11,7 +11,6 @@ setting ``AI_BASE_URL`` / ``AI_MODEL_NAME``.
 
 from __future__ import annotations
 
-import httpx
 import json
 import logging
 import queue
@@ -23,7 +22,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.agents.providers import AgentError, get_client
+import httpx
+
+from app.agents.providers import AgentError, Surface, get_client, resolve_model_name
 from app.core.config import settings
 
 logger = logging.getLogger("asset.agents.llm")
@@ -38,7 +39,9 @@ _JSON_FENCE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```")
 # remembered for the process, so the outage costs exactly one extra call.
 
 _working_model_lock = threading.Lock()
-_working_model: str | None = None
+# Proven-working model per surface: failover memory must never leak a Studio
+# model choice into Companion calls (or vice versa).
+_working_models: dict[str, str | None] = {"studio": None, "companion": None}
 
 
 class _StreamPing:
@@ -64,20 +67,28 @@ class _StreamPing:
 STREAM_PING = _StreamPing()
 
 
-def _model_candidates(requested: str | None, fallbacks: list[str] | None = None) -> list[str]:
-    """Ids to try, most preferred first."""
-    chain: list[str] = [requested or settings.ai_model_name]
+def _model_candidates(
+    requested: str | None,
+    fallbacks: list[str] | None = None,
+    surface: Surface = "companion",
+) -> list[str]:
+    """Ids to try, most preferred first (surface default when unrequested)."""
+    chain: list[str] = [requested or resolve_model_name(surface)]
     for candidate in (fallbacks if fallbacks is not None else settings.ai_model_fallbacks):
         if candidate and candidate not in chain:
             chain.append(candidate)
     return chain
 
 
-def _ordered_candidates(requested: str | None, fallbacks: list[str] | None = None) -> list[str]:
-    """Candidate chain with an already-proven model hoisted to the front."""
+def _ordered_candidates(
+    requested: str | None,
+    fallbacks: list[str] | None = None,
+    surface: Surface = "companion",
+) -> list[str]:
+    """Candidate chain with this surface's proven model hoisted to the front."""
     with _working_model_lock:
-        proven = _working_model
-    chain = _model_candidates(requested, fallbacks=fallbacks)
+        proven = _working_models.get(surface)
+    chain = _model_candidates(requested, fallbacks=fallbacks, surface=surface)
     if proven and proven in chain and proven != chain[0]:
         chain.remove(proven)
         chain.insert(0, proven)
@@ -172,22 +183,60 @@ def provider_error_code(exc: BaseException) -> str | None:
     return None
 
 
+# Hard cap on any single Retry-After sleep: a hostile/buggy provider header
+# must never stall a request for minutes, and the turn deadline clamps
+# further when one is bound.
+_RETRY_AFTER_CAP_S = 60.0
+
+
+def _parse_retry_after(raw: object) -> float | None:
+    """Parse a Retry-After value: delta-seconds or an HTTP-date."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        pass
+    try:
+        from datetime import datetime, timezone
+        from email.utils import parsedate_to_datetime
+
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    delta = (when - datetime.now(timezone.utc)).total_seconds()
+    return max(0.0, delta)
+
+
 def _retry_after_seconds(exc: BaseException | None) -> float | None:
-    """The provider's Retry-After hint (seconds), when it sent one."""
+    """The provider's Retry-After hint (seconds), when it sent one.
+
+    Looks at ``response.headers`` and, for SDK errors that expose headers
+    directly, ``exc.headers`` across the whole cause chain. Pure parsing:
+    no credential or surface is involved, and nothing is retried here.
+    """
     if exc is None:
         return None
     for current in _chain(exc):
-        response = getattr(current, "response", None)
-        headers = getattr(response, "headers", None)
+        headers = getattr(getattr(current, "response", None), "headers", None)
+        if not headers:
+            headers = getattr(current, "headers", None)
         if not headers:
             continue
-        raw = headers.get("Retry-After") or headers.get("retry-after")
+        try:
+            raw = headers.get("Retry-After") or headers.get("retry-after")
+        except AttributeError:
+            continue
         if raw is None:
             continue
-        try:
-            return max(0.0, float(raw))
-        except (TypeError, ValueError):
-            return None
+        return _parse_retry_after(raw)
     return None
 
 
@@ -241,6 +290,7 @@ class LLMResult:
     completion_tokens: int = 0
     attempts: int = 1
     raw_ok: bool = True
+    surface: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -315,17 +365,20 @@ def _messages(
     ]
 
 
-def _chat_completions(client: Any, **kwargs: Any) -> Any:
-    """``chat.completions.create`` with model failover.
+def _chat_completions(client: Any, *, surface: Surface, **kwargs: Any) -> Any:
+    """``chat.completions.create`` with model failover (per surface).
 
     A "model not found" failure moves to the next candidate; anything else
-    (auth, network, quota) propagates untouched. The first working model is
-    remembered for the process so a retired primary costs one extra call, ever.
+    (auth, network, quota — including HTTP 429) propagates untouched on the
+    SAME client/credential: failover never switches surface or credential.
+    The first working model is remembered per surface for the process, so a
+    retired primary costs one extra call, ever.
     """
-    global _working_model
     last: Exception | None = None
     fallbacks = kwargs.pop("fallbacks", None)
-    for candidate in _ordered_candidates(kwargs.get("model"), fallbacks=fallbacks):
+    for candidate in _ordered_candidates(
+        kwargs.get("model"), fallbacks=fallbacks, surface=surface
+    ):
         kwargs["model"] = candidate
         try:
             response = client.chat.completions.create(**kwargs)
@@ -335,11 +388,11 @@ def _chat_completions(client: Any, **kwargs: Any) -> Any:
             last = exc
             logger.warning("model '%s' is gone from the provider (%s); trying the next id", candidate, exc)
             with _working_model_lock:
-                if _working_model == candidate:
-                    _working_model = None
+                if _working_models.get(surface) == candidate:
+                    _working_models[surface] = None
             continue
         with _working_model_lock:
-            _working_model = candidate
+            _working_models[surface] = candidate
         return response
     raise AgentError(f"LLM provider error: {last}") from last
 
@@ -348,6 +401,7 @@ def complete(
     system_prompt: str,
     user_prompt: str,
     *,
+    surface: Surface,
     temperature: float = 0.6,
     max_tokens: int = 1500,
     model: str | None = None,
@@ -355,12 +409,17 @@ def complete(
     images: list[str] | None = None,
     fallbacks: list[str] | None = None,
 ) -> tuple[str, int, int]:
-    """Single chat completion. Returns ``(content, prompt_tokens, completion_tokens)``."""
-    client = get_client()
+    """Single chat completion on ``surface``'s credential.
+
+    Returns ``(content, prompt_tokens, completion_tokens)``. ``surface`` is
+    required so every call site classifies itself explicitly.
+    """
+    client = get_client(surface)
     extra_body = settings.llm_extra_body(disable_thinking=disable_thinking)
     try:
         completion = _chat_completions(
             client,
+            surface=surface,
             model=model,
             messages=_messages(system_prompt, user_prompt, images=images),
             temperature=temperature,
@@ -384,6 +443,7 @@ def complete_json(
     system_prompt: str,
     user_prompt: str,
     *,
+    surface: Surface,
     temperature: float = 0.6,
     max_tokens: int = 1500,
     retries: int | None = None,
@@ -415,6 +475,7 @@ def complete_json(
             content, pt, ct = complete(
                 system_prompt,
                 user_prompt,
+                surface=surface,
                 temperature=temperature,
                 max_tokens=max_tokens,
                 model=model,
@@ -428,6 +489,7 @@ def complete_json(
                 completion_tokens=ct,
                 attempts=attempt,
                 raw_ok=not data.get("_parse_error", False),
+                surface=surface,
             )
             if not last_result.raw_ok:
                 logger.warning(
@@ -456,7 +518,7 @@ def complete_json(
             if retry_after is not None:
                 # Honor the provider's own backoff hint, bounded so a bad
                 # header cannot stall the request for minutes.
-                delay = max(delay, min(retry_after, 60.0))
+                delay = max(delay, min(retry_after, _RETRY_AFTER_CAP_S))
             control = current_turn_control()
             remaining = control.remaining() if control is not None else None
             if remaining is not None:
@@ -478,6 +540,7 @@ def stream(
     system_prompt: str,
     user_prompt: str,
     *,
+    surface: Surface,
     temperature: float = 0.7,
     max_tokens: int | None = None,
     model: str | None = None,
@@ -497,7 +560,7 @@ def stream(
     model queues), the attempt is abandoned with a clean AgentError instead of
     an ever-idling socket.
     """
-    client = get_client()
+    client = get_client(surface)
     extra_body = settings.llm_extra_body(disable_thinking=disable_thinking)
 
     inbox: queue.Queue = queue.Queue()
@@ -510,6 +573,7 @@ def stream(
         try:
             completion_stream = _chat_completions(
                 client,
+                surface=surface,
                 model=model,
                 messages=_messages(system_prompt, user_prompt, images=images),
                 temperature=temperature,

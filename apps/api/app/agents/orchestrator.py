@@ -359,6 +359,7 @@ def tutor_turn(
     result = complete_json(
         system_prompt,
         prompt,
+        surface="companion",
         temperature=0.6,
         max_tokens=(
             settings.lesson_max_tokens
@@ -473,6 +474,7 @@ def stream_tutor_reply(
     yield from _stream(
         system_prompt,
         prompt,
+        surface="companion",
         temperature=0.7,
         model=settings.vision_model if images else settings.tutor_model,
         disable_thinking=True,
@@ -512,6 +514,7 @@ def stream_simple_reply(
     yield from _stream(
         system_prompt,
         prompt,
+        surface="companion",
         temperature=0.6,
         max_tokens=settings.quick_reply_max_tokens,
         model=settings.tutor_model,
@@ -561,6 +564,7 @@ def image_tutor_reply(
         content, pt, ct = _complete(
             system_prompt,
             prompt,
+            surface="companion",
             temperature=0.7,
             max_tokens=settings.stream_max_tokens,
             model=settings.vision_model,
@@ -631,6 +635,9 @@ def build_module(
                 "latency_ms": int((time.perf_counter() - started) * 1000),
                 "prompt_tokens": pt,
                 "completion_tokens": ct,
+                # Plan/generate always issue a model request; verify is
+                # deterministic (not billable) unless the LLM verifier ran.
+                "billable": step != "verify" or (pt + ct) > 0,
             }
         )
 

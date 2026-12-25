@@ -160,6 +160,13 @@ class Settings(BaseSettings):
     ai_base_url: str = "https://api.openai.com/v1"
     ai_api_key: str = ""
     ai_model_name: str = "gpt-4o"
+    # Dual-credential split (additive): per-surface credentials/models. Each
+    # surface falls back ONLY to the legacy shared pair above, never to the
+    # other surface's credential. Empty = inherit legacy behaviour exactly.
+    studio_ai_api_key: str = ""
+    studio_ai_model_name: str = ""
+    companion_ai_api_key: str = ""
+    companion_ai_model_name: str = ""
     # Optional faster model for latency-sensitive tutor chat; empty => ai_model_name.
     ai_tutor_model_name: str = ""
     ai_vision_model_name: str = ""
@@ -195,6 +202,10 @@ class Settings(BaseSettings):
     agent_retry_backoff_s: float = 1.5
     # Per-user, per-UTC-day ceiling on LLM calls (cost protection).
     max_daily_agent_calls: int = 300
+    # Per-surface ceilings (dual-credential architecture). 0 = inherit the
+    # shared max_daily_agent_calls above, preserving legacy behaviour.
+    studio_max_daily_agent_calls: int = 0
+    companion_max_daily_agent_calls: int = 0
     # Local moderation denylist on prompts + generated content.
     enable_moderation: bool = True
     # Off by default to keep generation cheap; the Verifier is deterministic.
@@ -378,8 +389,12 @@ class Settings(BaseSettings):
 
     @property
     def tutor_model(self) -> str:
-        """Model used for the latency-sensitive tutor chat."""
-        return self.ai_tutor_model_name or self.ai_model_name
+        """Model used for the latency-sensitive tutor (Companion) chat."""
+        return (
+            self.ai_tutor_model_name
+            or self.companion_ai_model_name
+            or self.ai_model_name
+        )
 
     @property
     def vision_model(self) -> str:
