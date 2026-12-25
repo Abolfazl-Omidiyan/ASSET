@@ -11,7 +11,6 @@ setting ``AI_BASE_URL`` / ``AI_MODEL_NAME``.
 
 from __future__ import annotations
 
-import httpx
 import json
 import logging
 import queue
@@ -22,6 +21,8 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
+
+import httpx
 
 from app.agents.providers import AgentError, Surface, get_client, resolve_model_name
 from app.core.config import settings
@@ -251,6 +252,7 @@ class LLMResult:
     completion_tokens: int = 0
     attempts: int = 1
     raw_ok: bool = True
+    surface: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -449,6 +451,7 @@ def complete_json(
                 completion_tokens=ct,
                 attempts=attempt,
                 raw_ok=not data.get("_parse_error", False),
+                surface=surface,
             )
             if not last_result.raw_ok:
                 logger.warning(

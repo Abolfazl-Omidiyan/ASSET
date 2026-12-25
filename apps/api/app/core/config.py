@@ -202,6 +202,10 @@ class Settings(BaseSettings):
     agent_retry_backoff_s: float = 1.5
     # Per-user, per-UTC-day ceiling on LLM calls (cost protection).
     max_daily_agent_calls: int = 300
+    # Per-surface ceilings (dual-credential architecture). 0 = inherit the
+    # shared max_daily_agent_calls above, preserving legacy behaviour.
+    studio_max_daily_agent_calls: int = 0
+    companion_max_daily_agent_calls: int = 0
     # Local moderation denylist on prompts + generated content.
     enable_moderation: bool = True
     # Off by default to keep generation cheap; the Verifier is deterministic.

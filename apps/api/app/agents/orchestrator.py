@@ -635,6 +635,9 @@ def build_module(
                 "latency_ms": int((time.perf_counter() - started) * 1000),
                 "prompt_tokens": pt,
                 "completion_tokens": ct,
+                # Plan/generate always issue a model request; verify is
+                # deterministic (not billable) unless the LLM verifier ran.
+                "billable": step != "verify" or (pt + ct) > 0,
             }
         )
 

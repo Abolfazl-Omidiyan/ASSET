@@ -635,7 +635,7 @@ def stream_project_message(
     disconnect; the database-backed job continues.
     """
     project = studio_project_service.get_project(db, project_id, user)
-    observability.check_ceiling(db, user.id)
+    observability.check_ceiling(db, user.id, surface="studio")
     job, _created = studio_job_service.create_or_get_job(
         db, project, user, payload.text, payload.idempotency_key
     )
