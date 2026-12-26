@@ -92,6 +92,10 @@ class Settings(BaseSettings):
     studio_builder_executor: str = "mock"
     # Phase 9C-3: real agent ("llm") vs deterministic stub ("stub", default).
     studio_builder_agent: str = "stub"
+    # Tool-calling transport for the builder agent: "openai" (default, direct
+    # OpenAI-compatible loop) or "pydantic_ai" (PydanticAI typed-tool agent).
+    # Selected once per agent run; never switched mid-run.
+    studio_builder_transport: str = "openai"
     # Phase 9C-3 safety gate: sandbox execution stays DISABLED until the E1
     # live Render verification and E2 provider probe pass (see 9C-2 report).
     studio_builder_sandbox_enabled: bool = False

@@ -719,7 +719,9 @@ def execute_app_job(
     if agent is None and source_edit_files is None and (settings.studio_builder_agent or "stub").strip().lower() == "llm":
         from app.services.builder.agent import BuilderAgent
 
-        agent = BuilderAgent()
+        # Transport ("openai" default | "pydantic_ai") is selected once for
+        # the run from settings; the direct OpenAI loop remains the default.
+        agent = BuilderAgent(transport=settings.studio_builder_transport)
     if source_edit_files is not None:
         pass  # files preset above; validation pipeline below still applies
     elif agent is not None:

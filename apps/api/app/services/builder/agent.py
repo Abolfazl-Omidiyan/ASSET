@@ -11,11 +11,19 @@ plus executor calls — it executes nothing itself.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
+
+from pydantic_ai import RunContext, Tool
+from pydantic_ai.messages import ToolCallPart
+from pydantic_ai.models.wrapper import WrapperModel
+from pydantic_ai.settings import ModelSettings
 
 from app.agents.llm import extract_json
+from app.core.config import settings
 from app.services.builder.types import (
     ERR_BUILDER_UNAVAILABLE,
     BuilderError,
@@ -31,6 +39,10 @@ MAX_STEPS = 8
 MAX_BUILDS = 3
 MAX_MALFORMED = 2
 MAX_TOTAL_TOKENS = 60_000
+
+TRANSPORT_OPENAI = "openai"
+TRANSPORT_PYDANTIC_AI = "pydantic_ai"
+BUILDER_TRANSPORTS = (TRANSPORT_OPENAI, TRANSPORT_PYDANTIC_AI)
 
 _TOOL_DEFS = [
     {"name": "list_files", "description": "List project file paths.", "parameters": {"type": "object", "properties": {}}},
@@ -74,14 +86,101 @@ def _manifest_hash(files: dict[str, str]) -> str:
     return json.dumps(manifest, sort_keys=True)
 
 
+@dataclass
+class _PydanticDeps:
+    """Mutable per-run state handed to typed PydanticAI builder tools.
+
+    Tools execute only through `BuilderAgent._apply_tool`, so protected
+    files, build verification, dependency policy, and the
+    finish-after-successful-build rule are enforced exactly as on the
+    direct transport.
+    """
+
+    files: dict[str, str]
+    state: dict = field(default_factory=dict)
+    steps: int = 0
+    finished: bool = False
+    summary: str = ""
+    # Defense in depth on top of PydanticAI's sequential execution mode:
+    # every tool's mutation of files/state is serialized through this lock.
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+
+def _builder_model_settings() -> ModelSettings:
+    """Provider settings matching the direct transport exactly."""
+    return ModelSettings(
+        temperature=0.3,
+        max_tokens=4000,
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+    )
+
+
+class _BudgetModel(WrapperModel):
+    """Counting wrapper around the run's model (PydanticAI transport only).
+
+    Every actual model request — tool turns, validation retries, and
+    plain-text responses alike — passes through `request()`, so request
+    and token budgets are enforced per request, not after the run:
+
+    - before issuing a request that would exceed `max_requests`
+      (= MAX_STEPS), raise without contacting the provider;
+    - after each response, tally its usage; if the cumulative total
+      exceeds `max_total_tokens`, raise *instead of returning the
+      response*, so an over-budget response can trigger no tool calls
+      and no further requests.
+
+    BuilderError raised here propagates raw out of `agent.run`
+    (verified against pydantic-ai 2.84.0).
+    """
+
+    def __init__(self, wrapped, *, max_requests: int, max_total_tokens: int) -> None:
+        super().__init__(wrapped)
+        self.max_requests = max_requests
+        self.max_total_tokens = max_total_tokens
+        self.requests = 0
+        self.prompt_tokens = 0
+        self.completion_tokens = 0
+        self.text_only_responses = 0
+
+    @property
+    def total_tokens(self) -> int:
+        return self.prompt_tokens + self.completion_tokens
+
+    async def request(self, messages, model_settings, model_request_parameters):
+        if self.max_requests > 0 and self.requests + 1 > self.max_requests:
+            raise BuilderError(
+                "build_failed", "Agent exceeded the maximum number of steps."
+            )
+        self.requests += 1
+        response = await super().request(
+            messages, model_settings, model_request_parameters
+        )
+        usage = response.usage
+        self.prompt_tokens += int(getattr(usage, "input_tokens", 0) or 0)
+        self.completion_tokens += int(getattr(usage, "output_tokens", 0) or 0)
+        if not any(isinstance(part, ToolCallPart) for part in response.parts):
+            self.text_only_responses += 1
+        if self.max_total_tokens > 0 and self.total_tokens > self.max_total_tokens:
+            raise BuilderError("build_failed", "Agent token budget exceeded.")
+        return response
+
+
 class BuilderAgent:
     def __init__(self, complete_fn=None, executor=None, *, max_steps=MAX_STEPS,
-                 max_builds=MAX_BUILDS, max_total_tokens=MAX_TOTAL_TOKENS) -> None:
+                 max_builds=MAX_BUILDS, max_total_tokens=MAX_TOTAL_TOKENS,
+                 transport: str | None = None, pydantic_model=None) -> None:
         self._complete_fn = complete_fn
         self._executor = executor
         self.max_steps = max_steps
         self.max_builds = max_builds
         self.max_total_tokens = max_total_tokens
+        # Transport is chosen once at construction (per run) and never
+        # switched mid-run. An injected complete_fn (tests/explicit callers)
+        # always selects the direct loop, preserving legacy behaviour.
+        if transport is None:
+            transport = settings.studio_builder_transport
+        self.transport = str(transport or TRANSPORT_OPENAI).strip().lower()
+        self._pydantic_model = pydantic_model
 
     # -- provider transport ---------------------------------------------------
     def _default_complete(self, messages, tools):
@@ -214,6 +313,187 @@ class BuilderAgent:
             "log_tail": (outcome.logs or "")[-1500:],
         })
 
+    # -- PydanticAI transport -----------------------------------------------------
+    def _pydantic_step(self, deps: _PydanticDeps, name: str, args: dict) -> str:
+        # Serialized through the deps lock (defense in depth alongside
+        # PydanticAI's sequential execution mode): counter, files, and
+        # state mutations can never race across tool threads.
+        with deps.lock:
+            deps.steps += 1
+            if deps.steps > self.max_steps:
+                raise BuilderError("build_failed", "Agent exceeded the maximum number of steps.")
+            result_text, finished = self._apply_tool(name, args, deps.files, deps.state)
+            if finished:
+                deps.finished = True
+                deps.summary = str(args.get("summary", ""))
+            return result_text
+
+    def _pydantic_tools(self) -> list[Tool]:
+        def list_files(ctx: RunContext[_PydanticDeps]) -> str:
+            return self._pydantic_step(ctx.deps, "list_files", {})
+
+        def read_file(ctx: RunContext[_PydanticDeps], path: str) -> str:
+            return self._pydantic_step(ctx.deps, "read_file", {"path": path})
+
+        def write_file(ctx: RunContext[_PydanticDeps], path: str, content: str) -> str:
+            return self._pydantic_step(
+                ctx.deps, "write_file", {"path": path, "content": content}
+            )
+
+        def edit_file(
+            ctx: RunContext[_PydanticDeps], path: str, old_text: str, new_text: str
+        ) -> str:
+            return self._pydantic_step(
+                ctx.deps,
+                "edit_file",
+                {"path": path, "old_text": old_text, "new_text": new_text},
+            )
+
+        def delete_file(ctx: RunContext[_PydanticDeps], path: str) -> str:
+            return self._pydantic_step(ctx.deps, "delete_file", {"path": path})
+
+        def run_build(ctx: RunContext[_PydanticDeps]) -> str:
+            return self._pydantic_step(ctx.deps, "run_build", {})
+
+        def finish(ctx: RunContext[_PydanticDeps], summary: str) -> str:
+            return self._pydantic_step(ctx.deps, "finish", {"summary": summary})
+
+        descriptions = {t["name"]: t["description"] for t in _TOOL_DEFS}
+        return [
+            Tool(fn, name=fn.__name__, description=descriptions.get(fn.__name__, ""))
+            for fn in (list_files, read_file, write_file, edit_file, delete_file, run_build, finish)
+        ]
+
+    async def _run_pydantic_async(self, *, deps: _PydanticDeps, manifest, instruction, user_text) -> AgentResult:
+        """Drive the PydanticAI transport on the caller's event loop.
+
+        The async client is created and closed here (same loop), including
+        on build/init failure, model error, and cancellation — the close
+        is shielded so a cancellation arriving during cleanup does not
+        abort it mid-flight.
+        """
+        from app.agents.pydantic_adapter import (
+            build_async_model,
+            build_async_openai_client,
+            build_tool_agent,
+        )
+
+        prompt = (
+            f"Request: {user_text}\nExisting files: {manifest}. "
+            "Use tools to implement the request, run_build to verify, "
+            f"then finish. {instruction}"
+        )
+        client = None
+        try:
+            if self._pydantic_model is None:
+                # Dedicated async client, owned here and closed below on
+                # this same event loop (never the synchronous cached one).
+                client = build_async_openai_client(surface="studio")
+                base_model = build_async_model(
+                    surface="studio", openai_client=client
+                )
+            else:
+                base_model = self._pydantic_model
+            model = _BudgetModel(
+                base_model,
+                max_requests=self.max_steps,
+                max_total_tokens=self.max_total_tokens,
+            )
+            agent = build_tool_agent(
+                surface="studio",
+                model=model,
+                tools=self._pydantic_tools(),
+                deps_type=_PydanticDeps,
+                instructions=_SYSTEM,
+                model_settings=_builder_model_settings(),
+            )
+            malformed = 0
+            next_prompt = prompt
+            # Sequential tool execution: tools in one model response run
+            # one at a time, in order (the deps lock is defense in depth).
+            with agent.parallel_tool_call_execution_mode("sequential"):
+                while True:
+                    steps_before = deps.steps
+                    await agent.run(next_prompt, deps=deps)
+                    if deps.finished:
+                        break
+                    if deps.steps == steps_before:
+                        # A run that ends without any tool call is the
+                        # malformed case; reprompt like the direct loop,
+                        # bounded by MAX_MALFORMED.
+                        malformed += 1
+                        if malformed > MAX_MALFORMED:
+                            raise BuilderError(
+                                ERR_PROVIDER_INVALID_RESPONSE,
+                                "Provider returned responses without tool calls.",
+                            )
+                        next_prompt = f"{prompt}\nRespond with a tool call."
+                    else:
+                        next_prompt = (
+                            f"{prompt}\nContinue using tools; finish only "
+                            "after a successful run_build."
+                        )
+        finally:
+            if client is not None:
+                try:
+                    await asyncio.wait_for(
+                        asyncio.shield(client.close()), timeout=10
+                    )
+                except asyncio.CancelledError:
+                    # Cancellation arrived during cleanup; the shielded
+                    # close continues in the background and the original
+                    # cancellation propagates from the try block above.
+                    pass
+                except Exception:  # cleanup must not mask the run's outcome
+                    logger.warning("builder async client cleanup failed", exc_info=True)
+        return AgentResult(
+            files=deps.files, summary=deps.summary or "Built.",
+            steps=model.requests or deps.steps,
+            builds=deps.state.get("builds", 0),
+            prompt_tokens=model.prompt_tokens,
+            completion_tokens=model.completion_tokens,
+            final_build=deps.state.get("final_build"),
+            build_manifest_hash=deps.state.get("final_build_hash"),
+        )
+
+    def _run_pydantic(self, *, files, state, manifest, instruction, user_text) -> AgentResult:
+        from pydantic_ai.exceptions import UnexpectedModelBehavior
+
+        from app.agents.providers import AgentNotConfigured
+
+        # Fail closed before constructing any coroutine when called from a
+        # running event loop (asyncio.run would raise and strand it).
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise BuilderError(ERR_BUILDER_UNAVAILABLE, "Provider call failed.")
+
+        deps = _PydanticDeps(files=files, state=state)
+        try:
+            return asyncio.run(
+                self._run_pydantic_async(
+                    deps=deps, manifest=manifest,
+                    instruction=instruction, user_text=user_text,
+                )
+            )
+        except AgentNotConfigured as exc:
+            # Keyless/misconfigured studio surface: fail closed, and never
+            # fall back to borrowing another credential or transport.
+            raise BuilderError(
+                ERR_BUILDER_UNAVAILABLE, "Provider call failed."
+            ) from exc
+        except BuilderError:
+            raise
+        except UnexpectedModelBehavior as exc:
+            raise BuilderError(
+                ERR_PROVIDER_INVALID_RESPONSE,
+                "Provider returned responses without tool calls.",
+            ) from exc
+        except Exception as exc:
+            raise BuilderError(ERR_BUILDER_UNAVAILABLE, "Provider call failed.") from exc
+
     # -- main loop ----------------------------------------------------------------
     def run(self, *, base_files: dict[str, str], user_text: str, job_id: str = "agent",
             project_id: int = 0, owner_id: int = 0) -> AgentResult:
@@ -245,6 +525,16 @@ class BuilderAgent:
                 f"then finish. {instruction}"
             )},
         ]
+        # Transport selection is fixed for the whole run: an injected
+        # complete_fn always drives the direct loop; otherwise the
+        # configured transport runs as-is (never switched mid-run).
+        if self._complete_fn is None and self.transport == TRANSPORT_PYDANTIC_AI:
+            return self._run_pydantic(
+                files=files, state=state, manifest=manifest,
+                instruction=instruction, user_text=user_text,
+            )
+        if self._complete_fn is None and self.transport not in BUILDER_TRANSPORTS:
+            raise BuilderError(ERR_BUILDER_UNAVAILABLE, "Provider call failed.")
         total_tokens = 0
         prompt_total = 0
         completion_total = 0
