@@ -8,6 +8,7 @@ workflow file's security posture. No real GitHub calls are made.
 from __future__ import annotations
 
 import io
+import json
 import os
 import time
 import zipfile
@@ -49,7 +50,9 @@ def _zip(entries: dict[str, bytes]) -> bytes:
 def _good_zip() -> bytes:
     return _zip({
         "result.json": b'{"ok": true, "phase": "smoke", "error_code": null, "errors": [],'
-                       b' "smoke_checks": {"index_html": true, "js_asset": true},'
+                       b' "smoke_checks": {"index_html": true, "js_asset": true,'
+                       b'  "runtime_load": true, "runtime_root_nonempty": true,'
+                       b'  "runtime_no_page_errors": true},'
                        b' "adversarial_checks": {"sudo_denied": true, "runtime_token_unavailable": true,'
                        b' "metadata_blocked": true, "egress_blocked": true}, "log_tail": "built"}',
         "dist/index.html": b"<html>built</html>",
@@ -362,7 +365,9 @@ async def test_bundle_endpoint_requires_valid_token(client, teacher_token, gh_se
 
 def _zip_with_result(extra_entries: dict[str, bytes]) -> bytes:
     entries = {
-        "result.json": b'{"ok": true, "smoke_checks": {"index_html": true, "js_asset": true},'
+        "result.json": b'{"ok": true, "smoke_checks": {"index_html": true, "js_asset": true,'
+                       b'  "runtime_load": true, "runtime_root_nonempty": true,'
+                       b'  "runtime_no_page_errors": true},'
                        b' "adversarial_checks": {"sudo_denied": true, "runtime_token_unavailable": true,'
                        b' "metadata_blocked": true, "egress_blocked": true}}',
         "dist/index.html": b"<html></html>",
@@ -416,6 +421,166 @@ def test_artifact_success_requires_adversarial_checks(gh_settings):
     executor = GitHubActionsExecutor(http_client=FakeHttp(zip_bytes=forged), poll_interval_s=0.01, timeout_s=30)
     outcome = executor.execute(_request("sj_forge1"))
     assert not outcome.ok and outcome.error_code == "build_failed"
+
+
+# --- Runtime verification (browser load) evidence -----------------------------------
+
+
+def _runtime_zip(smoke_checks) -> bytes:
+    payload = {
+        "ok": True,
+        "phase": "smoke",
+        "error_code": None,
+        "errors": [],
+        "smoke_checks": smoke_checks,
+        "adversarial_checks": {
+            "sudo_denied": True,
+            "runtime_token_unavailable": True,
+            "metadata_blocked": True,
+            "egress_blocked": True,
+        },
+        "log_tail": "built",
+    }
+    return _zip({
+        "result.json": json.dumps(payload).encode(),
+        "dist/index.html": b"<html>built</html>",
+        "dist/assets/index.js": b"// bundle",
+    })
+
+
+_RUNTIME_OK = {
+    "index_html": True,
+    "js_asset": True,
+    "runtime_load": True,
+    "runtime_root_nonempty": True,
+    "runtime_no_page_errors": True,
+}
+
+
+def _execute_zip(zip_bytes: bytes, job_id: str):
+    executor = GitHubActionsExecutor(
+        http_client=FakeHttp(zip_bytes=zip_bytes), poll_interval_s=0.01, timeout_s=30
+    )
+    return executor.execute(_request(job_id))
+
+
+def test_runtime_all_checks_true_accepted(gh_settings):
+    outcome = _execute_zip(_runtime_zip(dict(_RUNTIME_OK)), "sj_rt_ok")
+    assert outcome.ok, outcome.errors
+    assert outcome.smoke_checks["runtime_load"] is True
+    assert outcome.smoke_checks["runtime_root_nonempty"] is True
+    assert outcome.smoke_checks["runtime_no_page_errors"] is True
+
+
+@pytest.mark.parametrize(
+    "failed_check",
+    ["runtime_load", "runtime_root_nonempty", "runtime_no_page_errors"],
+)
+def test_runtime_check_false_fails_closed_as_smoke_failed(gh_settings, failed_check):
+    checks = dict(_RUNTIME_OK, **{failed_check: False})
+    outcome = _execute_zip(_runtime_zip(checks), f"sj_rt_{failed_check}")
+    assert not outcome.ok
+    assert outcome.error_code == "smoke_failed"
+    assert failed_check in outcome.errors[0]
+    assert outcome.smoke_checks[failed_check] is False
+
+
+def test_runtime_fields_missing_fail_closed_as_smoke_failed(gh_settings):
+    # Legacy result without any runtime evidence must not be accepted.
+    checks = {"index_html": True, "js_asset": True}
+    outcome = _execute_zip(_runtime_zip(checks), "sj_rt_missing")
+    assert not outcome.ok
+    assert outcome.error_code == "smoke_failed"
+
+
+def test_malformed_result_fails_closed_as_smoke_failed(gh_settings):
+    bad = _zip({
+        "result.json": b"not json{",
+        "dist/index.html": b"<html>built</html>",
+    })
+    outcome = _execute_zip(bad, "sj_rt_malformed")
+    assert not outcome.ok
+    assert outcome.error_code == "smoke_failed"
+
+    non_object = _zip({
+        "result.json": b"[1, 2, 3]",
+        "dist/index.html": b"<html>built</html>",
+    })
+    outcome = _execute_zip(non_object, "sj_rt_nonobject")
+    assert not outcome.ok
+    assert outcome.error_code == "smoke_failed"
+
+
+def test_runtime_failure_persists_no_version_and_emits_no_preview_ready(
+    gh_settings, monkeypatch
+):
+    # Job-level: a runtime-false result must fail the job with no version
+    # persisted and no preview_ready event (false-success prevention).
+    from app.services import studio_job_service
+
+    checks = dict(_RUNTIME_OK, runtime_root_nonempty=False)
+    fake_executor = GitHubActionsExecutor(
+        http_client=FakeHttp(zip_bytes=_runtime_zip(checks)),
+        poll_interval_s=0.01,
+        timeout_s=30,
+    )
+    monkeypatch.setattr(builder_service, "get_executor", lambda: fake_executor)
+
+    with SessionLocal() as db:
+        owner = User(
+            name="rt owner",
+            email=f"rt-{os.urandom(4).hex()}@test.io",
+            role="teacher",
+            password_hash="x",
+        )
+        db.add(owner)
+        db.commit()
+        project = StudioProject(
+            owner_id=owner.id,
+            chat_session_id=f"rt-{os.urandom(6).hex()}",
+            title="Runtime test",
+            status="draft",
+            kind="app",
+        )
+        db.add(project)
+        db.commit()
+        job, _created = studio_job_service.create_or_get_job(
+            db, project, owner, "Build a crashing app", f"rt-{os.urandom(4).hex()}"
+        )
+        job_id = job.id
+        project_id = project.id
+
+    deadline = time.monotonic() + 30
+    finished = None
+    while time.monotonic() < deadline:
+        with SessionLocal() as db:
+            finished = db.get(StudioJob, job_id)
+            if finished is not None and finished.status in {
+                "succeeded", "failed", "cancelled",
+            }:
+                break
+        time.sleep(0.1)
+    assert finished is not None and finished.status == "failed"
+    assert finished.error_code == "smoke_failed"
+    assert finished.result_version_id is None
+
+    with SessionLocal() as db:
+        from app.models.studio_job import StudioJobEvent
+
+        assert db.get(StudioProject, project_id).current_app_version_id is None
+        assert (
+            db.scalar(
+                select(StudioAppVersion).where(
+                    StudioAppVersion.project_id == project_id
+                )
+            )
+            is None
+        )
+        events = (
+            db.query(StudioJobEvent).filter_by(job_id=job_id).all()
+        )
+        assert not any(e.event_type == "preview_ready" for e in events)
+        assert any(e.event_type == "error" for e in events)
 
 
 def test_urllib_transport_strips_authorization_on_cross_host_redirect():

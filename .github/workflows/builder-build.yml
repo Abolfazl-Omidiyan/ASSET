@@ -13,6 +13,11 @@ name: builder-build
 # - Adversarial self-probes run as `builder` before the build and their
 #   booleans are written into result.json by the TRUSTED shell (the server
 #   rejects ok=true without all-true adversarial_checks)
+# - Runtime verification: after a successful build, dist/ is served on
+#   loopback only and loaded in a pinned, SHA-256-verified headless Chrome
+#   (installed during the install phase; no network needed at load time).
+#   runtime_load / runtime_root_nonempty / runtime_no_page_errors must all
+#   be true or the server rejects the artifact as smoke_failed.
 # - Only pinned action: upload-artifact v4.6.2 by full commit SHA
 
 run-name: builder-${{ inputs.job_id }}
@@ -53,6 +58,12 @@ jobs:
           ls "$RUNNER_TEMP/app"
 
       - name: Prepare builder user and install (registry-only egress, v4+v6)
+        env:
+          # Pinned Chrome-for-Testing headless shell (linux64). SHA-256 of
+          # the zip is verified before extraction; version bumps require
+          # updating both values together.
+          CHROME_VERSION: "159.0.8154.112"
+          CHROME_SHA256: "698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802"
         run: |
           set -e
           id builder >/dev/null 2>&1 || sudo useradd -m -s /bin/bash builder
@@ -90,6 +101,9 @@ jobs:
           sudo ip6tables -A OUTPUT -p udp --dport 53 -j ACCEPT || true
           sudo ip6tables -A OUTPUT -p tcp --dport 53 -j ACCEPT || true
           for ip in $REG_IPS; do sudo iptables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT; done
+          # Pinned browser download host (install phase only, like the registry).
+          CHROME_IPS=$(getent ahostsv4 storage.googleapis.com | awk '{print $1}' | sort -u)
+          for ip in $CHROME_IPS; do sudo iptables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT; done
           sudo iptables -A OUTPUT -j DROP
           # IPv6 egress denied outright (loopback excepted): forces IPv4-only
           # resolution and removes the flaky-IPv6-DNS failure mode seen live.
@@ -109,6 +123,14 @@ jobs:
             python3 -c "import json; json.dump({'ok':False,'phase':'install','error_code':'dependency_install_failed','errors':['npm ci failed'],'smoke_checks':{}}, open('$RUNNER_TEMP/output/result.json','w'))"
             exit 1
           fi
+          # Pinned headless browser for runtime verification (fail closed on
+          # any download/checksum/extraction problem; never logged secrets).
+          sudo -u builder env -i HOME=/home/builder PATH="$PATH" curl -fsSL -o /home/builder/chrome-headless-shell.zip "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/linux64/chrome-headless-shell-linux64.zip"
+          echo "$CHROME_SHA256  /home/builder/chrome-headless-shell.zip" | sha256sum -c -
+          sudo -u builder env -i HOME=/home/builder PATH="$PATH" python3 -c "import zipfile; zipfile.ZipFile('/home/builder/chrome-headless-shell.zip').extractall('/home/builder/chrome')"
+          sudo -u builder chmod +x /home/builder/chrome/chrome-headless-shell-linux64/chrome-headless-shell
+          sudo -u builder mkdir -p /home/builder/.cache/chrome-profile
+          sudo -u builder /home/builder/chrome/chrome-headless-shell-linux64/chrome-headless-shell --version
 
       - name: Build and smoke (deny-all egress, as builder)
         if: always()
@@ -122,7 +144,10 @@ jobs:
             sudo iptables -F OUTPUT || true
             sudo ip6tables -F OUTPUT || true
           }
-          trap flush_fw EXIT
+          cleanup_runtime() {
+            sudo pkill -u builder -f "http.server 4173" 2>/dev/null || true
+          }
+          trap 'cleanup_runtime; flush_fw' EXIT
           flush_fw
           for tool in iptables ip6tables; do
             sudo $tool -A OUTPUT -o lo -j ACCEPT
@@ -149,7 +174,44 @@ jobs:
           IDX=false; JS=false
           [ -f dist/index.html ] && IDX=true
           ls dist/assets/*.js >/dev/null 2>&1 && JS=true
-          ADV_SUDO=$ADV_SUDO ADV_TOKEN=$ADV_TOKEN ADV_META=$ADV_META ADV_EGRESS=$ADV_EGRESS IDX_V=$IDX JS_V=$JS python3 -c "import json,os; b=lambda k: os.environ.get(k)=='true'; tail=open('$RUNNER_TEMP/build.log').read()[-2000:]; json.dump({'ok':True,'phase':'smoke','error_code':None,'errors':[],'smoke_checks':{'index_html':b('IDX_V'),'js_asset':b('JS_V')},'adversarial_checks':{'sudo_denied':b('ADV_SUDO'),'runtime_token_unavailable':b('ADV_TOKEN'),'metadata_blocked':b('ADV_META'),'egress_blocked':b('ADV_EGRESS')},'log_tail':tail}, open('$RUNNER_TEMP/output/result.json','w'))"
+          # Runtime verification: serve dist/ on loopback only and load it
+          # in the pinned headless browser as `builder` (deny-all egress
+          # retained; loopback is ACCEPTed). Failures stay false and the
+          # server-side validation rejects the artifact as smoke_failed.
+          RT_LOAD=false; RT_ROOT=false; RT_NOERR=false
+          CHROME_BIN=/home/builder/chrome/chrome-headless-shell-linux64/chrome-headless-shell
+          if [ "$IDX" = true ] && [ -x "$CHROME_BIN" ]; then
+            sudo -u builder env -i HOME=/home/builder PATH="$PATH" python3 -m http.server 4173 --bind 127.0.0.1 --directory dist > /home/builder/http.log 2>&1 &
+            for i in $(seq 1 50); do
+              if [ "$(curl -s -o /dev/null -w '%{http_code}' -m 2 http://127.0.0.1:4173/)" = "200" ]; then RT_LOAD=true; break; fi
+              sleep 0.2
+            done
+            if [ "$RT_LOAD" = true ]; then
+              sudo -u builder env -i HOME=/home/builder PATH="$PATH" timeout 60 "$CHROME_BIN" --headless --disable-gpu --disable-dev-shm-usage --no-first-run --disable-extensions --user-data-dir=/home/builder/.cache/chrome-profile --enable-logging=stderr --v=0 --virtual-time-budget=8000 --window-size=1280,720 --dump-dom http://127.0.0.1:4173/ > /home/builder/dom.html 2> /home/builder/chrome.log || true
+              python3 - <<'PYEOF'
+          import html.parser, sys
+          class P(html.parser.HTMLParser):
+              def __init__(self):
+                  super().__init__(); self.depth = 0; self.found = False; self.text = []
+              def handle_starttag(self, t, a):
+                  if self.depth > 0: self.depth += 1
+                  elif t == "div" and dict(a).get("id") == "root": self.depth = 1; self.found = True
+              def handle_endtag(self, t):
+                  if self.depth > 0: self.depth -= 1
+              def handle_data(self, d):
+                  if self.depth > 0 and d.strip(): self.text.append(d)
+          p = P()
+          try: p.feed(open("/home/builder/dom.html").read())
+          except Exception: pass
+          sys.exit(0 if p.found and p.text else 1)
+          PYEOF
+              if [ $? -eq 0 ]; then RT_ROOT=true; fi
+              if [ -s /home/builder/chrome.log ] && ! grep -qiE "uncaught|CONSOLE.*\berror\b" /home/builder/chrome.log; then RT_NOERR=true; fi
+            fi
+            cleanup_runtime
+          fi
+          echo "runtime: load=$RT_LOAD root=$RT_ROOT no_page_errors=$RT_NOERR"
+          ADV_SUDO=$ADV_SUDO ADV_TOKEN=$ADV_TOKEN ADV_META=$ADV_META ADV_EGRESS=$ADV_EGRESS IDX_V=$IDX JS_V=$JS RT_LOAD_V=$RT_LOAD RT_ROOT_V=$RT_ROOT RT_NOERR_V=$RT_NOERR python3 -c "import json,os; b=lambda k: os.environ.get(k)=='true'; tail=open('$RUNNER_TEMP/build.log').read()[-2000:]; ok=b('IDX_V') and b('JS_V') and b('RT_LOAD_V') and b('RT_ROOT_V') and b('RT_NOERR_V'); json.dump({'ok':ok,'phase':'smoke','error_code':None if ok else 'smoke_failed','errors':[] if ok else ['runtime verification failed'],'smoke_checks':{'index_html':b('IDX_V'),'js_asset':b('JS_V'),'runtime_load':b('RT_LOAD_V'),'runtime_root_nonempty':b('RT_ROOT_V'),'runtime_no_page_errors':b('RT_NOERR_V')},'adversarial_checks':{'sudo_denied':b('ADV_SUDO'),'runtime_token_unavailable':b('ADV_TOKEN'),'metadata_blocked':b('ADV_META'),'egress_blocked':b('ADV_EGRESS')},'log_tail':tail}, open('$RUNNER_TEMP/output/result.json','w'))"
           tail -20 "$RUNNER_TEMP/build.log"
 
       - name: Package output (trusted copy)

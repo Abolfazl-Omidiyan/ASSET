@@ -109,6 +109,13 @@ class SandboxExecutor(BaseExecutor):
         return code == 0, "\n".join(lines[-30:]), errors
 
     def smoke_test(self, workspace):
+        # Presence checks only today. Before this executor can be enabled
+        # (it remains gated off), its smoke stage must mirror the GitHub
+        # executor's browser runtime verification inside the sandbox:
+        # serve dist/ on loopback, load it in pinned headless Chrome as
+        # the sandbox user, and report runtime_load /
+        # runtime_root_nonempty / runtime_no_page_errors like the
+        # GitHub result.json evidence contract.
         _code, out = self._exec(
             workspace,
             "test -f dist/index.html && echo IDX_OK; "

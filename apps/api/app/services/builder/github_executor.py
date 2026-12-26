@@ -397,8 +397,16 @@ class GitHubActionsExecutor(BaseExecutor):
                                 error_code="build_failed", executor=self.name, duration_ms=duration)
         try:
             result = json.loads(zf.read("result.json").decode("utf-8"))
-        except Exception as exc:
-            raise BuilderError(ERR_BUILDER_UNAVAILABLE, "Artifact result.json is malformed.") from exc
+            if not isinstance(result, dict):
+                raise TypeError("result.json is not an object")
+        except Exception:  # noqa: BLE001 - malformed evidence fails closed below
+            # Malformed evidence fails closed as a typed smoke failure:
+            # no version is persisted and no preview is emitted.
+            return BuildOutcome(
+                ok=False, errors=["artifact result.json is malformed"],
+                error_code="smoke_failed", executor=self.name,
+                duration_ms=duration,
+            )
         # R1/R2 evidence binding: a success claim must carry the trusted
         # workflow's adversarial-check results, all true. Missing/false
         # checks downgrade the outcome to build_failed (never trusted).
@@ -410,6 +418,27 @@ class GitHubActionsExecutor(BaseExecutor):
                 errors=["adversarial checks missing or failed"],
                 error_code="build_failed",
                 smoke_checks=result.get("smoke_checks") or {},
+                executor=self.name, duration_ms=duration,
+            )
+        # Runtime verification evidence: a compiled app that crashes on
+        # load must not be accepted. All three checks must be explicitly
+        # true; missing/false/malformed evidence fails closed as
+        # smoke_failed (no version persisted, no preview_ready).
+        required_runtime = (
+            "runtime_load",
+            "runtime_root_nonempty",
+            "runtime_no_page_errors",
+        )
+        smoke_checks = result.get("smoke_checks") or {}
+        if result.get("ok") and not all(
+            smoke_checks.get(k) is True for k in required_runtime
+        ):
+            failed = [k for k in required_runtime if smoke_checks.get(k) is not True]
+            return BuildOutcome(
+                ok=False, logs=str(result.get("log_tail", ""))[-4000:],
+                errors=[f"runtime verification failed: {', '.join(failed)}"],
+                error_code="smoke_failed",
+                smoke_checks=smoke_checks,
                 executor=self.name, duration_ms=duration,
             )
         if not result.get("ok"):
