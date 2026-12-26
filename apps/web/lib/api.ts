@@ -446,6 +446,7 @@ export interface StudioJobEvent {
 
 export interface StudioProjectInput {
   title: string;
+  kind?: "artifact" | "app";
   content_module_id?: number | null;
   chat_session_id?: string | null;
   status?: string;

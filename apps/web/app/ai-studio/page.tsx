@@ -30,6 +30,7 @@ export default function AIStudioPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState("");
+  const [projectKind, setProjectKind] = useState<"artifact" | "app">("artifact");
   const [submitting, setSubmitting] = useState(false);
   const [creating, setCreating] = useState(false);
   const [submitError, setSubmitError] = useState("");
@@ -97,6 +98,7 @@ export default function AIStudioPage() {
     try {
       const created = await api.studio.createProject({
         title: DEFAULT_PROJECT_TITLE,
+        kind: projectKind,
       });
       setProjects((prev) => [created, ...prev]);
       router.push(`/ai-studio/${created.id}`);
@@ -116,6 +118,7 @@ export default function AIStudioPage() {
     try {
       const created = await api.studio.createProject({
         title: deriveProjectTitle(text),
+        kind: projectKind,
       });
       stashPendingPrompt(created.id, text);
       setProjects((prev) => [created, ...prev]);
@@ -170,6 +173,7 @@ export default function AIStudioPage() {
                     type="button"
                     className="rounded-full border border-border bg-background px-3 py-1 text-[11px] font-semibold text-foreground hover:border-brand"
                     onClick={() => {
+                      setProjectKind("artifact");
                       setDraft(`Create a B1 ${game.name} game for my students.`);
                       document.getElementById("studio-home-message")?.focus();
                     }}
@@ -191,6 +195,35 @@ export default function AIStudioPage() {
                   void submitFirstRequest();
                 }}
               >
+                <div
+                  role="group"
+                  aria-label="Project type"
+                  className="mb-2 flex flex-wrap items-center gap-1.5"
+                >
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={projectKind === "artifact" ? "primary" : "secondary"}
+                    aria-pressed={projectKind === "artifact"}
+                    onClick={() => setProjectKind("artifact")}
+                  >
+                    Artifact
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={projectKind === "app" ? "primary" : "secondary"}
+                    aria-pressed={projectKind === "app"}
+                    onClick={() => setProjectKind("app")}
+                  >
+                    App
+                  </Button>
+                  <span className="text-[10px] text-muted">
+                    {projectKind === "app"
+                      ? "Builds a real application you can preview and edit"
+                      : "Lessons, quizzes and games in the preview"}
+                  </span>
+                </div>
                 <label
                   htmlFor="studio-home-message"
                   className="mb-1 block text-[11px] font-semibold text-muted"
