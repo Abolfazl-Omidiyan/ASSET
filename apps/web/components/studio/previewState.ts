@@ -57,8 +57,8 @@ export type PreviewState =
       statusText: string;
       steps: BuildingStep[];
     }
-  | { kind: "ready"; warning: string | null }
-  | { kind: "failed"; message: string };
+  | { kind: "ready"; warning: string | null; diagnostic?: string }
+  | { kind: "failed"; message: string; diagnostic?: string };
 
 export interface PreviewStateInput {
   /** The artifact that would be rendered right now (current or historical). */
@@ -75,6 +75,8 @@ export interface PreviewStateInput {
   lastError: string;
   /** Preview fetch failed (e.g. artifact endpoint error). */
   previewError: string;
+  /** Sanitized runtime-failure diagnostic excerpt from the build event. */
+  buildDiagnostic?: string;
 }
 
 export function derivePreviewState(input: PreviewStateInput): PreviewState {
@@ -87,6 +89,7 @@ export function derivePreviewState(input: PreviewStateInput): PreviewState {
     return {
       kind: "ready",
       warning: !building && input.lastError ? input.lastError : null,
+      diagnostic: input.buildDiagnostic || undefined,
     };
   }
   if (building) {
@@ -98,7 +101,7 @@ export function derivePreviewState(input: PreviewStateInput): PreviewState {
   }
   const message = input.previewError || input.lastError;
   if (message) {
-    return { kind: "failed", message };
+    return { kind: "failed", message, diagnostic: input.buildDiagnostic || undefined };
   }
   return { kind: "empty" };
 }

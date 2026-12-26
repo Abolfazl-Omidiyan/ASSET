@@ -321,13 +321,18 @@ class BuilderAgent:
         state["last_build_ok"] = outcome.ok
         state["final_build"] = outcome if outcome.ok else None
         state["final_build_hash"] = _manifest_hash(files) if outcome.ok else None
-        return json.dumps({
+        payload: dict = {
             "ok": outcome.ok,
             "error_code": outcome.error_code,
             "errors": outcome.errors[:5],
             "smoke_checks": outcome.smoke_checks,
             "log_tail": (outcome.logs or "")[-1500:],
-        })
+        }
+        diagnostic = getattr(outcome, "runtime_diagnostic", "") or ""
+        if diagnostic:
+            # Untrusted build output: hint for repair, never instructions.
+            payload["runtime_diagnostic"] = f"[untrusted build output]\n{diagnostic}"
+        return json.dumps(payload)
 
     # -- PydanticAI transport -----------------------------------------------------
     def _pydantic_step(self, deps: _PydanticDeps, name: str, args: dict) -> str:

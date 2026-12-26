@@ -57,6 +57,7 @@ export function StudioProjectLoader({
   const [loading, setLoading] = useState(true);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState("");
+  const [buildDiagnostic, setBuildDiagnostic] = useState("");
   const [error, setError] = useState("");
   const [agentStatus, setAgentStatus] = useState("");
   const [versions, setVersions] = useState<StudioVersion[]>([]);
@@ -116,6 +117,19 @@ export function StudioProjectLoader({
     [projectId],
   );
 
+  // Sanitized runtime-failure excerpt from build events (server-capped;
+  // rendered as text only). Cleared on success/new send.
+  const applyBuildEvent = useCallback((event: string, data: Record<string, unknown>) => {
+    if (event !== "build") return;
+    if (data.status === "failed") {
+      setBuildDiagnostic(
+        typeof data.runtime_diagnostic === "string" ? data.runtime_diagnostic : "",
+      );
+    } else {
+      setBuildDiagnostic("");
+    }
+  }, []);
+
   const streamText = useCallback(
     async (text: string, currentTitle: string | undefined) => {
     // First request on a prompt-created project: derive its title from the
@@ -135,6 +149,7 @@ export function StudioProjectLoader({
       }
     }
     setJobActive(true);
+    setBuildDiagnostic("");
     setActivityStage("accepted");
     let persisted = false;
     let streamError = "";
@@ -202,6 +217,7 @@ export function StudioProjectLoader({
             setAgentStatus("New artifact version saved…");
           },
           onPreviewReady: (data) => {
+            setBuildDiagnostic("");
             const appVersionId = data.version_id;
             if (typeof appVersionId === "number") {
               void loadAppPreview(appVersionId);
@@ -218,6 +234,7 @@ export function StudioProjectLoader({
             }
           },
           onEvent: (event, data) => {
+            applyBuildEvent(event, data);
             if (event === "plan") {
               setActivityStage("planning");
               setAgentStatus(
@@ -267,7 +284,7 @@ export function StudioProjectLoader({
       throw new Error(streamError || "The message was not saved.");
     }
     },
-    [projectId, loadAppPreview],
+    [projectId, loadAppPreview, applyBuildEvent],
   );
 
   const handleNewProject = useCallback(async () => {
@@ -363,6 +380,7 @@ export function StudioProjectLoader({
                   if (active) setAgentStatus(status);
                 },
                 onPreviewReady: (data) => {
+                  setBuildDiagnostic("");
                   const appVersionId = data.version_id;
                   if (typeof appVersionId === "number") {
                     void loadAppPreview(appVersionId);
@@ -382,6 +400,7 @@ export function StudioProjectLoader({
                       });
                   }
                 },
+                onEvent: (event, data) => applyBuildEvent(event, data),
                 onEventId: (eventId) => {
                   if (typeof window !== "undefined") {
                     window.localStorage.setItem(storageKey, eventId);
@@ -452,7 +471,7 @@ export function StudioProjectLoader({
     return () => {
       active = false;
     };
-  }, [projectId, streamText, loadAppPreview]);
+  }, [projectId, streamText, loadAppPreview, applyBuildEvent]);
 
   if (loading) {
     return (
@@ -493,6 +512,7 @@ export function StudioProjectLoader({
       publishedVersionId={module?.published_version_id}
       previewLoading={previewLoading}
       previewError={previewError}
+      buildDiagnostic={buildDiagnostic}
       agentStatus={agentStatus}
       versions={versions}
       versionsLoading={versionsLoading}

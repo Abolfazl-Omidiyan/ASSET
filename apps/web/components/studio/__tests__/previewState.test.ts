@@ -73,6 +73,34 @@ describe("derivePreviewState", () => {
     ).toEqual({ kind: "ready", warning: "revision failed" });
   });
 
+  it("carries the build diagnostic into failed and ready-with-warning states", () => {
+    expect(
+      derivePreviewState({
+        ...base,
+        lastError: "runtime verification failed",
+        buildDiagnostic: "Uncaught Error: boom",
+      }),
+    ).toEqual({
+      kind: "failed",
+      message: "runtime verification failed",
+      diagnostic: "Uncaught Error: boom",
+    });
+    expect(
+      derivePreviewState({
+        ...base,
+        artifact: { type: "game" },
+        lastError: "revision failed",
+        buildDiagnostic: "Uncaught Error: boom",
+      }),
+    ).toEqual({
+      kind: "ready",
+      warning: "revision failed",
+      diagnostic: "Uncaught Error: boom",
+    });
+    const failed = derivePreviewState({ ...base, lastError: "x" });
+    if (failed.kind === "failed") expect(failed.diagnostic).toBeUndefined();
+  });
+
   it("an older error superseded by success is not reported as current", () => {
     // latestError() in the workspace enforces this; here the input contract
     // is simply that ready+building suppresses the warning.

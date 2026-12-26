@@ -583,6 +583,174 @@ def test_runtime_failure_persists_no_version_and_emits_no_preview_ready(
         assert any(e.event_type == "error" for e in events)
 
 
+# --- Runtime diagnostic excerpt (M5) -----------------------------------------------
+
+
+def _runtime_zip_diag(smoke_checks, diagnostic) -> bytes:
+    payload = {
+        "ok": True,
+        "phase": "smoke",
+        "error_code": None,
+        "errors": [],
+        "smoke_checks": smoke_checks,
+        "runtime_diagnostic": diagnostic,
+        "adversarial_checks": {
+            "sudo_denied": True,
+            "runtime_token_unavailable": True,
+            "metadata_blocked": True,
+            "egress_blocked": True,
+        },
+        "log_tail": "built",
+    }
+    return _zip({
+        "result.json": json.dumps(payload).encode(),
+        "dist/index.html": b"<html>built</html>",
+        "dist/assets/index.js": b"// bundle",
+    })
+
+
+def test_runtime_diagnostic_sanitized_capped_and_carried_on_failure(gh_settings):
+    checks = dict(_RUNTIME_OK, runtime_root_nonempty=False)
+    raw = (
+        "\x00\x1b[31mUncaught Error: boom at https://evil.example/x.js "
+        "and http://127.0.0.1:4173/app.js\n"
+        "CONSOLE error loading https://cdn.example.com/lib.js\n"
+        "third line\n"
+        "fourth line overflow"
+    )
+    outcome = _execute_zip(_runtime_zip_diag(checks, raw), "sj_diag1")
+    assert not outcome.ok
+    assert outcome.error_code == "smoke_failed"
+    diag = outcome.runtime_diagnostic
+    assert diag  # failure carries the excerpt for agent + UI
+    assert "\x00" not in diag and "\x1b" not in diag
+    assert "evil.example" not in diag and "[url]" in diag
+    assert "cdn.example.com" not in diag
+    assert "http://127.0.0.1:4173/app.js" in diag  # loopback retained
+    lines = diag.splitlines()
+    assert len(lines) <= 3
+    assert "fourth line" not in diag
+    assert len(diag) <= 500
+
+
+def test_runtime_diagnostic_caps_and_missing_field_compat(gh_settings):
+    long_line = "Uncaught Error: " + "y" * 1000
+    outcome = _execute_zip(
+        _runtime_zip_diag(dict(_RUNTIME_OK), long_line), "sj_diag2"
+    )
+    assert outcome.ok, outcome.errors
+    assert len(outcome.runtime_diagnostic) <= 500
+    # Older results without the field entirely stay accepted (see _good_zip
+    # success path in test_github_executor_success...), diagnostic empty there.
+    legacy = _execute_zip(_runtime_zip(dict(_RUNTIME_OK)), "sj_diag3")
+    assert legacy.ok
+    assert legacy.runtime_diagnostic == ""
+
+
+@pytest.mark.parametrize("bad_diag", [123, ["a", "b"], {"x": 1}, None])
+def test_malformed_diagnostic_never_flips_success(gh_settings, bad_diag):
+    outcome = _execute_zip(
+        _runtime_zip_diag(dict(_RUNTIME_OK), bad_diag), "sj_diag_bad"
+    )
+    assert outcome.ok, outcome.errors
+    assert outcome.runtime_diagnostic == ""
+
+
+def test_agent_run_build_tool_forwards_diagnostic_as_untrusted():
+    import json as _json
+
+    from app.services.builder.agent import BuilderAgent
+    from app.services.builder.mock_executor import MockExecutor
+    from app.services.builder.types import BuildOutcome
+
+    class FailingExecutor(MockExecutor):
+        name = "fake-runtime"
+
+        def execute(self, request):
+            return BuildOutcome(
+                ok=False,
+                errors=["runtime verification failed: runtime_root_nonempty"],
+                error_code="smoke_failed",
+                smoke_checks={"runtime_root_nonempty": False},
+                runtime_diagnostic="Uncaught Error: boom",
+            )
+
+    agent = BuilderAgent(executor=FailingExecutor(), max_builds=3)
+    files = builder_service.template_files("diag")
+    state = {"builds": 0, "last_build_ok": None}
+    text = agent._run_build_tool(files, state)
+    payload = _json.loads(text)
+    assert payload["ok"] is False
+    assert payload["smoke_checks"]["runtime_root_nonempty"] is False
+    assert payload["runtime_diagnostic"].startswith("[untrusted build output]")
+    assert "boom" in payload["runtime_diagnostic"]
+    # Finish remains gated and build caps unchanged.
+    assert state["last_build_ok"] is False
+    assert agent._run_build_tool(files, state)  # second failure still bounded path
+    assert state["builds"] == 2
+
+
+def test_service_build_event_carries_runtime_diagnostic(gh_settings, monkeypatch):
+    checks = dict(_RUNTIME_OK, runtime_no_page_errors=False)
+    fake_executor = GitHubActionsExecutor(
+        http_client=FakeHttp(zip_bytes=_runtime_zip_diag(checks, "Uncaught Error: svc-boom")),
+        poll_interval_s=0.01,
+        timeout_s=30,
+    )
+    monkeypatch.setattr(builder_service, "get_executor", lambda: fake_executor)
+
+    with SessionLocal() as db:
+        owner = User(
+            name="diag owner",
+            email=f"diag-{os.urandom(4).hex()}@test.io",
+            role="teacher",
+            password_hash="x",
+        )
+        db.add(owner)
+        db.commit()
+        project = StudioProject(
+            owner_id=owner.id,
+            chat_session_id=f"diag-{os.urandom(6).hex()}",
+            title="Diag test",
+            status="draft",
+            kind="app",
+        )
+        db.add(project)
+        db.commit()
+        message = chat_service.add_message(
+            db, owner.id, project.chat_session_id, "user", "Build it", commit=False
+        )
+        job = StudioJob(
+            id=f"sj_{os.urandom(10).hex()}",
+            project_id=project.id,
+            owner_id=owner.id,
+            user_message_id=message.id,
+            job_type="app_create",
+            status="queued",
+            idempotency_key=f"diag-{os.urandom(4).hex()}",
+            active_key=project.id,
+            base_version_id=None,
+            attempt_count=0,
+        )
+        db.add(job)
+        db.commit()
+        outcome = builder_service.execute_app_job(
+            db, job, project, owner, "Build it"
+        )
+        assert outcome.kind == "error"
+        assert outcome.error_code == "smoke_failed"
+        assert outcome.build["smoke_checks"]["runtime_no_page_errors"] is False
+        assert "svc-boom" in outcome.build["runtime_diagnostic"]
+        assert (
+            db.scalar(
+                select(StudioAppVersion).where(
+                    StudioAppVersion.project_id == project.id
+                )
+            )
+            is None
+        )
+
+
 def test_urllib_transport_strips_authorization_on_cross_host_redirect():
     """Regression (9C-5C live): artifact downloads 302 to pre-signed blob URLs
     that reject a forwarded Authorization header. The transport must follow

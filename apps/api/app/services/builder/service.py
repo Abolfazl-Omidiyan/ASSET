@@ -910,7 +910,14 @@ def execute_app_job(
         outcome = _error_outcome(db, project, message, result.error_code or "build_failed", text)
         outcome.plan = plan
         outcome.files = sorted(files)
-        outcome.build = {"status": "failed", "error_code": result.error_code, "executor": result.executor}
+        outcome.build = {
+            "status": "failed",
+            "error_code": result.error_code,
+            "executor": result.executor,
+            "smoke_checks": result.smoke_checks,
+        }
+        if getattr(result, "runtime_diagnostic", ""):
+            outcome.build["runtime_diagnostic"] = result.runtime_diagnostic
         return outcome
 
     # Persist the built artifact bytes (content-addressed store) before the

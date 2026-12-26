@@ -50,6 +50,7 @@ export function StudioWorkspace({
   loading = false,
   previewLoading = false,
   previewError = "",
+  buildDiagnostic = "",
   error = "",
   agentStatus = "",
   activityStage = "idle",
@@ -89,6 +90,7 @@ export function StudioWorkspace({
   loading?: boolean;
   previewLoading?: boolean;
   previewError?: string;
+  buildDiagnostic?: string;
   error?: string;
   agentStatus?: string;
   activityStage?: AgentActivityStage;
@@ -144,6 +146,7 @@ export function StudioWorkspace({
     stage: activityStage,
     lastError: latestError(messages),
     previewError,
+    buildDiagnostic,
   });
 
   return (
