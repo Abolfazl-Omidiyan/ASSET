@@ -304,6 +304,116 @@ def test_legacy_signature_agent_without_context_param_still_works():
     assert "conversation_context" not in captured_kwargs
 
 
+def test_failed_build_diagnostic_persisted_and_reused_in_repair_context():
+    # Slice A/B (M6-1): a runtime failure's sanitized excerpt is stored in
+    # the durable studio_error message; the next repair job's bounded
+    # conversation context then contains it, marked untrusted — and a
+    # later success supersedes it (no stale failure in context).
+    captured: list = []
+    with SessionLocal() as db:
+        owner, project = _make_project(db)
+        first = _make_job(db, project, owner, "Build a crashing game")
+        from app.services.builder.types import BuildOutcome
+
+        class CrashingExecutor(MockExecutor):
+            name = "fake-crashing"
+
+            def execute(self, request):  # test double
+                return BuildOutcome(
+                    ok=False,
+                    errors=["runtime verification failed: runtime_root_nonempty"],
+                    error_code="smoke_failed",
+                    smoke_checks={
+                        "index_html": True,
+                        "runtime_load": True,
+                        "runtime_root_nonempty": False,
+                        "runtime_no_page_errors": True,
+                    },
+                    runtime_diagnostic="Uncaught Error: boom-persist",
+                    executor="fake-crashing",
+                )
+
+        import app.services.builder.service as svc
+
+        responses = iter([
+            _call("write_file", {"path": "src/App.tsx", "content": "export default () => null;"}),
+            _call("run_build", {}),
+            _call("finish", {"summary": "should not succeed"}),
+        ])
+
+        def _complete(messages, tools):
+            return next(responses, _call("finish", {"summary": "gave up"}))
+
+        # Failure happens inside the agent's run_build tool (its executor),
+        # so finish is rejected and the service build fails closed.
+        agent1 = BuilderAgent(
+            complete_fn=_complete, executor=CrashingExecutor(), max_steps=6
+        )
+        outcome1 = svc.execute_app_job(
+            db, first, project, owner, "Build a crashing game", agent=agent1
+        )
+        # The agent exhausts steps after its rejected finish; the job fails
+        # closed either way (the persisted diagnostic is what matters here).
+        assert outcome1.kind == "error"
+        assert outcome1.error_code in {"smoke_failed", "build_failed"}
+
+        # Persisted on the studio_error chat row (durable, reload-safe).
+        from sqlalchemy import select as _select
+
+        from app.models.chat import ChatHistory
+
+        err = db.scalar(
+            _select(ChatHistory).where(
+                ChatHistory.session_id == project.chat_session_id,
+                ChatHistory.kind == "studio_error",
+            )
+        )
+        assert err is not None
+        assert "boom-persist" in err.text
+        assert "runtime_root_nonempty" in err.text
+        assert outcome1.build["runtime_diagnostic"] == "Uncaught Error: boom-persist"
+        # Directly-executed test jobs bypass the job service lifecycle that
+        # normally clears active_key; finalize before the repair job.
+        first.status = "failed"
+        first.active_key = None
+        db.commit()
+
+        # Repair job: prior diagnostic reaches the builder as untrusted
+        # context, before the current request.
+        second = _make_job(db, project, owner, "fix it")
+        agent2 = _capturing_agent(captured)
+        outcome2 = svc.execute_app_job(
+            db, second, project, owner, "fix it", agent=agent2
+        )
+        assert outcome2.kind == "artifact", outcome2.error_code
+        finalize_test_job(db, second)
+        project_id, owner_id = project.id, owner.id
+
+    content = _user_content(captured)
+    assert "boom-persist" in content
+    assert "[untrusted build output]" in content
+    assert content.index("boom-persist") < content.index("Request: fix it")
+
+    # After the successful repair build, a third job's context no longer
+    # carries the failure as its latest-error antecedent: the persisted
+    # studio_artifact success message is the newest agent outcome.
+    captured3: list = []
+    with SessionLocal() as db:
+        project = db.get(StudioProject, project_id)
+        owner = db.get(User, owner_id)
+        third = _make_job(db, project, owner, "add levels")
+        agent3 = _capturing_agent(captured3)
+        outcome3 = builder_service.execute_app_job(
+            db, third, project, owner, "add levels", agent=agent3
+        )
+        assert outcome3.kind == "artifact", outcome3.error_code
+        finalize_test_job(db, third)
+    content3 = _user_content(captured3)
+    # The older error row may still appear deeper in the 12-message window
+    # as history, but the *latest* agent outcome is the success summary.
+    assert "Built the application" in content3
+
+
 def test_step_cap_still_enforced_with_context_present():
     def complete(messages, tools):
         return _call("list_files", {})

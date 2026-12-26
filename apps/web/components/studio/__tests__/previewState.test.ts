@@ -5,6 +5,8 @@ import {
   derivePreviewState,
   type PreviewStateInput,
 } from "../previewState";
+import { restoredDiagnostic } from "../StudioWorkspace";
+import type { ChatMessage } from "@/lib/api";
 import {
   DEFAULT_PROJECT_TITLE,
   deriveProjectTitle,
@@ -71,6 +73,34 @@ describe("derivePreviewState", () => {
     expect(
       derivePreviewState({ ...base, artifact, lastError: "revision failed" }),
     ).toEqual({ kind: "ready", warning: "revision failed" });
+  });
+
+  it("restores the persisted diagnostic after reload and clears it after success", () => {
+    const failedMessages: ChatMessage[] = [
+      { sender: "user", text: "Build a crashing game" },
+      {
+        sender: "ai",
+        kind: "studio_error",
+        text: "The built application failed its smoke test and was not saved.\nFailed checks: runtime_root_nonempty\nRuntime diagnostic [untrusted build output]:\nUncaught Error: boom-persist",
+      },
+    ];
+    // Reload/reopen: no live event this session, recovery from history.
+    expect(restoredDiagnostic(failedMessages, "")).toContain("boom-persist");
+    // A live event diagnostic wins over history.
+    expect(restoredDiagnostic(failedMessages, "live-diag")).toBe("live-diag");
+    // A later success supersedes the failure (latest agent outcome wins).
+    const recovered: ChatMessage[] = [
+      ...failedMessages,
+      { sender: "ai", kind: "studio_artifact", text: "Built the application. Version 1 is ready in the preview." },
+    ];
+    expect(restoredDiagnostic(recovered, "")).toBe("");
+    // No diagnostic marker in the persisted error -> empty (generic fallback).
+    expect(
+      restoredDiagnostic(
+        [{ sender: "ai", kind: "studio_error", text: "provider at capacity" }],
+        "",
+      ),
+    ).toBe("");
   });
 
   it("carries the build diagnostic into failed and ready-with-warning states", () => {

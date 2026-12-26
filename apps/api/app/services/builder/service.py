@@ -645,9 +645,33 @@ def _save_assistant(db: Session, project: StudioProject, text: str, kind: str) -
     return row.id
 
 
-def _error_outcome(db, project, message, code, user_text):
+def _runtime_diagnostic_text(result) -> str:
+    """Durable `studio_error` detail: generic message + sanitized excerpt.
+
+    The excerpt reaching here was already sanitized/capped at the executor
+    boundary (500 chars); it is stored as a clearly-marked suffix so the
+    workspace's latest-error derivation and the builder's repair context
+    both see it after reloads. Failed smoke-check names are included so
+    the UI/agent can see *which* runtime gate failed. Also accepts an
+    agent-raised BuilderError carrying the last failure's fields.
+    """
+    diagnostic = (getattr(result, "runtime_diagnostic", "") or "").strip()
+    checks = getattr(result, "smoke_checks", None)
+    if not isinstance(checks, dict) or not checks:
+        alt = getattr(result, "last_smoke_checks", None)
+        checks = alt if isinstance(alt, dict) else {}
+    failed = [k for k, v in checks.items() if v is not True] if isinstance(checks, dict) else []
+    parts: list[str] = []
+    if failed:
+        parts.append("Failed checks: " + ", ".join(failed[:6]))
+    if diagnostic:
+        parts.append(f"Runtime diagnostic [untrusted build output]:\n{diagnostic}")
+    return "\n".join(parts)
+
+
+def _error_outcome(db, project, message, code, user_text, detail: str = ""):
     message_id = _save_assistant(
-        db, project, message, "studio_error"
+        db, project, message if not detail else f"{message}\n{detail}", "studio_error"
     )
     return BuilderJobOutcome(
         kind="error", text=message, message_id=message_id, error_code=code
@@ -830,7 +854,20 @@ def execute_app_job(
                 "provider_invalid_response": "The AI provider returned an invalid response. Please try again.",
                 "builder_unavailable": "The application builder is unavailable right now. Please try again later.",
             }.get(exc.code, "The application could not be built. Please try again.")
-            return _error_outcome(db, project, message, exc.code, text)
+            # Agent-loop failures (step/build exhaustion after a rejected
+            # finish) still persist the latest runtime diagnostic durably.
+            detail = _runtime_diagnostic_text(exc)
+            failed_outcome = _error_outcome(
+                db, project, message, exc.code, text, detail=detail
+            )
+            failed_outcome.build = {
+                "status": "failed",
+                "error_code": exc.code,
+                "smoke_checks": dict(getattr(exc, "smoke_checks", None) or {}),
+            }
+            if getattr(exc, "runtime_diagnostic", ""):
+                failed_outcome.build["runtime_diagnostic"] = exc.runtime_diagnostic
+            return failed_outcome
     else:
         files = _stub_file_set(base_files, text)
     # T2-B3: reference-game bundle data is injected now (random uncorrelated
@@ -907,7 +944,10 @@ def execute_app_job(
             "dependency_install_failed": "The application dependencies could not be installed. Please try again.",
             "smoke_failed": "The built application failed its smoke test and was not saved.",
         }.get(result.error_code or "", "The application could not be built. Please try again.")
-        outcome = _error_outcome(db, project, message, result.error_code or "build_failed", text)
+        outcome = _error_outcome(
+            db, project, message, result.error_code or "build_failed", text,
+            detail=_runtime_diagnostic_text(result),
+        )
         outcome.plan = plan
         outcome.files = sorted(files)
         outcome.build = {

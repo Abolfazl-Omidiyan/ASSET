@@ -40,6 +40,25 @@ function latestError(messages: ChatMessage[]): string {
   return "";
 }
 
+/**
+ * Durable diagnostic recovery: a failed build persists its sanitized
+ * excerpt inside the studio_error message text. When no live build event
+ * supplied one this session, recover it from that latest error — a later
+ * success already cleared `latestError`, so stale failures never revive.
+ */
+export function restoredDiagnostic(
+  messages: ChatMessage[],
+  liveDiagnostic: string,
+): string {
+  if (liveDiagnostic) return liveDiagnostic;
+  const errorText = latestError(messages);
+  const marker = "Runtime diagnostic [untrusted build output]:";
+  const at = errorText.indexOf(marker);
+  if (at < 0) return "";
+  const excerpt = errorText.slice(at + marker.length).trim();
+  return excerpt ? `Uncaught runtime failure:\n${excerpt}` : "";
+}
+
 export function StudioWorkspace({
   project,
   messages,
@@ -146,7 +165,7 @@ export function StudioWorkspace({
     stage: activityStage,
     lastError: latestError(messages),
     previewError,
-    buildDiagnostic,
+    buildDiagnostic: restoredDiagnostic(messages, buildDiagnostic),
   });
 
   return (

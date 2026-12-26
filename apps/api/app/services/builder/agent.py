@@ -79,6 +79,19 @@ class AgentResult:
     completion_tokens: int = 0
     final_build: BuildOutcome | None = None
     build_manifest_hash: str | None = None
+    # Latest failed build's sanitized diagnostic ("" when the last build
+    # succeeded or none ran) so the service can persist it durably even
+    # when the agent never reaches finish.
+    last_runtime_diagnostic: str = ""
+    last_smoke_checks: dict = field(default_factory=dict)
+
+
+def _step_limit_error(state: dict) -> BuilderError:
+    """Step/build exhaustion error carrying the latest failure diagnostic."""
+    exc = BuilderError("build_failed", "Agent exceeded the maximum number of steps.")
+    exc.runtime_diagnostic = state.get("last_runtime_diagnostic", "") or ""
+    exc.smoke_checks = dict(state.get("last_smoke_checks") or {})
+    return exc
 
 
 def _manifest_hash(files: dict[str, str]) -> str:
@@ -319,6 +332,13 @@ class BuilderAgent:
             )
         )
         state["last_build_ok"] = outcome.ok
+        # Remember the latest failure's diagnostic so a job that ends via
+        # exhausted steps/builds (never reaching the service rebuild) can
+        # still persist it durably; cleared on success.
+        state["last_runtime_diagnostic"] = (
+            "" if outcome.ok else (getattr(outcome, "runtime_diagnostic", "") or "")
+        )
+        state["last_smoke_checks"] = dict(outcome.smoke_checks or {})
         state["final_build"] = outcome if outcome.ok else None
         state["final_build_hash"] = _manifest_hash(files) if outcome.ok else None
         payload: dict = {
@@ -342,7 +362,7 @@ class BuilderAgent:
         with deps.lock:
             deps.steps += 1
             if deps.steps > self.max_steps:
-                raise BuilderError("build_failed", "Agent exceeded the maximum number of steps.")
+                raise _step_limit_error(deps.state)
             result_text, finished = self._apply_tool(name, args, deps.files, deps.state)
             if finished:
                 deps.finished = True
@@ -476,6 +496,8 @@ class BuilderAgent:
             completion_tokens=model.completion_tokens,
             final_build=deps.state.get("final_build"),
             build_manifest_hash=deps.state.get("final_build_hash"),
+            last_runtime_diagnostic=deps.state.get("last_runtime_diagnostic", "") or "",
+            last_smoke_checks=dict(deps.state.get("last_smoke_checks") or {}),
         )
 
     def _run_pydantic(self, *, files, state, manifest, instruction, user_text, conversation_context: str = "") -> AgentResult:
@@ -618,5 +640,7 @@ class BuilderAgent:
                     prompt_tokens=prompt_total, completion_tokens=completion_total,
                     final_build=state.get("final_build"),
                     build_manifest_hash=state.get("final_build_hash"),
+                    last_runtime_diagnostic=state.get("last_runtime_diagnostic", "") or "",
+                    last_smoke_checks=dict(state.get("last_smoke_checks") or {}),
                 )
-        raise BuilderError("build_failed", "Agent exceeded the maximum number of steps.")
+        raise _step_limit_error(state)
