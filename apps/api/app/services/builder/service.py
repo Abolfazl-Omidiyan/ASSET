@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.models.chat import ChatHistory
 from app.models.studio_app import StudioAppAttempt, StudioAppFileBlob, StudioAppVersion
 from app.models.studio_job import StudioJob
 from app.models.studio_project import StudioProject
@@ -36,6 +37,12 @@ from app.services.builder.types import (
 )
 
 logger = logging.getLogger("asset.studio.builder")
+
+# Bounded builder conversation context: latest N prior messages, hard
+# character caps, current message excluded (it is already the request).
+BUILDER_HISTORY_MAX_MESSAGES = 12
+BUILDER_HISTORY_MAX_CHARS = 6000
+BUILDER_HISTORY_PER_MESSAGE_CHARS = 1200
 
 TEMPLATE_DEPENDENCIES = {"react": "^19.3.1", "react-dom": "^19.3.1"}
 
@@ -669,6 +676,73 @@ def _enforce_writable_surface(base_files: dict[str, str], files: dict[str, str])
             )
 
 
+def _builder_conversation_context(
+    db: Session, project: StudioProject, owner: User, current_message_id
+) -> str:
+    """Bounded prior conversation for the builder, chronological order.
+
+    Scoped to the project owner's own chat session (the job's project was
+    already owner-checked by the caller); the current user message is
+    excluded by id because it is passed separately as the request.
+    Returns "" when there is no usable history — context is an
+    enhancement and must never break a build.
+    """
+    session_id = getattr(project, "chat_session_id", None)
+    owner_id = getattr(owner, "id", None) or getattr(project, "owner_id", None)
+    if not session_id or owner_id is None:
+        return ""
+    try:
+        rows = db.scalars(
+            select(ChatHistory)
+            .where(
+                ChatHistory.learner_id == owner_id,
+                ChatHistory.session_id == session_id,
+                ChatHistory.sender.in_(("user", "agent", "ai")),
+            )
+            .order_by(ChatHistory.id.desc())
+            .limit(BUILDER_HISTORY_MAX_MESSAGES + 1)
+        ).all()
+    except Exception:  # context is best-effort by design
+        logger.warning("builder conversation context unavailable", exc_info=True)
+        return ""
+    prior = [r for r in rows if r.id != current_message_id][
+        :BUILDER_HISTORY_MAX_MESSAGES
+    ]
+    lines: list[str] = []
+    total = 0
+    for row in prior:  # newest first: keep the most recent within budget
+        text = (row.text or "").strip()
+        if not text:
+            continue
+        if len(text) > BUILDER_HISTORY_PER_MESSAGE_CHARS:
+            text = text[: BUILDER_HISTORY_PER_MESSAGE_CHARS - 1].rstrip() + "…"
+        label = "User" if row.sender == "user" else "Assistant"
+        line = f"{label}: {text}"
+        if lines and total + len(line) + 1 > BUILDER_HISTORY_MAX_CHARS:
+            break
+        lines.append(line)
+        total += len(line) + 1
+    lines.reverse()
+    return "\n".join(lines)
+
+
+def _agent_accepts_conversation_context(agent) -> bool:
+    """True when the agent's run() can receive conversation_context.
+
+    Keeps injected/test agents with the legacy run signature working:
+    context is passed only when non-empty and accepted.
+    """
+    import inspect
+
+    try:
+        params = inspect.signature(agent.run).parameters
+    except (TypeError, ValueError):
+        return False
+    if "conversation_context" in params:
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 def execute_app_job(
     db: Session, job: StudioJob, project: StudioProject, owner: User, text: str,
     agent=None, artifact_store=None, source_edit_files: dict | None = None,
@@ -733,11 +807,22 @@ def execute_app_job(
         agent_base_files = dict(base_files)
         if current is None and not base_files:
             agent_base_files = template_files(text)
+        # Bounded prior conversation so follow-ups ("make them faster")
+        # keep their antecedents; the current message stays the request.
+        conversation_context = _builder_conversation_context(
+            db, project, owner, getattr(job, "user_message_id", None)
+        )
+        run_kwargs = {
+            "base_files": agent_base_files,
+            "user_text": text,
+            "job_id": job.id,
+            "project_id": project.id,
+            "owner_id": owner.id,
+        }
+        if conversation_context and _agent_accepts_conversation_context(agent):
+            run_kwargs["conversation_context"] = conversation_context
         try:
-            agent_result = agent.run(
-                base_files=agent_base_files, user_text=text,
-                job_id=job.id, project_id=project.id, owner_id=owner.id,
-            )
+            agent_result = agent.run(**run_kwargs)
             files = agent_result.files
         except BuilderError as exc:
             message = {
