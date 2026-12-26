@@ -13,17 +13,22 @@ Design rules:
   `agent_unconfigured` at the API edge) — identical posture to the legacy
   agents, and a keyless/misconfigured companion surface never falls back to
   the studio credential (and vice versa).
-- **No tools.** Agents built here register **no** tools: no shell, no
-  filesystem, no database, no network beyond the model call itself. Tool
-  execution stays with the existing bounded loops (orchestrator/builder),
-  whose ownership/publishing checks remain in backend code.
-- **Not yet wired into request paths.** Existing orchestrator/chat/builder
-  flows are unchanged; this adapter is the typed entry point future callers
-  adopt deliberately (offline-tested with TestModel/FunctionModel).
+- **Tool-free by default.** `build_agent`/`ask` register **no** tools: no
+  shell, no filesystem, no database, no network beyond the model call
+  itself. Tool-enabled agents exist only via `build_tool_agent`, where the
+  caller supplies typed tool functions whose execution stays in existing
+  backend code (e.g. the Studio builder's validated `_apply_tool` path) —
+  this adapter never grants tool functions new capabilities.
+- **Studio builder wiring.** The builder's `pydantic_ai` transport uses
+  `build_async_openai_client` + `build_tool_agent`: a dedicated
+  `AsyncOpenAI` client (never the synchronous cached client) handed to
+  `OpenAIProvider(openai_client=...)`, owned by the caller and closed on
+  the same event loop. Existing orchestrator/chat flows are unchanged.
 """
 
 from __future__ import annotations
 
+from openai import AsyncOpenAI
 from pydantic_ai import Agent
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -67,3 +72,92 @@ def ask(prompt: str, *, surface: Surface, model=None, instructions: str = "") ->
     for ``surface``."""
     agent = build_agent(surface=surface, model=model, instructions=instructions)
     return agent.run_sync(prompt).output
+
+
+def _not_configured(surface: Surface) -> AgentNotConfigured:
+    return AgentNotConfigured(
+        f"No API key configured for the {surface} surface. Set "
+        f"{surface.upper()}_AI_API_KEY (or the legacy AI_API_KEY) in the "
+        "server environment to enable AI generation."
+    )
+
+
+def build_async_openai_client(*, surface: Surface) -> AsyncOpenAI:
+    """Dedicated async client for ``surface`` (fail-closed when keyless).
+
+    Studio-builder callers own the returned client: pass it to
+    `build_tool_agent(openai_client=...)` and `await client.close()` on the
+    same event loop that runs the agent. Never the synchronous cached
+    client from `app.agents.providers.get_client`.
+    """
+    api_key, _resolved_model = resolve_credentials(surface)
+    if not api_key:
+        raise _not_configured(surface)
+    return AsyncOpenAI(
+        base_url=settings.ai_base_url,
+        api_key=api_key,
+        timeout=settings.ai_request_timeout_s,
+    )
+
+
+def build_async_model(
+    *,
+    surface: Surface,
+    model_name: str | None = None,
+    openai_client: AsyncOpenAI | None = None,
+) -> OpenAIChatModel:
+    """Async-lifecycle OpenAI chat model for ``surface`` only.
+
+    With ``openai_client`` (the Studio builder path) the provider wraps
+    that exact client; without one, a fresh provider is built from the
+    surface's resolved credentials (still fail-closed keyless).
+    """
+    api_key, resolved_model = resolve_credentials(surface)
+    if openai_client is None:
+        if not api_key:
+            raise _not_configured(surface)
+        provider = OpenAIProvider(
+            base_url=settings.ai_base_url,
+            api_key=api_key,
+        )
+    else:
+        provider = OpenAIProvider(openai_client=openai_client)
+    return OpenAIChatModel(model_name or resolved_model, provider=provider)
+
+
+def build_tool_agent(
+    *,
+    surface: Surface,
+    model=None,
+    model_name: str | None = None,
+    openai_client: AsyncOpenAI | None = None,
+    tools=None,
+    deps_type=None,
+    instructions: str = "",
+    output_type=str,
+    model_settings=None,
+) -> Agent:
+    """Typed tool-enabled agent for ``surface``.
+
+    ``tools`` are caller-supplied `pydantic_ai.Tool` objects whose
+    functions execute in existing backend code; this adapter adds no tool
+    capabilities of its own. ``model`` injection (TestModel/FunctionModel)
+    is for offline tests and bypasses client construction entirely;
+    production callers omit it and pass their owned ``openai_client``.
+    """
+    resolved = model
+    if resolved is None:
+        resolved = build_async_model(
+            surface=surface, model_name=model_name, openai_client=openai_client
+        )
+    kwargs: dict = {
+        "instructions": instructions or None,
+        "output_type": output_type,
+    }
+    if model_settings is not None:
+        kwargs["model_settings"] = model_settings
+    if tools:
+        kwargs["tools"] = list(tools)
+    if deps_type is not None:
+        kwargs["deps_type"] = deps_type
+    return Agent(resolved, **kwargs)
