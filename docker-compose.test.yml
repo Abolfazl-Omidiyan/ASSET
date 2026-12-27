@@ -2,7 +2,7 @@
 # ASSET — isolated user-test override (M8-4I). Deploys ALONGSIDE the live
 # pilot in /srv/asset without touching it, its containers, Caddy, or data.
 #
-# Usage (real generation; Compose v2.24+ required for !reset):
+# Usage (real generation; Compose v2.24+ required for !override):
 #   docker compose -p asset-test \
 #     -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.test.yml \
 #     up -d --build
@@ -11,9 +11,10 @@
 # - project name asset-test => containers/networks/volumes are namespaced
 #   (assets-test_*); pilot volumes (pgdata) are NEVER reused — db uses a
 #   fresh asset-test_pgdata, artifacts use asset-test_artifacts.
-# - every ports/volumes entry uses !reset so the base/prod 0.0.0.0 and
-#   pilot-port bindings are discarded, never appended (Compose merges
-#   multi-value options by concatenation; !reset replaces them).
+# - every ports/volumes entry uses !override so the base/prod 0.0.0.0 and
+#   pilot-port bindings are replaced, never appended (Compose merges
+#   multi-value options by concatenation; !override replaces them).
+#   (!reset must NOT be used here: it resolves to empty/missing.)
 # - loopback-only published ports on NON-conflicting host ports:
 #     db 127.0.0.1:15432, redis 127.0.0.1:16379,
 #     api 127.0.0.1:18000, web 127.0.0.1:13000
@@ -29,26 +30,26 @@ services:
   db:
     restart: unless-stopped
     # Fresh volume under this project; explicitly NOT the pilot's pgdata.
-    volumes: !reset
+    volumes: !override
       - pgdata:/var/lib/postgresql/data
-    ports: !reset
+    ports: !override
       - "127.0.0.1:15432:5432"
 
   redis:
     restart: unless-stopped
-    ports: !reset
+    ports: !override
       - "127.0.0.1:16379:6379"
 
   api:
     restart: unless-stopped
-    volumes: !reset
+    volumes: !override
       - artifacts:/data/artifacts
-    ports: !reset
+    ports: !override
       - "127.0.0.1:18000:8000"
 
   web:
     restart: unless-stopped
-    ports: !reset
+    ports: !override
       - "127.0.0.1:13000:3000"
 
 volumes:

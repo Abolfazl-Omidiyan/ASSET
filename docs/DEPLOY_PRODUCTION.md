@@ -7,7 +7,7 @@ and the GitHub Actions builder. The base `docker-compose.yml` alone is a
 unmodified. This runbook pairs it with `docker-compose.prod.yml`.
 
 ## 1. Prerequisites (owner-provided, never committed)
-- Host with **Docker Compose v2.24+** (the prod override uses the `!reset`
+- Host with **Docker Compose v2.24+** (the prod override uses the `!override`
   tag; verify with `docker compose version`); DNS + TLS for the test origin.
 - Secrets entered **only** in the host environment file at the **repo root**
   (Compose interpolation reads the first `-f` file's directory — copying
@@ -63,7 +63,7 @@ once these are set to real values, and never dispatches without them.
 From a clean checkout of the release merge commit on the host, with the
 repo-root `.env` from §2 in place:
 ```
-docker compose version    # must report v2.24 or newer (!reset support)
+docker compose version    # must report v2.24 or newer (!override support)
 docker compose -f docker-compose.yml -f docker-compose.prod.yml config --services
 docker compose -f docker-compose.yml -f docker-compose.prod.yml build
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
@@ -71,7 +71,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 Verify the effective binds before starting users:
 `docker compose -f docker-compose.yml -f docker-compose.prod.yml config`
 must show **only** `127.0.0.1:5432`, `127.0.0.1:6379`, `127.0.0.1:8000`,
-`127.0.0.1:3000` — the override uses `!reset` on every `ports`/`volumes`
+`127.0.0.1:3000` — the override uses `!override` on every `ports`/`volumes`
 entry because Compose otherwise *concatenates* multi-value options and the
 base file's `0.0.0.0` bindings would survive. The override sets
 `restart: unless-stopped`, mounts the persistent `artifacts` volume at
@@ -156,7 +156,7 @@ its containers, Caddy, or data:
   ```
 - **Port allocation (loopback-only, non-conflicting):**
   db `127.0.0.1:15432`, redis `127.0.0.1:16379`, api `127.0.0.1:18000`,
-  web `127.0.0.1:13000`. The test override uses `!reset` on every
+  web `127.0.0.1:13000`. The test override uses `!override` on every
   `ports`/`volumes` entry so base/prod bindings are replaced, never appended.
 - **Independent volumes:** project `asset-test` namespaces everything
   (`asset-test_pgdata`, `asset-test_artifacts`, `asset-test_default` network);
