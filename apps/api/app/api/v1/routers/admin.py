@@ -198,19 +198,26 @@ def get_audit_logs(
 def run_retention_purge(
     chat_days: int | None = Query(default=None, ge=0, le=3650),
     agent_run_days: int | None = Query(default=None, ge=0, le=3650),
+    job_events_days: int | None = Query(default=None, ge=0, le=3650),
     admin: User = Depends(require_role("admin")),
     db: Session = Depends(get_db),
 ) -> PurgeResult:
-    """Delete chat/agent-run rows older than the retention window.
+    """Delete chat/agent-run/job-event rows older than the retention window.
 
     Omit the query params to use the configured retention defaults.
     """
-    purged = retention.purge(db, chat_days=chat_days, agent_run_days=agent_run_days)
+    purged = retention.purge(
+        db, chat_days=chat_days, agent_run_days=agent_run_days,
+        job_events_days=job_events_days,
+    )
     audit.record(
         db,
         actor_id=admin.id,
         action="admin.maintenance.purged",
         target_type="retention",
-        detail={"purged": purged, "chat_days": chat_days, "agent_run_days": agent_run_days},
+        detail={
+            "purged": purged, "chat_days": chat_days,
+            "agent_run_days": agent_run_days, "job_events_days": job_events_days,
+        },
     )
     return PurgeResult(purged=purged)

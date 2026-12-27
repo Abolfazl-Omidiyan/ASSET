@@ -68,14 +68,28 @@ def get_job(db: Session, job_id: str, user: User) -> StudioJob:
 
 
 def get_events(db: Session, job_id: str, user: User, after: int = 0):
-    _job_or_404(db, job_id, user)
-    return list(
+    job = _job_or_404(db, job_id, user)
+    rows = list(
         db.scalars(
             select(StudioJobEvent)
             .where(StudioJobEvent.job_id == job_id, StudioJobEvent.seq > after)
             .order_by(StudioJobEvent.seq)
         ).all()
     )
+    # Expired-cursor detection: retention may have purged older events of
+    # this terminal job. If the client's cursor falls into a purged gap
+    # (events exist beyond it, but the immediate successor is missing),
+    # flag it instead of silently implying full delivery. Terminal jobs
+    # only — active/queued/leased jobs are never purged.
+    if rows:
+        # Reset first: the session identity map may return instances a
+        # previous call already flagged.
+        rows[0].cursor_gap = bool(
+            after > 0
+            and job.status in TERMINAL_STATES
+            and rows[0].seq > after + 1
+        )
+    return rows
 
 
 def active_job(db: Session, project_id: int, user: User) -> StudioJob | None:
@@ -948,6 +962,7 @@ def iter_job_events(job_id: str, after: int = 0, timeout_seconds: int | None = N
     )
     deadline = time.monotonic() + timeout
     cursor = after
+    first_batch = True
     while True:
         with SessionLocal() as db:
             # Read the job status FIRST: status and its terminal events are
@@ -962,10 +977,24 @@ def iter_job_events(job_id: str, after: int = 0, timeout_seconds: int | None = N
                 .where(StudioJobEvent.job_id == job_id, StudioJobEvent.seq > cursor)
                 .order_by(StudioJobEvent.seq)
             ).all()
-            payloads = [
-                (event.seq, event.event_type, json.loads(event.payload_json))
-                for event in events
-            ]
+            payloads = []
+            for index, event in enumerate(events):
+                payload = json.loads(event.payload_json)
+                # Expired-cursor gap on the first streamed batch (retention
+                # purged events after the client's cursor): flag it on the
+                # first event so the client never mistakes this replay for
+                # complete delivery. Terminal jobs only (never purged
+                # while active); cursor advanced per event afterwards.
+                if (
+                    first_batch
+                    and index == 0
+                    and after > 0
+                    and status_value in TERMINAL_STATES
+                    and event.seq > after + 1
+                ):
+                    payload = {**payload, "cursor_gap": True}
+                payloads.append((event.seq, event.event_type, payload))
+            first_batch = False
         for payload in payloads:
             cursor = payload[0]
             yield payload

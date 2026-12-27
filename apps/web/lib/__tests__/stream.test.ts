@@ -209,4 +209,105 @@ describe("streamRequest", () => {
     expect(onDone).toHaveBeenCalledTimes(1);
     expect(onError).not.toHaveBeenCalled();
   });
+
+  it("reconciles from durable status when a replayed stream carries a cursor gap", async () => {
+    // Retention purged events after the client's cursor: the first
+    // replayed frame is flagged cursor_gap and must NOT be dispatched as
+    // delivered. The client falls back to the job's durable outcome.
+    const jobId = "sj_gap_1";
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        sseResponse(
+          [
+            `id: ${jobId}:1\nevent: status\ndata: {"text":"working","job_id":"${jobId}"}\n\n`,
+          ],
+          { "X-Studio-Job-ID": jobId },
+        ),
+      )
+      .mockResolvedValueOnce(
+        sseResponse([
+          `id: ${jobId}:5\nevent: delta\ndata: {"text":"should not dispatch","cursor_gap":true}\n\n`,
+          `id: ${jobId}:6\nevent: preview_ready\ndata: {"version_id":42}\n\n`,
+        ]),
+      )
+      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: jobId,
+          status: "succeeded",
+          result_version_id: 42,
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onDelta = vi.fn();
+    const onPreviewReady = vi.fn();
+    const onDone = vi.fn();
+    const onError = vi.fn();
+
+    await api.studio.streamMessage(
+      11,
+      "hello",
+      { onDelta, onPreviewReady, onDone, onError },
+      "idem-gap-0001",
+    );
+
+    // Gapped frames were never dispatched as delivered content…
+    expect(onDelta).not.toHaveBeenCalled();
+    expect(onPreviewReady).not.toHaveBeenCalled();
+    // …and the durable succeeded status reconciles exactly once.
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("skips dispatching a gapped REST replay range and uses durable status", async () => {
+    const jobId = "sj_gap_2";
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        sseResponse(
+          [`id: ${jobId}:1\nevent: status\ndata: {"text":"working","job_id":"${jobId}"}\n\n`],
+          { "X-Studio-Job-ID": jobId },
+        ),
+      )
+      .mockRejectedValueOnce(new TypeError("network down"))
+      .mockResolvedValueOnce(
+        jsonResponse([
+          {
+            seq: 5,
+            event_type: "preview_ready",
+            payload: { version_id: 9 },
+            created_at: "2026-12-26T00:00:00",
+            cursor_gap: true,
+          },
+          {
+            seq: 6,
+            event_type: "done",
+            payload: {},
+            created_at: "2026-12-26T00:00:01",
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ id: jobId, status: "succeeded", result_version_id: 9 }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onPreviewReady = vi.fn();
+    const onDone = vi.fn();
+    const onError = vi.fn();
+
+    await api.studio.streamMessage(
+      12,
+      "hello",
+      { onPreviewReady, onDone, onError },
+      "idem-gap-0002",
+    );
+
+    // Gapped REST range skipped entirely; durable status reported once.
+    expect(onPreviewReady).not.toHaveBeenCalled();
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+  });
 });

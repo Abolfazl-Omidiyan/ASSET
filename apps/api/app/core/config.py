@@ -159,6 +159,10 @@ class Settings(BaseSettings):
     # --- Data retention (days; purge deletes rows older than this) ---
     retention_chat_days: int = 365
     retention_agent_run_days: int = 365
+    # Studio job events of terminal jobs: kept for replay/recovery, then
+    # purged in bounded batches. 0 disables this purge.
+    retention_job_events_days: int = 90
+    retention_job_events_batch: int = 1000
 
     # --- LLM provider (OpenAI-compatible) ---
     ai_base_url: str = "https://api.openai.com/v1"
