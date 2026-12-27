@@ -117,7 +117,11 @@ def _game_zip(entries_extra=None, result=None):
         zf.writestr("dist/assets/index.js", "// game bundle")
         zf.writestr("result.json", _json.dumps(result or {
             "ok": True,
-            "smoke_checks": {"index_html": True, "js_asset": True},
+            "smoke_checks": {
+                "index_html": True, "js_asset": True,
+                "runtime_load": True, "runtime_root_nonempty": True,
+                "runtime_no_page_errors": True,
+            },
             "adversarial_checks": {
                 "sudo_denied": True, "runtime_token_unavailable": True,
                 "metadata_blocked": True, "egress_blocked": True,
