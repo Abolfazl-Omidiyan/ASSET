@@ -92,6 +92,10 @@ class Settings(BaseSettings):
     studio_builder_executor: str = "mock"
     # Phase 9C-3: real agent ("llm") vs deterministic stub ("stub", default).
     studio_builder_agent: str = "stub"
+    # Tool-calling transport for the builder agent: "openai" (default, direct
+    # OpenAI-compatible loop) or "pydantic_ai" (PydanticAI typed-tool agent).
+    # Selected once per agent run; never switched mid-run.
+    studio_builder_transport: str = "openai"
     # Phase 9C-3 safety gate: sandbox execution stays DISABLED until the E1
     # live Render verification and E2 provider probe pass (see 9C-2 report).
     studio_builder_sandbox_enabled: bool = False
@@ -155,6 +159,10 @@ class Settings(BaseSettings):
     # --- Data retention (days; purge deletes rows older than this) ---
     retention_chat_days: int = 365
     retention_agent_run_days: int = 365
+    # Studio job events of terminal jobs: kept for replay/recovery, then
+    # purged in bounded batches. 0 disables this purge.
+    retention_job_events_days: int = 90
+    retention_job_events_batch: int = 1000
 
     # --- LLM provider (OpenAI-compatible) ---
     ai_base_url: str = "https://api.openai.com/v1"

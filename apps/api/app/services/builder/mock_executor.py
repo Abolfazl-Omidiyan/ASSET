@@ -73,6 +73,9 @@ class MockExecutor(BaseExecutor):
         return True, "mock-build: ok (simulated)", []
 
     def smoke_test(self, workspace):
+        # Simulated checks only: the mock executor never runs a browser,
+        # so its results are NOT runtime proof (unlike the GitHub
+        # executor's headless-Chrome runtime verification).
         checks = {
             "index_html": bool(self._read(workspace, "index.html").strip()),
             "main_tsx": bool(self._read(workspace, "src/main.tsx").strip()),

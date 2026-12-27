@@ -356,6 +356,11 @@ export function AppEnvironment({
               The application could not be created
             </p>
             <p className="max-w-md text-xs text-danger">{state.message}</p>
+            {state.diagnostic && (
+              <p className="max-w-md whitespace-pre-wrap break-words text-[11px] text-danger">
+                {state.diagnostic}
+              </p>
+            )}
             <p className="max-w-md text-[11px] text-muted">
               Your conversation is preserved. Ask the Studio Agent in the chat
               to try again or correct the request — no preview is shown until
@@ -370,6 +375,11 @@ export function AppEnvironment({
               <p className="rounded-xl border border-warning-soft bg-warning-soft px-3 py-2 text-[11px] text-warning" role="status">
                 The last change did not complete: {state.warning} The preview
                 below still shows the last successfully created version.
+                {state.diagnostic && (
+                  <span className="mt-1 block whitespace-pre-wrap break-words">
+                    {state.diagnostic}
+                  </span>
+                )}
               </p>
             )}
             {appPublication && (
@@ -480,6 +490,11 @@ export function AppEnvironment({
               <p className="rounded-xl border border-warning-soft bg-warning-soft px-3 py-2 text-[11px] text-warning" role="status">
                 The last change did not complete: {state.warning} The preview
                 below still shows the last successfully created version.
+                {state.diagnostic && (
+                  <span className="mt-1 block whitespace-pre-wrap break-words">
+                    {state.diagnostic}
+                  </span>
+                )}
               </p>
             )}
             <ArtifactRenderer

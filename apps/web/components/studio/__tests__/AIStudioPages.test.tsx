@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import AIStudioPage from "@/app/ai-studio/page";
@@ -96,5 +97,81 @@ describe("AI Studio routes", () => {
     authState.authenticated = false;
     render(<AIStudioPage />);
     await waitFor(() => expect(nav.replace).toHaveBeenCalledWith("/login"));
+  });
+
+  it("prompt-first creation defaults to an artifact project and preserves the prompt", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.studio.createProject).mockResolvedValue(project);
+    render(<AIStudioPage />);
+    await screen.findByRole("heading", { name: "AI Studio" });
+
+    // Artifact is the selected default before any interaction.
+    expect(screen.getByRole("button", { name: "Artifact" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await user.type(screen.getByLabelText("Message"), "Make a matching game");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() =>
+      expect(api.studio.createProject).toHaveBeenCalledWith({
+        title: "Make a matching game",
+        kind: "artifact",
+      }),
+    );
+    expect(api.studio.createProject).toHaveBeenCalledTimes(1);
+    expect(nav.push).toHaveBeenCalledWith("/ai-studio/7");
+    expect(window.sessionStorage.getItem("studio:pendingPrompt:7")).toBe(
+      "Make a matching game",
+    );
+  });
+
+  it("selecting App sends kind=app on the prompt-first path and preserves the prompt", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.studio.createProject).mockResolvedValue(project);
+    render(<AIStudioPage />);
+    await screen.findByRole("heading", { name: "AI Studio" });
+
+    await user.click(screen.getByRole("button", { name: "App" }));
+    expect(screen.getByRole("button", { name: "App" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await user.type(
+      screen.getByLabelText("Message"),
+      "Build a flashcard trainer app",
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() =>
+      expect(api.studio.createProject).toHaveBeenCalledWith({
+        title: "Build a flashcard trainer app",
+        kind: "app",
+      }),
+    );
+    expect(api.studio.createProject).toHaveBeenCalledTimes(1);
+    expect(nav.push).toHaveBeenCalledWith("/ai-studio/7");
+    expect(window.sessionStorage.getItem("studio:pendingPrompt:7")).toBe(
+      "Build a flashcard trainer app",
+    );
+  });
+
+  it("selecting App sends kind=app on the ordinary New Project path", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.studio.createProject).mockResolvedValue(project);
+    render(<AIStudioPage />);
+    await screen.findByRole("heading", { name: "AI Studio" });
+
+    await user.click(screen.getByRole("button", { name: "App" }));
+    await user.click(screen.getByRole("button", { name: "New Project" }));
+
+    await waitFor(() =>
+      expect(api.studio.createProject).toHaveBeenCalledWith({
+        title: "Untitled project",
+        kind: "app",
+      }),
+    );
+    expect(api.studio.createProject).toHaveBeenCalledTimes(1);
+    expect(nav.push).toHaveBeenCalledWith("/ai-studio/7");
   });
 });

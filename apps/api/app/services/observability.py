@@ -159,11 +159,13 @@ def step_recorder(
 
 
 def recent_runs(db: Session, user_id: int, limit: int = 50) -> list[AgentRun]:
+    # id breaks created_at ties deterministically (rapid successive runs
+    # can share a timestamp; ordering by timestamp alone is undefined).
     return list(
         db.scalars(
             select(AgentRun)
             .where(AgentRun.user_id == user_id)
-            .order_by(AgentRun.created_at.desc())
+            .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
             .limit(limit)
         ).all()
     )

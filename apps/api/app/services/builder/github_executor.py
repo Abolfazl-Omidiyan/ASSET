@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import io
 import json
+import re
 import tarfile
 import time
 import urllib.error
@@ -41,6 +42,38 @@ MAX_ARTIFACT_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 MAX_ARTIFACT_FILE_BYTES = 25 * 1024 * 1024
 MAX_ARTIFACT_FILES = 500
 BUNDLE_TTL_SECONDS = 300
+
+# Runtime-diagnostic excerpt bounds (workflow output is untrusted evidence:
+# re-sanitized and re-capped here at the executor boundary).
+RUNTIME_DIAGNOSTIC_MAX_CHARS = 500
+RUNTIME_DIAGNOSTIC_MAX_LINES = 3
+RUNTIME_DIAGNOSTIC_LINE_CHARS = 200
+_URL_RE = re.compile(r"https?://[^\s'\")\]]+")
+_LOOPBACK_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?([/?#].*)?$")
+
+
+def _sanitize_runtime_diagnostic(value) -> str:
+    """Bounded, safe diagnostic excerpt from untrusted workflow output.
+
+    Non-string input yields "" (older results without the field stay
+    compatible). Control characters are stripped, non-loopback URLs are
+    replaced with a placeholder, and the result is capped to the first
+    RUNTIME_DIAGNOSTIC_MAX_LINES lines / RUNTIME_DIAGNOSTIC_MAX_CHARS.
+    """
+    if not isinstance(value, str):
+        return ""
+    cleaned_lines: list[str] = []
+    for raw in value.splitlines():
+        line = "".join(ch for ch in raw if ch >= " " or ch in "\t")
+        line = _URL_RE.sub(
+            lambda m: m.group(0) if _LOOPBACK_RE.match(m.group(0)) else "[url]",
+            line,
+        ).strip()
+        if line:
+            cleaned_lines.append(line[:RUNTIME_DIAGNOSTIC_LINE_CHARS])
+        if len(cleaned_lines) >= RUNTIME_DIAGNOSTIC_MAX_LINES:
+            break
+    return "\n".join(cleaned_lines)[:RUNTIME_DIAGNOSTIC_MAX_CHARS]
 
 # In-process bundle registry (monolith assumption, same as job threads):
 # job_id -> (tar.gz bytes, expiry epoch). Pruned opportunistically.
@@ -397,11 +430,21 @@ class GitHubActionsExecutor(BaseExecutor):
                                 error_code="build_failed", executor=self.name, duration_ms=duration)
         try:
             result = json.loads(zf.read("result.json").decode("utf-8"))
-        except Exception as exc:
-            raise BuilderError(ERR_BUILDER_UNAVAILABLE, "Artifact result.json is malformed.") from exc
+            if not isinstance(result, dict):
+                raise TypeError("result.json is not an object")
+        except Exception:  # noqa: BLE001 - malformed evidence fails closed below
+            # Malformed evidence fails closed as a typed smoke failure:
+            # no version is persisted and no preview is emitted.
+            return BuildOutcome(
+                ok=False, errors=["artifact result.json is malformed"],
+                error_code="smoke_failed", executor=self.name,
+                duration_ms=duration,
+            )
         # R1/R2 evidence binding: a success claim must carry the trusted
         # workflow's adversarial-check results, all true. Missing/false
         # checks downgrade the outcome to build_failed (never trusted).
+        # Optional diagnostic excerpt (older results may omit it entirely).
+        diagnostic = _sanitize_runtime_diagnostic(result.get("runtime_diagnostic"))
         adversarial = result.get("adversarial_checks") or {}
         required_checks = ("sudo_denied", "runtime_token_unavailable", "metadata_blocked", "egress_blocked")
         if result.get("ok") and not all(adversarial.get(k) is True for k in required_checks):
@@ -410,6 +453,29 @@ class GitHubActionsExecutor(BaseExecutor):
                 errors=["adversarial checks missing or failed"],
                 error_code="build_failed",
                 smoke_checks=result.get("smoke_checks") or {},
+                runtime_diagnostic=diagnostic,
+                executor=self.name, duration_ms=duration,
+            )
+        # Runtime verification evidence: a compiled app that crashes on
+        # load must not be accepted. All three checks must be explicitly
+        # true; missing/false/malformed evidence fails closed as
+        # smoke_failed (no version persisted, no preview_ready).
+        required_runtime = (
+            "runtime_load",
+            "runtime_root_nonempty",
+            "runtime_no_page_errors",
+        )
+        smoke_checks = result.get("smoke_checks") or {}
+        if result.get("ok") and not all(
+            smoke_checks.get(k) is True for k in required_runtime
+        ):
+            failed = [k for k in required_runtime if smoke_checks.get(k) is not True]
+            return BuildOutcome(
+                ok=False, logs=str(result.get("log_tail", ""))[-4000:],
+                errors=[f"runtime verification failed: {', '.join(failed)}"],
+                error_code="smoke_failed",
+                smoke_checks=smoke_checks,
+                runtime_diagnostic=diagnostic,
                 executor=self.name, duration_ms=duration,
             )
         if not result.get("ok"):
@@ -418,11 +484,13 @@ class GitHubActionsExecutor(BaseExecutor):
                 errors=[str(e) for e in (result.get("errors") or [])][:5],
                 error_code=str(result.get("error_code") or "build_failed"),
                 smoke_checks=result.get("smoke_checks") or {},
+                runtime_diagnostic=diagnostic,
                 executor=self.name, duration_ms=duration,
             )
         return BuildOutcome(
             ok=True, artifact_key=hashlib.sha256(raw).hexdigest(), artifact_bytes=raw,
             logs=str(result.get("log_tail", ""))[-4000:],
             smoke_checks=result.get("smoke_checks") or {},
+            runtime_diagnostic=diagnostic,
             executor=self.name, duration_ms=duration,
         )

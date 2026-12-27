@@ -53,6 +53,10 @@ class BuildOutcome:
     smoke_checks: dict[str, bool] = field(default_factory=dict)
     duration_ms: int = 0
     executor: str = "mock"
+    # Sanitized, capped browser-error excerpt from runtime verification
+    # (untrusted build output; empty when unavailable). Executor-agnostic:
+    # only the GitHub executor sets it from real browser evidence.
+    runtime_diagnostic: str = ""
 
 
 @dataclass

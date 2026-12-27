@@ -687,6 +687,7 @@ def get_job_events(
             event_type=event.event_type,
             payload=json.loads(event.payload_json),
             created_at=event.created_at,
+            cursor_gap=bool(getattr(event, "cursor_gap", False)),
         )
         for event in events
     ]

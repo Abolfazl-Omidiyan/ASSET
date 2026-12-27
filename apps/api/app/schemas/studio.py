@@ -84,6 +84,10 @@ class StudioJobEventOut(BaseModel):
     event_type: str
     payload: dict
     created_at: datetime
+    # True on the first returned event when retention purged older events
+    # after the client's cursor: those events were NOT delivered — the
+    # client must rely on durable job status (GET /jobs/{id}) instead.
+    cursor_gap: bool = False
 
 
 class StudioVersionOut(BaseModel):

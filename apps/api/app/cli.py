@@ -56,6 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     purge = sub.add_parser("purge", help="Delete rows older than the retention window")
     purge.add_argument("--chat-days", type=int, default=None)
     purge.add_argument("--agent-run-days", type=int, default=None)
+    purge.add_argument("--job-events-days", type=int, default=None)
 
     args = parser.parse_args(argv)
     if args.command == "promote":
@@ -63,14 +64,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "demote":
         return _set_role(args.email, "teacher", "cli.user.demoted")
     if args.command == "purge":
-        return _purge(args.chat_days, args.agent_run_days)
+        return _purge(args.chat_days, args.agent_run_days, args.job_events_days)
     parser.error("unknown command")
 
 
-def _purge(chat_days: int | None, agent_run_days: int | None) -> int:
+def _purge(chat_days: int | None, agent_run_days: int | None, job_events_days: int | None = None) -> int:
     db = SessionLocal()
     try:
-        purged = retention.purge(db, chat_days=chat_days, agent_run_days=agent_run_days)
+        purged = retention.purge(
+            db, chat_days=chat_days, agent_run_days=agent_run_days,
+            job_events_days=job_events_days,
+        )
         audit.record(
             db,
             actor_id=None,

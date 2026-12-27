@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.models.chat import ChatHistory
 from app.models.studio_app import StudioAppAttempt, StudioAppFileBlob, StudioAppVersion
 from app.models.studio_job import StudioJob
 from app.models.studio_project import StudioProject
@@ -36,6 +37,12 @@ from app.services.builder.types import (
 )
 
 logger = logging.getLogger("asset.studio.builder")
+
+# Bounded builder conversation context: latest N prior messages, hard
+# character caps, current message excluded (it is already the request).
+BUILDER_HISTORY_MAX_MESSAGES = 12
+BUILDER_HISTORY_MAX_CHARS = 6000
+BUILDER_HISTORY_PER_MESSAGE_CHARS = 1200
 
 TEMPLATE_DEPENDENCIES = {"react": "^19.3.1", "react-dom": "^19.3.1"}
 
@@ -638,9 +645,33 @@ def _save_assistant(db: Session, project: StudioProject, text: str, kind: str) -
     return row.id
 
 
-def _error_outcome(db, project, message, code, user_text):
+def _runtime_diagnostic_text(result) -> str:
+    """Durable `studio_error` detail: generic message + sanitized excerpt.
+
+    The excerpt reaching here was already sanitized/capped at the executor
+    boundary (500 chars); it is stored as a clearly-marked suffix so the
+    workspace's latest-error derivation and the builder's repair context
+    both see it after reloads. Failed smoke-check names are included so
+    the UI/agent can see *which* runtime gate failed. Also accepts an
+    agent-raised BuilderError carrying the last failure's fields.
+    """
+    diagnostic = (getattr(result, "runtime_diagnostic", "") or "").strip()
+    checks = getattr(result, "smoke_checks", None)
+    if not isinstance(checks, dict) or not checks:
+        alt = getattr(result, "last_smoke_checks", None)
+        checks = alt if isinstance(alt, dict) else {}
+    failed = [k for k, v in checks.items() if v is not True] if isinstance(checks, dict) else []
+    parts: list[str] = []
+    if failed:
+        parts.append("Failed checks: " + ", ".join(failed[:6]))
+    if diagnostic:
+        parts.append(f"Runtime diagnostic [untrusted build output]:\n{diagnostic}")
+    return "\n".join(parts)
+
+
+def _error_outcome(db, project, message, code, user_text, detail: str = ""):
     message_id = _save_assistant(
-        db, project, message, "studio_error"
+        db, project, message if not detail else f"{message}\n{detail}", "studio_error"
     )
     return BuilderJobOutcome(
         kind="error", text=message, message_id=message_id, error_code=code
@@ -667,6 +698,73 @@ def _enforce_writable_surface(base_files: dict[str, str], files: dict[str, str])
                 ERR_INVALID_FILES,
                 f"Path is not writable by the builder agent: {path}",
             )
+
+
+def _builder_conversation_context(
+    db: Session, project: StudioProject, owner: User, current_message_id
+) -> str:
+    """Bounded prior conversation for the builder, chronological order.
+
+    Scoped to the project owner's own chat session (the job's project was
+    already owner-checked by the caller); the current user message is
+    excluded by id because it is passed separately as the request.
+    Returns "" when there is no usable history — context is an
+    enhancement and must never break a build.
+    """
+    session_id = getattr(project, "chat_session_id", None)
+    owner_id = getattr(owner, "id", None) or getattr(project, "owner_id", None)
+    if not session_id or owner_id is None:
+        return ""
+    try:
+        rows = db.scalars(
+            select(ChatHistory)
+            .where(
+                ChatHistory.learner_id == owner_id,
+                ChatHistory.session_id == session_id,
+                ChatHistory.sender.in_(("user", "agent", "ai")),
+            )
+            .order_by(ChatHistory.id.desc())
+            .limit(BUILDER_HISTORY_MAX_MESSAGES + 1)
+        ).all()
+    except Exception:  # context is best-effort by design
+        logger.warning("builder conversation context unavailable", exc_info=True)
+        return ""
+    prior = [r for r in rows if r.id != current_message_id][
+        :BUILDER_HISTORY_MAX_MESSAGES
+    ]
+    lines: list[str] = []
+    total = 0
+    for row in prior:  # newest first: keep the most recent within budget
+        text = (row.text or "").strip()
+        if not text:
+            continue
+        if len(text) > BUILDER_HISTORY_PER_MESSAGE_CHARS:
+            text = text[: BUILDER_HISTORY_PER_MESSAGE_CHARS - 1].rstrip() + "…"
+        label = "User" if row.sender == "user" else "Assistant"
+        line = f"{label}: {text}"
+        if lines and total + len(line) + 1 > BUILDER_HISTORY_MAX_CHARS:
+            break
+        lines.append(line)
+        total += len(line) + 1
+    lines.reverse()
+    return "\n".join(lines)
+
+
+def _agent_accepts_conversation_context(agent) -> bool:
+    """True when the agent's run() can receive conversation_context.
+
+    Keeps injected/test agents with the legacy run signature working:
+    context is passed only when non-empty and accepted.
+    """
+    import inspect
+
+    try:
+        params = inspect.signature(agent.run).parameters
+    except (TypeError, ValueError):
+        return False
+    if "conversation_context" in params:
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 def execute_app_job(
@@ -719,7 +817,9 @@ def execute_app_job(
     if agent is None and source_edit_files is None and (settings.studio_builder_agent or "stub").strip().lower() == "llm":
         from app.services.builder.agent import BuilderAgent
 
-        agent = BuilderAgent()
+        # Transport ("openai" default | "pydantic_ai") is selected once for
+        # the run from settings; the direct OpenAI loop remains the default.
+        agent = BuilderAgent(transport=settings.studio_builder_transport)
     if source_edit_files is not None:
         pass  # files preset above; validation pipeline below still applies
     elif agent is not None:
@@ -731,11 +831,22 @@ def execute_app_job(
         agent_base_files = dict(base_files)
         if current is None and not base_files:
             agent_base_files = template_files(text)
+        # Bounded prior conversation so follow-ups ("make them faster")
+        # keep their antecedents; the current message stays the request.
+        conversation_context = _builder_conversation_context(
+            db, project, owner, getattr(job, "user_message_id", None)
+        )
+        run_kwargs = {
+            "base_files": agent_base_files,
+            "user_text": text,
+            "job_id": job.id,
+            "project_id": project.id,
+            "owner_id": owner.id,
+        }
+        if conversation_context and _agent_accepts_conversation_context(agent):
+            run_kwargs["conversation_context"] = conversation_context
         try:
-            agent_result = agent.run(
-                base_files=agent_base_files, user_text=text,
-                job_id=job.id, project_id=project.id, owner_id=owner.id,
-            )
+            agent_result = agent.run(**run_kwargs)
             files = agent_result.files
         except BuilderError as exc:
             message = {
@@ -743,7 +854,20 @@ def execute_app_job(
                 "provider_invalid_response": "The AI provider returned an invalid response. Please try again.",
                 "builder_unavailable": "The application builder is unavailable right now. Please try again later.",
             }.get(exc.code, "The application could not be built. Please try again.")
-            return _error_outcome(db, project, message, exc.code, text)
+            # Agent-loop failures (step/build exhaustion after a rejected
+            # finish) still persist the latest runtime diagnostic durably.
+            detail = _runtime_diagnostic_text(exc)
+            failed_outcome = _error_outcome(
+                db, project, message, exc.code, text, detail=detail
+            )
+            failed_outcome.build = {
+                "status": "failed",
+                "error_code": exc.code,
+                "smoke_checks": dict(getattr(exc, "smoke_checks", None) or {}),
+            }
+            if getattr(exc, "runtime_diagnostic", ""):
+                failed_outcome.build["runtime_diagnostic"] = exc.runtime_diagnostic
+            return failed_outcome
     else:
         files = _stub_file_set(base_files, text)
     # T2-B3: reference-game bundle data is injected now (random uncorrelated
@@ -820,10 +944,20 @@ def execute_app_job(
             "dependency_install_failed": "The application dependencies could not be installed. Please try again.",
             "smoke_failed": "The built application failed its smoke test and was not saved.",
         }.get(result.error_code or "", "The application could not be built. Please try again.")
-        outcome = _error_outcome(db, project, message, result.error_code or "build_failed", text)
+        outcome = _error_outcome(
+            db, project, message, result.error_code or "build_failed", text,
+            detail=_runtime_diagnostic_text(result),
+        )
         outcome.plan = plan
         outcome.files = sorted(files)
-        outcome.build = {"status": "failed", "error_code": result.error_code, "executor": result.executor}
+        outcome.build = {
+            "status": "failed",
+            "error_code": result.error_code,
+            "executor": result.executor,
+            "smoke_checks": result.smoke_checks,
+        }
+        if getattr(result, "runtime_diagnostic", ""):
+            outcome.build["runtime_diagnostic"] = result.runtime_diagnostic
         return outcome
 
     # Persist the built artifact bytes (content-addressed store) before the

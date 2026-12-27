@@ -17,6 +17,7 @@ type ProjectRecord = {
   module: Record<string, unknown> | null;
   messages: Array<Record<string, unknown>>;
   versions: Version[];
+  appVersions: Array<Record<string, unknown>>;
   activeJob: Record<string, unknown> | null;
   failNextStream: boolean;
   streamDelayMs: number;
@@ -30,6 +31,7 @@ type MockState = {
   streamSeq: number;
   projectStreamCalls: number;
   jobStreamCalls: number;
+  createdKinds: string[];
 };
 
 let state: MockState;
@@ -40,6 +42,7 @@ function blankRecord(): ProjectRecord {
     module: null,
     messages: [],
     versions: [],
+    appVersions: [],
     activeJob: null,
     failNextStream: false,
     streamDelayMs: 0,
@@ -64,6 +67,7 @@ function resetState() {
     streamSeq: 0,
     projectStreamCalls: 0,
     jobStreamCalls: 0,
+    createdKinds: [],
   };
 }
 
@@ -154,10 +158,13 @@ async function installMocks(page: Page) {
       const body = JSON.parse(request.postData() ?? "{}");
       const id = state.nextProjectId++;
       const rec = recordFor(id);
+      const kind = typeof body.kind === "string" ? body.kind : "artifact";
+      state.createdKinds.push(kind);
       rec.project = {
         id,
         owner_id: 1,
         content_module_id: null,
+        kind,
         chat_session_id: `studio_e2e_${id}`,
         title: body.title,
         status: "draft",
@@ -197,6 +204,46 @@ async function installMocks(page: Page) {
       if (suffix === "/versions" && method === "GET") {
         if (!rec.project) return notFound();
         return json(route, 200, rec.versions);
+      }
+      if (suffix === "/app/versions" && method === "GET") {
+        if (!rec.project) return notFound();
+        return json(route, 200, rec.appVersions);
+      }
+      if (suffix === "/app/publication" && method === "GET") {
+        if (!rec.project) return notFound();
+        const current = rec.appVersions.find((v) => v.is_current) ?? null;
+        return json(route, 200, {
+          published: false,
+          share_token: null,
+          published_version_id: null,
+          published_version_number: null,
+          current_version_id: current?.id ?? null,
+          current_version_number: current?.version_number ?? null,
+          is_current_published: false,
+        });
+      }
+      const appPreviewUrlMatch = suffix.match(
+        /^\/app\/versions\/(\d+)\/preview-url$/,
+      );
+      if (appPreviewUrlMatch && method === "POST") {
+        if (!rec.project) return notFound();
+        const vid = Number(appPreviewUrlMatch[1]);
+        const version = rec.appVersions.find((v) => v.id === vid);
+        return json(route, 200, {
+          url: `http://127.0.0.1:3001/api/v1/studio/projects/${projectId}/app/versions/${vid}/preview?t=e2e&exp=9999999999`,
+          expires_at: 9999999999,
+          version_id: vid,
+          version_number: version?.version_number ?? 1,
+        });
+      }
+      const appPreviewMatch = suffix.match(/^\/app\/versions\/(\d+)\/preview$/);
+      if (appPreviewMatch && method === "GET") {
+        const vid = Number(appPreviewMatch[1]);
+        return route.fulfill({
+          status: 200,
+          contentType: "text/html",
+          body: `<!doctype html><html><body>Built app preview v${vid}</body></html>`,
+        });
       }
       const versionMatch = suffix.match(/^\/versions\/(\d+)$/);
       if (versionMatch && method === "GET") {
@@ -265,7 +312,37 @@ async function installMocks(page: Page) {
         const assistantId = state.nextMessage++;
         const moduleId = moduleIdFor(projectId);
         let body: string;
-        if (!rec.module) {
+        if (rec.project?.kind === "app") {
+          const versionId = state.nextVersion++;
+          const versionNumber = rec.appVersions.length + 1;
+          rec.appVersions = [
+            {
+              id: versionId,
+              project_id: projectId,
+              version_number: versionNumber,
+              template_version: "vite-react-ts-1",
+              artifact_key: `artifact-${versionId}`,
+              build_status: "succeeded",
+              description: versionNumber === 1 ? "Initial build" : "Revision",
+              is_current: true,
+              created_at: "2026-12-13T00:03:00",
+            },
+            ...rec.appVersions.map((v) => ({ ...v, is_current: false })),
+          ];
+          rec.messages = [
+            ...rec.messages,
+            { id: userId, sender: "user", text },
+            { id: assistantId, sender: "ai", text: "Built your application." },
+          ];
+          body = sse(jobId, projectId, [
+            ["status", { user_message_id: userId, stage: "accepted", text: "Request accepted." }],
+            ["status", { stage: "building", text: "Building the application…" }],
+            ["build", { ok: true, version_id: versionId }],
+            ["preview_ready", { version_id: versionId, version_number: versionNumber, preview_ref: `app:${versionId}` }],
+            ["delta", { message_id: assistantId, text: "Built your application." }],
+            ["done", { message_id: assistantId }],
+          ]);
+        } else if (!rec.module) {
           const versionId = state.nextVersion++;
           rec.module = {
             id: moduleId,
@@ -501,6 +578,53 @@ test.describe("AI Studio browser workspace", () => {
     await expect(page.getByText("Generated a game artifact.")).toBeVisible();
     await expect(page.getByText("Left one", { exact: true })).toBeVisible();
     expect(state.projectStreamCalls).toBe(1);
+  });
+
+  test("app creation from home sends kind=app and reaches a signed preview", async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.goto("/ai-studio");
+    await expect(page.getByRole("heading", { name: "AI Studio" })).toBeVisible();
+
+    // Artifact remains the default selection.
+    await expect(page.getByRole("button", { name: "Artifact" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await page.getByRole("button", { name: "App" }).click();
+    await expect(page.getByRole("button", { name: "App" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    const homeComposer = page.getByRole("textbox", { name: "Message" });
+    await homeComposer.fill("Build a flashcard trainer app");
+    await homeComposer.press("Enter");
+
+    await expect(page).toHaveURL(/\/ai-studio\/10$/, { timeout: 30_000 });
+    // The pending first prompt was sent via the app builder stream.
+    await expect(page.getByText("Built your application.")).toBeVisible();
+    expect(state.createdKinds).toEqual(["app"]);
+    expect(recordFor(10).project?.kind).toBe("app");
+    expect(state.projectStreamCalls).toBe(1);
+
+    // Preview-ready carried the app version; loader minted a signed URL
+    // and the sandboxed iframe points at that version's preview.
+    const firstVersionId = recordFor(10).appVersions[0]?.id as number;
+    const frame = page.locator(
+      `iframe[src*="/app/versions/${firstVersionId}/preview"]`,
+    );
+    await expect(frame).toBeVisible();
+    await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+
+    // Follow-up routes as an app edit: a second version previews.
+    const composer = page.getByRole("textbox", { name: "Message" });
+    await composer.fill("Make the cards bigger");
+    await composer.press("Enter");
+    await expect.poll(() => recordFor(10).appVersions.length).toBe(2);
+    const secondVersionId = recordFor(10).appVersions[0]?.id as number;
+    await expect(
+      page.locator(`iframe[src*="/app/versions/${secondVersionId}/preview"]`),
+    ).toBeVisible();
   });
 
   test("building state shows genuine progress and no fake percentage", async ({ page }) => {

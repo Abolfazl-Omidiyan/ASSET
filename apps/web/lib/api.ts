@@ -442,10 +442,14 @@ export interface StudioJobEvent {
   event_type: string;
   payload: Record<string, unknown>;
   created_at: string;
+  /** True when retention purged events after the client's cursor: the
+   * returned range is incomplete and must not be treated as delivered. */
+  cursor_gap?: boolean;
 }
 
 export interface StudioProjectInput {
   title: string;
+  kind?: "artifact" | "app";
   content_module_id?: number | null;
   chat_session_id?: string | null;
   status?: string;
@@ -918,12 +922,17 @@ async function streamRequest(
     }
   }, 4_000);
 
-  /** Dispatch one event frame; shared by the live stream and recovery. */
+  /**
+   * Dispatch one event frame; shared by the live stream and recovery.
+   * Returns false when the frame belonged to a purged-gap replay and was
+   * deliberately not delivered (caller must reconcile durable state).
+   */
   const dispatch = (
     eventName: string,
     data: Record<string, unknown>,
     eventId: string,
-  ): void => {
+  ): boolean => {
+    if (data.cursor_gap === true) return false;
     if (typeof data.job_id === "string" && data.job_id) state.jobId = data.job_id;
     if (eventId) state.lastEventId = eventId;
     // A parsed event frame: comment heartbeats never reach this point.
@@ -955,6 +964,7 @@ async function streamRequest(
     }
     handlers.onEvent?.(eventName, data);
     if (eventId) handlers.onEventId?.(eventId);
+    return true;
   };
 
   /** Job id to resume: from events/headers, else the project's active job. */
@@ -987,6 +997,7 @@ async function streamRequest(
    */
   const recoverFromJob = async (jobId: string): Promise<boolean> => {
     const after = Number(state.lastEventId.split(":").pop() ?? "0") || 0;
+    let hadGap: boolean | undefined;
     try {
       const res = await fetch(
         `${API}/studio/jobs/${encodeURIComponent(jobId)}/events?after=${after}`,
@@ -994,9 +1005,21 @@ async function streamRequest(
       );
       if (res.ok) {
         const events = (await res.json()) as StudioJobEvent[];
-        for (const event of Array.isArray(events) ? events : []) {
-          dispatch(event.event_type, event.payload ?? {}, `${jobId}:${event.seq}`);
-          if (state.sawTerminator) return true;
+        const list = Array.isArray(events) ? events : [];
+        // Expired cursor: retention purged events after our cursor. The
+        // returned range is incomplete by definition — do NOT dispatch it
+        // as if delivered; reconcile from durable job/project state below.
+        hadGap = list.some((event) => event.cursor_gap === true);
+        if (!hadGap) {
+          for (const event of list) {
+            dispatch(event.event_type, event.payload ?? {}, `${jobId}:${event.seq}`);
+            if (state.sawTerminator) return true;
+          }
+        } else {
+          // Advance the cursor past the purged range so later resumes
+          // continue from the newest surviving event, not the stale one.
+          const last = list[list.length - 1];
+          if (last) state.lastEventId = `${jobId}:${last.seq}`;
         }
       }
     } catch {
@@ -1100,7 +1123,21 @@ async function streamRequest(
           } catch {
             continue;
           }
-          dispatch(eventName, data, eventId);
+          // A purged-gap replay frame is never delivered as complete:
+          // abort this stream and reconcile from durable job state.
+          if (!dispatch(eventName, data, eventId)) {
+            const recovered = state.jobId
+              ? await recoverFromJob(state.jobId).catch(() => false)
+              : false;
+            if (recovered) {
+              state.terminated = true;
+              return;
+            }
+            finish(
+              "Some earlier updates expired before they could be loaded. Refresh the page to load the latest state.",
+            );
+            return;
+          }
           if (state.sawTerminator) return;
         }
       }

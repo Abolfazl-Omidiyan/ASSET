@@ -148,3 +148,29 @@ async def test_user_runs_drilldown_is_audited(client, admin_token):
     assert any(
         e["action"] == "admin.user.runs_viewed" and e["target_id"] == str(user_id) for e in logs
     ), logs
+
+
+async def test_user_runs_newest_first_when_timestamps_tie(client, admin_token):
+    # Regression: two runs sharing an identical created_at must still
+    # return newest-first (higher id first) via the id tie-breaker.
+    from datetime import UTC, datetime
+
+    user_id = await _make_learner(client, "usage-tie@test.io")
+    db = SessionLocal()
+    try:
+        first = observability.record_run(db, user_id=user_id, flow="chat", step="tutor", agent="tutor")
+        second = observability.record_run(db, user_id=user_id, flow="chat", step="tutor", agent="tutor")
+        same_instant = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
+        for run in (first, second):
+            run.created_at = same_instant
+        db.commit()
+        assert second.id > first.id
+    finally:
+        db.close()
+
+    res = await client.get(
+        f"{API}/admin/users/{user_id}/runs", headers={"Authorization": f"Bearer {admin_token}"}
+    )
+    assert res.status_code == 200, res.text
+    runs = res.json()
+    assert [r["id"] for r in runs] == [second.id, first.id]
