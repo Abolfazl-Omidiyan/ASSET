@@ -1,0 +1,75 @@
+# ---------------------------------------------------------------------------
+# ASSET — production override for the controlled user test (M8-4B2).
+#
+# Usage (real generation; never the base compose defaults):
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# Requires Docker Compose v2.24+ (for the !reset merge tag, Compose 2.24+ /
+# Docker 25+). Verify with: docker compose version
+#
+# CRITICAL — port merge semantics: in Compose, multi-value options such as
+# `ports` and `volumes` are MERGED (concatenated) across files, not
+# replaced. Without !reset the base file's "5432:5432" (0.0.0.0) binding
+# would SURVIVE alongside these loopback bindings. Every ports/volumes
+# entry below therefore uses !reset to discard inherited values first.
+#
+# Environment loading: Compose reads the project-directory `.env` (next to
+# the FIRST -f file, i.e. repo root) for interpolation. Copying
+# apps/api/.env.example to <host>/.env at the REPO ROOT is the supported
+# location (see docs/DEPLOY_PRODUCTION.md). Secrets are interpolated into
+# the api service only; db/redis/web receive none of the builder/AI keys.
+# ---------------------------------------------------------------------------
+name: asset
+
+services:
+  db:
+    restart: unless-stopped
+    ports: !reset
+      - "127.0.0.1:5432:5432"
+
+  redis:
+    restart: unless-stopped
+    ports: !reset
+      - "127.0.0.1:6379:6379"
+
+  api:
+    restart: unless-stopped
+    # Full builder/AI environment. Values come ONLY from the host .env;
+    # the :- defaults below are the real-generation values, and empty
+    # credential defaults fail closed (validator + dispatch gates).
+    environment:
+      STUDIO_BUILDER_ENABLED: "${STUDIO_BUILDER_ENABLED:-true}"
+      STUDIO_BUILDER_EXECUTOR: "${STUDIO_BUILDER_EXECUTOR:-github-actions}"
+      STUDIO_BUILDER_AGENT: "${STUDIO_BUILDER_AGENT:-llm}"
+      STUDIO_BUILDER_TRANSPORT: "${STUDIO_BUILDER_TRANSPORT:-openai}"
+      STUDIO_BUILDER_SANDBOX_ENABLED: "${STUDIO_BUILDER_SANDBOX_ENABLED:-false}"
+      STUDIO_BUILDER_GITHUB_ENABLED: "${STUDIO_BUILDER_GITHUB_ENABLED:-true}"
+      STUDIO_BUILDER_GITHUB_REPO: "${STUDIO_BUILDER_GITHUB_REPO:-Abolfazl-Omidiyan/ASSET}"
+      STUDIO_BUILDER_GITHUB_WORKFLOW: "${STUDIO_BUILDER_GITHUB_WORKFLOW:-builder-build.yml}"
+      STUDIO_BUILDER_PUBLIC_BASE_URL: "${STUDIO_BUILDER_PUBLIC_BASE_URL:-}"
+      STUDIO_BUILDER_BUNDLE_SECRET: "${STUDIO_BUILDER_BUNDLE_SECRET:-}"
+      GITHUB_BUILDER_TOKEN: "${GITHUB_BUILDER_TOKEN:-}"
+      STUDIO_BUILDER_ARTIFACT_DIR: "${STUDIO_BUILDER_ARTIFACT_DIR:-/data/artifacts}"
+      STUDIO_AI_API_KEY: "${STUDIO_AI_API_KEY:-}"
+      STUDIO_AI_MODEL_NAME: "${STUDIO_AI_MODEL_NAME:-}"
+      COMPANION_AI_API_KEY: "${COMPANION_AI_API_KEY:-}"
+      COMPANION_AI_MODEL_NAME: "${COMPANION_AI_MODEL_NAME:-}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-true}"
+      STUDIO_PREVIEW_PARENT_ORIGIN: "${STUDIO_PREVIEW_PARENT_ORIGIN:-}"
+      STAGING_MIGRATIONS_ENABLED: "${STAGING_MIGRATIONS_ENABLED:-false}"
+      STAGING_EXPECTED_DATABASE: "${STAGING_EXPECTED_DATABASE:-}"
+      STAGING_EXPECTED_HOST: "${STAGING_EXPECTED_HOST:-}"
+    # Reset inherited volumes (none on api today) then mount the persistent
+    # artifact store explicitly.
+    volumes: !reset
+      - artifacts:/data/artifacts
+    ports: !reset
+      - "127.0.0.1:8000:8000"
+
+  web:
+    restart: unless-stopped
+    ports: !reset
+      - "127.0.0.1:3000:3000"
+
+volumes:
+  artifacts:
