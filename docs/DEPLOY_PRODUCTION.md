@@ -135,3 +135,37 @@ are never purged). Verify counts in the audit log after each run.
 Single-container Render/HF `Dockerfile` path (no builder wiring),
 `STUDIO_BUILDER_TRANSPORT=pydantic_ai` (opt-in, offline-proven only),
 sandbox executor (disabled), password recovery (provision accounts manually).
+
+## 12. Isolated deployment alongside the live pilot (M8-4I)
+Deploy the same release **next to** the existing pilot without touching it,
+its containers, Caddy, or data:
+
+- **Directory:** a fresh clone at the release commit (e.g. `/srv/asset-test`),
+  never inside the pilot tree.
+- **Environment file:** a *separate* repo-root `.env` in that directory
+  (owner-filled; never copy pilot secrets — different `SECRET_KEY`, DB
+  password, and bundle secret are fine and preferred).
+- **Command:**
+  ```
+  docker compose -p asset-test \
+    -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.test.yml \
+    config --quiet
+  docker compose -p asset-test \
+    -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.test.yml \
+    up -d --build
+  ```
+- **Port allocation (loopback-only, non-conflicting):**
+  db `127.0.0.1:15432`, redis `127.0.0.1:16379`, api `127.0.0.1:18000`,
+  web `127.0.0.1:13000`. The test override uses `!reset` on every
+  `ports`/`volumes` entry so base/prod bindings are replaced, never appended.
+- **Independent volumes:** project `asset-test` namespaces everything
+  (`asset-test_pgdata`, `asset-test_artifacts`, `asset-test_default` network);
+  pilot volumes are never reused or shared.
+- **Validation before use:**
+  ```
+  docker compose -p asset-test -f docker-compose.yml -f docker-compose.prod.yml \
+    -f docker-compose.test.yml config | grep -E 'published:|host_ip:'
+  curl -fsS http://127.0.0.1:18000/health
+  ```
+  Expect only the four loopback binds above. Test via loopback/SSH tunnel;
+  Caddy and the pilot URL stay untouched until a separately authorized cutover.
