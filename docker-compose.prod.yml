@@ -4,14 +4,16 @@
 # Usage (real generation; never the base compose defaults):
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 #
-# Requires Docker Compose v2.24+ (for the !reset merge tag, Compose 2.24+ /
-# Docker 25+). Verify with: docker compose version
+# Requires Docker Compose v2.24+ (for the !override merge tag). Verify
+# with: docker compose version
 #
 # CRITICAL — port merge semantics: in Compose, multi-value options such as
 # `ports` and `volumes` are MERGED (concatenated) across files, not
-# replaced. Without !reset the base file's "5432:5432" (0.0.0.0) binding
+# replaced. Without !override the base file's "5432:5432" (0.0.0.0) binding
 # would SURVIVE alongside these loopback bindings. Every ports/volumes
-# entry below therefore uses !reset to discard inherited values first.
+# entry below therefore uses !override to replace inherited values.
+# (Do NOT use !reset here: !reset discards the value and resolves to
+# empty/missing — verified on Docker Compose v5.8.1.)
 #
 # Environment loading: Compose reads the project-directory `.env` (next to
 # the FIRST -f file, i.e. repo root) for interpolation. Copying
@@ -24,12 +26,12 @@ name: asset
 services:
   db:
     restart: unless-stopped
-    ports: !reset
+    ports: !override
       - "127.0.0.1:5432:5432"
 
   redis:
     restart: unless-stopped
-    ports: !reset
+    ports: !override
       - "127.0.0.1:6379:6379"
 
   api:
@@ -61,14 +63,14 @@ services:
       STAGING_EXPECTED_HOST: "${STAGING_EXPECTED_HOST:-}"
     # Reset inherited volumes (none on api today) then mount the persistent
     # artifact store explicitly.
-    volumes: !reset
+    volumes: !override
       - artifacts:/data/artifacts
-    ports: !reset
+    ports: !override
       - "127.0.0.1:8000:8000"
 
   web:
     restart: unless-stopped
-    ports: !reset
+    ports: !override
       - "127.0.0.1:3000:3000"
 
 volumes:
