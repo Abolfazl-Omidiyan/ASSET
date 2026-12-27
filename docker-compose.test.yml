@@ -1,0 +1,56 @@
+# ---------------------------------------------------------------------------
+# ASSET — isolated user-test override (M8-4I). Deploys ALONGSIDE the live
+# pilot in /srv/asset without touching it, its containers, Caddy, or data.
+#
+# Usage (real generation; Compose v2.24+ required for !reset):
+#   docker compose -p asset-test \
+#     -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.test.yml \
+#     up -d --build
+#
+# Isolation guarantees:
+# - project name asset-test => containers/networks/volumes are namespaced
+#   (assets-test_*); pilot volumes (pgdata) are NEVER reused — db uses a
+#   fresh asset-test_pgdata, artifacts use asset-test_artifacts.
+# - every ports/volumes entry uses !reset so the base/prod 0.0.0.0 and
+#   pilot-port bindings are discarded, never appended (Compose merges
+#   multi-value options by concatenation; !reset replaces them).
+# - loopback-only published ports on NON-conflicting host ports:
+#     db 127.0.0.1:15432, redis 127.0.0.1:16379,
+#     api 127.0.0.1:18000, web 127.0.0.1:13000
+# - environment comes from THIS directory's repo-root .env (separate file,
+#   owner-filled; never copy pilot secrets). AI/GitHub credentials reach
+#   the api service only, via docker-compose.prod.yml interpolation.
+# - no Caddy changes: the pilot keeps :80/:443 -> 127.0.0.1:3000. Test the
+#   isolated stack on loopback (curl / browser via SSH tunnel) first.
+# ---------------------------------------------------------------------------
+name: asset-test
+
+services:
+  db:
+    restart: unless-stopped
+    # Fresh volume under this project; explicitly NOT the pilot's pgdata.
+    volumes: !reset
+      - pgdata:/var/lib/postgresql/data
+    ports: !reset
+      - "127.0.0.1:15432:5432"
+
+  redis:
+    restart: unless-stopped
+    ports: !reset
+      - "127.0.0.1:16379:6379"
+
+  api:
+    restart: unless-stopped
+    volumes: !reset
+      - artifacts:/data/artifacts
+    ports: !reset
+      - "127.0.0.1:18000:8000"
+
+  web:
+    restart: unless-stopped
+    ports: !reset
+      - "127.0.0.1:13000:3000"
+
+volumes:
+  pgdata:
+  artifacts:
