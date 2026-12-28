@@ -854,6 +854,18 @@ def execute_app_job(
                 "provider_invalid_response": "The AI provider returned an invalid response. Please try again.",
                 "builder_unavailable": "The application builder is unavailable right now. Please try again later.",
             }.get(exc.code, "The application could not be built. Please try again.")
+            logger.warning(
+                "Studio builder agent failed",
+                exc_info=exc,
+                extra={
+                    "job_id": job.id,
+                    "project_id": project.id,
+                    "phase": "agent",
+                    "transport": settings.studio_builder_transport,
+                    "error_code": exc.code,
+                    "error_message": exc.message,
+                },
+            )
             # Agent-loop failures (step/build exhaustion after a rejected
             # finish) still persist the latest runtime diagnostic durably.
             detail = _runtime_diagnostic_text(exc)

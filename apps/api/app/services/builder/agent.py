@@ -239,7 +239,7 @@ class BuilderAgent:
                 args = json.loads(raw_args) if raw_args else {}
             except (json.JSONDecodeError, TypeError, ValueError):
                 args = {"_malformed_arguments": raw_args}
-            calls.append({"name": getattr(fn, "name", ""), "args": args})
+            calls.append({"name": getattr(fn, "name", ""), "args": args, "tool_call_id": getattr(tc, "id", None)})
         usage = getattr(completion, "usage", None)
         return {
             "content": getattr(message, "content", None),
@@ -596,7 +596,17 @@ class BuilderAgent:
             except Exception as exc:  # provider boundary: any transport/tool error falls back or fails closed
                 if native_tools:
                     native_tools = False
-                    logger.warning("builder agent native tools unavailable, falling back to JSON mode: %s", exc)
+                    logger.warning(
+                        "builder agent native tools unavailable, falling back to JSON mode: %s",
+                        exc,
+                        exc_info=True,
+                        extra={
+                            "job_id": job_id,
+                            "phase": "agent",
+                            "transport": self.transport,
+                            "error_type": type(exc).__name__,
+                        },
+                    )
                     continue
                 raise BuilderError(ERR_BUILDER_UNAVAILABLE, "Provider call failed.") from exc
             usage = (resp or {}).get("usage") or {}
@@ -632,7 +642,11 @@ class BuilderAgent:
                     result_text, finished = self._apply_tool(name, args, files, state)
                     if finished:
                         summary = str(args.get("summary", ""))
-                messages.append({"role": "tool", "name": name, "content": result_text})
+                tool_call_id = call.get("tool_call_id")
+                if tool_call_id is not None:
+                    messages.append({"role": "tool", "tool_call_id": tool_call_id, "content": result_text})
+                else:
+                    messages.append({"role": "tool", "name": name, "content": result_text})
             if finished:
                 return AgentResult(
                     files=files, summary=summary or "Built.",
