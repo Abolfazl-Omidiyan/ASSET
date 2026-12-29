@@ -22,7 +22,8 @@ from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 
-from app.agents.llm import extract_json
+from app.agents.llm import extract_json, provider_error_code
+from app.agents.providers import AgentNotConfigured, resolve_model_name
 from app.core.config import settings
 from app.services.builder.types import (
     ERR_BUILDER_UNAVAILABLE,
@@ -35,6 +36,125 @@ from app.services.builder.types import (
 logger = logging.getLogger("asset.studio.builder.agent")
 
 ERR_PROVIDER_INVALID_RESPONSE = "provider_invalid_response"
+
+
+def _exception_chain(exc: BaseException):
+    """Yield *exc* and its cause/context chain without cycles."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__ or current.__context__
+
+
+def _valid_tool_call_id(value) -> bool:
+    """True only for a non-blank string tool-call id (value is never altered)."""
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _http_status(exc: BaseException) -> int | None:
+    for current in _exception_chain(exc):
+        status = getattr(current, "status_code", None)
+        if isinstance(status, int):
+            return status
+        response = getattr(current, "response", None)
+        code = getattr(response, "status_code", None)
+        if isinstance(code, int):
+            return code
+    return None
+
+
+def _provider_request_id(exc: BaseException) -> str | None:
+    for current in _exception_chain(exc):
+        for attr in ("request_id", "x_request_id"):
+            value = getattr(current, attr, None)
+            if isinstance(value, str) and value.strip():
+                return value[:200]
+        headers_sources = (
+            getattr(getattr(current, "response", None), "headers", None),
+            getattr(current, "headers", None),
+        )
+        for headers in headers_sources:
+            if not headers:
+                continue
+            try:
+                value = headers.get("x-request-id") or headers.get("request-id")
+            except (AttributeError, TypeError):
+                value = None
+            if isinstance(value, str) and value.strip():
+                return value[:200]
+    return None
+
+
+def _failure_category(exc: BaseException, status: int | None) -> str:
+    if status in (400, 422):
+        return "provider_request_rejected"
+    if status in (401, 403):
+        return "provider_auth_rejected"
+    if status == 404:
+        return "provider_not_found"
+    if status == 408:
+        return "provider_timeout"
+    if status == 429:
+        return "provider_rate_limited"
+    if status is not None and status >= 500:
+        return "provider_unavailable"
+    if status is not None and status >= 400:
+        return "provider_http_error"
+    if any(isinstance(item, AgentNotConfigured) for item in _exception_chain(exc)):
+        return "provider_not_configured"
+    code = provider_error_code(exc)
+    if code in (
+        "provider_timeout",
+        "provider_capacity",
+        "provider_rate_limited",
+        "provider_unavailable",
+    ):
+        return code
+    names = {type(item).__name__ for item in _exception_chain(exc)}
+    if names & {"TimeoutException", "APITimeoutError", "TimeoutError"}:
+        return "provider_timeout"
+    if names & {"ConnectError", "ConnectionError", "APIConnectionError", "TransportError"}:
+        return "provider_transport_error"
+    root: BaseException = exc
+    for item in _exception_chain(exc):
+        root = item
+    if root is exc and isinstance(exc, BuilderError):
+        return getattr(exc, "code", None) or "builder_error"
+    return "provider_error"
+
+
+def _configured_model_id() -> str:
+    try:
+        return resolve_model_name("studio")
+    except (AttributeError, TypeError, ValueError):
+        return ""
+
+
+def provider_failure_diagnostics(
+    exc: BaseException,
+    *,
+    job_id: str = "",
+    phase: str = "agent",
+    transport: str = "",
+    model: str | None = None,
+) -> dict:
+    """Non-secret structured fields for a builder/provider failure log record."""
+    status = _http_status(exc)
+    root: BaseException = exc
+    for item in _exception_chain(exc):
+        root = item
+    return {
+        "job_id": str(job_id or ""),
+        "phase": phase,
+        "transport": str(transport or ""),
+        "model": model if model is not None else _configured_model_id(),
+        "exception_class": type(root).__name__,
+        "http_status": status,
+        "provider_request_id": _provider_request_id(exc),
+        "failure_category": _failure_category(exc, status),
+    }
 MAX_STEPS = 8
 MAX_BUILDS = 3
 MAX_MALFORMED = 2
@@ -97,6 +217,38 @@ def _step_limit_error(state: dict) -> BuilderError:
 def _manifest_hash(files: dict[str, str]) -> str:
     manifest = validate_files(files)
     return json.dumps(manifest, sort_keys=True)
+
+
+def _assistant_arguments(call: dict) -> str:
+    raw = call.get("raw_arguments")
+    if isinstance(raw, str):
+        return raw
+    try:
+        return json.dumps(call.get("args") or {}, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return "{}"
+
+
+def _assistant_tool_calls(calls: list[dict]) -> list[dict]:
+    """Translate internal tool calls back to OpenAI assistant tool_calls.
+
+    Exact provider-supplied ids and raw argument strings are preserved. A
+    missing/malformed id is omitted rather than fabricated or replaced by the
+    tool name.
+    """
+    entries: list[dict] = []
+    for call in calls:
+        entry: dict = {}
+        call_id = call.get("tool_call_id")
+        if _valid_tool_call_id(call_id):
+            entry["id"] = call_id
+        entry["type"] = "function"
+        entry["function"] = {
+            "name": str(call.get("name", "")),
+            "arguments": _assistant_arguments(call),
+        }
+        entries.append(entry)
+    return entries
 
 
 @dataclass
@@ -214,7 +366,7 @@ class BuilderAgent:
     # -- provider transport ---------------------------------------------------
     def _default_complete(self, messages, tools):
         from app.agents import llm
-        from app.agents.providers import get_client, resolve_model_name
+        from app.agents.providers import get_client
 
         client = get_client("studio")
         kwargs = {
@@ -239,7 +391,15 @@ class BuilderAgent:
                 args = json.loads(raw_args) if raw_args else {}
             except (json.JSONDecodeError, TypeError, ValueError):
                 args = {"_malformed_arguments": raw_args}
-            calls.append({"name": getattr(fn, "name", ""), "args": args})
+            call_id = getattr(tc, "id", None)
+            calls.append(
+                {
+                    "name": getattr(fn, "name", ""),
+                    "args": args,
+                    "raw_arguments": raw_args if isinstance(raw_args, str) else None,
+                    "tool_call_id": call_id if _valid_tool_call_id(call_id) else None,
+                }
+            )
         usage = getattr(completion, "usage", None)
         return {
             "content": getattr(message, "content", None),
@@ -594,11 +754,30 @@ class BuilderAgent:
             except BuilderError:
                 raise
             except Exception as exc:  # provider boundary: any transport/tool error falls back or fails closed
+                diagnostics = provider_failure_diagnostics(
+                    exc,
+                    job_id=job_id,
+                    phase="agent",
+                    transport=self.transport,
+                )
                 if native_tools:
                     native_tools = False
-                    logger.warning("builder agent native tools unavailable, falling back to JSON mode: %s", exc)
+                    logger.warning(
+                        "builder agent native tools unavailable, falling back to JSON mode: %s",
+                        exc,
+                        exc_info=True,
+                        extra=diagnostics,
+                    )
                     continue
-                raise BuilderError(ERR_BUILDER_UNAVAILABLE, "Provider call failed.") from exc
+                logger.warning(
+                    "builder agent provider call failed: %s",
+                    exc,
+                    exc_info=True,
+                    extra=diagnostics,
+                )
+                error = BuilderError(ERR_BUILDER_UNAVAILABLE, "Provider call failed.")
+                error.provider_diagnostics = diagnostics
+                raise error from exc
             usage = (resp or {}).get("usage") or {}
             prompt_total += int(usage.get("prompt_tokens", 0) or 0)
             completion_total += int(usage.get("completion_tokens", 0) or 0)
@@ -622,6 +801,16 @@ class BuilderAgent:
             malformed = 0
             finished = False
             summary = ""
+            if native_tools:
+                assistant_calls = _assistant_tool_calls(calls)
+                if any("id" in entry for entry in assistant_calls):
+                    messages.append(
+                        {
+                            "role": "assistant",
+                            "content": (resp or {}).get("content"),
+                            "tool_calls": assistant_calls,
+                        }
+                    )
             for call in calls:
                 name = call.get("name", "")
                 args = call.get("args") or {}
@@ -632,7 +821,13 @@ class BuilderAgent:
                     result_text, finished = self._apply_tool(name, args, files, state)
                     if finished:
                         summary = str(args.get("summary", ""))
-                messages.append({"role": "tool", "name": name, "content": result_text})
+                tool_call_id = call.get("tool_call_id")
+                if _valid_tool_call_id(tool_call_id):
+                    messages.append(
+                        {"role": "tool", "tool_call_id": tool_call_id, "content": result_text}
+                    )
+                else:
+                    messages.append({"role": "tool", "name": name, "content": result_text})
             if finished:
                 return AgentResult(
                     files=files, summary=summary or "Built.",
