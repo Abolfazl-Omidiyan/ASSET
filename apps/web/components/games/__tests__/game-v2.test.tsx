@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { GameV2 } from "../GameV2";
+import type { MatchingRound } from "../types";
 import {
   choiceRound,
   matchingRound,
@@ -146,6 +147,62 @@ describe("GameV2 accessibility and keyboard behavior", () => {
     await user.keyboard("{Enter}");
 
     expect(server).toHaveBeenCalledWith(0, ["1", "2"]);
+  });
+
+  it("plays multi-round matching in owner preview with feedback", async () => {
+    const user = userEvent.setup();
+    const first: MatchingRound = {
+      mechanic: "matching",
+      prompt: "Match the first pair",
+      interaction: {
+        left_items: [{ id: "l1", text: "Left one" }],
+        right_items: [
+          { id: "r1", text: "Right one" },
+          { id: "r2", text: "Right two" },
+        ],
+      },
+      evaluation: { correct_matches: { l1: "r1" }, points: 1 },
+    };
+    const second: MatchingRound = {
+      mechanic: "matching",
+      prompt: "Match the second pair",
+      interaction: {
+        left_items: [{ id: "l2", text: "Left two" }],
+        right_items: [
+          { id: "r3", text: "Right three" },
+          { id: "r4", text: "Right four" },
+        ],
+      },
+      evaluation: { correct_matches: { l2: "r4" }, points: 1 },
+    };
+    render(
+      <GameV2
+        artifact={v2Artifact([first, second], {
+          game_type: "vocab.word_matching",
+        })}
+        mode="owner_preview"
+      />,
+    );
+
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Match for Left one" }),
+      "r2",
+    );
+    await user.click(screen.getByRole("button", { name: "Submit matches" }));
+    expect(
+      await screen.findByText("Not quite. Correct answer: Left one → Right one"),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Next round" }));
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Match for Left two" }),
+      "r4",
+    );
+    await user.click(screen.getByRole("button", { name: "Submit matches" }));
+    expect(await screen.findByText("Correct! +1")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Finish" }));
+    expect(await screen.findByText("Finished! Score 1/2")).toBeInTheDocument();
   });
 
   it("supports labeled matching controls", async () => {

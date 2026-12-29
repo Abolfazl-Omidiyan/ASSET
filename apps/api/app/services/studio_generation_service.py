@@ -244,6 +244,21 @@ def _classify_generation_error(exc: BaseException) -> tuple[str, str]:
     )
 
 
+def _validate_selected_game_artifact(
+    artifact: dict | None, game_type: str | None
+) -> None:
+    """Re-check the selected playable contract before anything is persisted."""
+    if not game_type:
+        return
+    from app.games.game_specs import validate_game_content_for_type
+    from app.services.game_artifact_service import validate_game_artifact
+
+    parsed = validate_game_artifact(artifact)
+    if parsed.typed is None:
+        raise ValueError("Selected game type requires a typed V2 artifact")
+    validate_game_content_for_type(parsed.typed, game_type)
+
+
 def _deterministic_initial(
     db: Session,
     project: StudioProject,
@@ -444,6 +459,26 @@ def _initial_generation(
             plan=plan,
         )
 
+    if module_type == "game" and game_type:
+        try:
+            _validate_selected_game_artifact(outcome.payload.artifact, game_type)
+        except ValueError as exc:
+            logger.warning(
+                "Studio game artifact failed contract validation",
+                extra={
+                    "project_id": project.id,
+                    "game_type": game_type,
+                    "error": str(exc)[:300],
+                },
+            )
+            return _safe_error(
+                db,
+                project,
+                "The generated game artifact failed validation and was not saved.",
+                code="artifact_validation_failed",
+                plan=plan,
+            )
+
     source_prompt = (
         f"[studio:{correlation_id}] {generation_prompt}"
         if correlation_id
@@ -634,6 +669,26 @@ def _regenerate(
             code="verification_failed",
             plan=plan,
         )
+
+    if module_type == "game" and game_type:
+        try:
+            _validate_selected_game_artifact(outcome.payload.artifact, game_type)
+        except ValueError as exc:
+            logger.warning(
+                "Studio regenerated game artifact failed contract validation",
+                extra={
+                    "project_id": project.id,
+                    "game_type": game_type,
+                    "error": str(exc)[:300],
+                },
+            )
+            return _safe_error(
+                db,
+                project,
+                "The regenerated game artifact failed validation and was not saved.",
+                code="artifact_validation_failed",
+                plan=plan,
+            )
 
     artifact = outcome.payload.artifact
     if not isinstance(artifact, dict):

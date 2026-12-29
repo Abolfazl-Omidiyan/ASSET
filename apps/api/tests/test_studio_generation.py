@@ -385,78 +385,112 @@ async def test_user_message_persistence_failure_does_not_generate(
         assert db.get(StudioProject, project["id"]).content_module_id is None
 
 
+M2_PROMPT = (
+    "Create a simple B1 travel vocabulary matching game for my students. "
+    "Include useful travel words and phrases, clear matching instructions, "
+    "and 3 to 5 rounds with appropriate difficulty."
+)
+
+
+def _matching_game_artifact(rounds: int = 5) -> dict:
+    pairs = [
+        ("itinerary", "a detailed plan for a journey"),
+        ("boarding pass", "the document that lets you board a plane"),
+        ("luggage", "the bags you take on a trip"),
+        ("destination", "the place you are travelling to"),
+        ("accommodation", "a place to stay while travelling"),
+        ("reservation", "an arrangement to keep a room or seat"),
+        ("departure", "the act of leaving a place"),
+        ("arrival", "the act of reaching a place"),
+        ("delay", "a period of waiting caused by a problem"),
+        ("currency", "the money used in a country"),
+    ]
+    built_rounds = []
+    for index in range(rounds):
+        left_word, left_meaning = pairs[index * 2]
+        right_word, right_meaning = pairs[index * 2 + 1]
+        built_rounds.append(
+            {
+                "mechanic": "matching",
+                "prompt": f"Match each travel word to its meaning (round {index + 1}).",
+                "interaction": {
+                    "left_items": [
+                        {"id": "l1", "text": left_word},
+                        {"id": "l2", "text": right_word},
+                    ],
+                    "right_items": [
+                        {"id": "r1", "text": left_meaning},
+                        {"id": "r2", "text": right_meaning},
+                    ],
+                },
+                "evaluation": {
+                    "correct_matches": {"l1": "r1", "l2": "r2"},
+                    "points": 1,
+                },
+            }
+        )
+    return {
+        "type": "game",
+        "schema_version": 2,
+        "game_type": "vocab.word_matching",
+        "category": "vocabulary",
+        "skill": "Vocabulary",
+        "title": "B1 Travel Vocabulary Matching",
+        "instructions": "Match each travel word or phrase to its meaning.",
+        "rounds": built_rounds,
+    }
+
+
+def _game_outcome(artifact: dict, *, passed: bool = True) -> PipelineOutcome:
+    payload = AgentPayload(
+        title=artifact.get("title", "Word game"),
+        text_response="Match the words",
+        questions=[],
+        artifact=artifact,
+    )
+    return PipelineOutcome(
+        payload=payload,
+        plan=ModulePlan(title="Word game plan"),
+        verification=VerificationResult(
+            score=0.9 if passed else 0.2,
+            passed=passed,
+            issues=[],
+            repaired=False,
+            payload=payload,
+        ),
+        confidence=0.9 if passed else 0.2,
+        status="verified" if passed else "needs_review",
+        issues=[],
+        steps=3,
+    )
+
+
 async def test_initial_game_generation_persists_typed_artifact(
     client, teacher_token, monkeypatch
 ):
-    from app.games.catalogue import CATALOGUE_BY_ID
+    from app.games.game_specs import validate_game_content_for_type
     from app.schemas.game import GameArtifactV2
 
-    entry = CATALOGUE_BY_ID["vocab.word_matching"]
-    game_artifact = GameArtifactV2.model_validate(
-        {
-            "type": "game",
-            "schema_version": 2,
-            "game_type": "vocab.word_matching",
-            "category": entry.category,
-            "skill": entry.primary_skill,
-            "title": entry.name,
-            "instructions": "Match each word to its meaning.",
-            "rounds": [
-                {
-                    "mechanic": "choice",
-                    "prompt": "Pick the meaning of 'travel'?",
-                    "interaction": {
-                        "options": [
-                            {"id": "a", "text": "Journey"},
-                            {"id": "b", "text": "House"},
-                        ],
-                        "multi_select": False,
-                    },
-                    "evaluation": {"correct_option_ids": ["a"], "points": 1},
-                }
-            ],
-        }
-    ).model_dump()
-    brief = GenerationBrief(
-        title="Word game",
-        original_request="Make a word matching game",
-        proficiency_level="Beginner",
-        module_type="game",
-        status="ready",
-    )
+    game_artifact = _matching_game_artifact(rounds=5)
     captured: dict = {}
 
     def fake_build_module(**kwargs):
         captured.update(kwargs)
-        payload = AgentPayload(
-            title="Word game",
-            text_response="Match the words",
-            questions=[],
-            artifact=game_artifact,
-        )
-        return PipelineOutcome(
-            payload=payload,
-            plan=ModulePlan(title="Word game plan"),
-            verification=VerificationResult(
-                score=0.9, passed=True, issues=[], repaired=False, payload=payload
-            ),
-            confidence=0.9,
-            status="verified",
-            issues=[],
-            steps=3,
-        )
+        return _game_outcome(game_artifact)
 
-    monkeypatch.setattr(planner, "analyze_requirements", lambda **_: brief)
     monkeypatch.setattr(orchestrator, "build_module", fake_build_module)
     project = await _create_project(client, teacher_token, "Game generation")
 
     res = await client.post(
         f"{API}/studio/projects/{project['id']}/stream",
         headers=_headers(teacher_token),
-        json={"text": "Make a word matching game"},
+        json={"text": M2_PROMPT},
     )
     assert res.status_code == 200, res.text
     assert captured.get("module_type") == "game"
+    assert captured.get("game_type") == "vocab.word_matching"
+    assert captured.get("item_count") == 5
+    assert captured.get("level") == "Intermediate"
 
     with SessionLocal() as db:
         row = db.get(StudioProject, project["id"])
@@ -464,10 +498,66 @@ async def test_initial_game_generation_persists_typed_artifact(
         module = db.get(ContentModule, row.content_module_id)
         assert module.module_type == "game"
         artifact = json.loads(module.artifact_json)
+        assert artifact["schema_version"] == 2
         assert artifact["game_type"] == "vocab.word_matching"
+        typed = GameArtifactV2.model_validate(artifact)
+        validate_game_content_for_type(typed, "vocab.word_matching")
+        assert 3 <= len(typed.rounds) <= 5
+        assert all(round_.mechanic == "matching" for round_ in typed.rounds)
 
     got = await client.get(
         f"{API}/content/{row.content_module_id}", headers=_headers(teacher_token)
     )
     assert got.status_code == 200, got.text
     assert got.json()["artifact"]["game_type"] == "vocab.word_matching"
+
+
+async def test_invalid_game_artifact_is_not_persisted_even_if_pipeline_passes(
+    client, teacher_token, monkeypatch
+):
+    invalid = _matching_game_artifact(rounds=1)
+    invalid["rounds"][0] = {
+        "mechanic": "choice",
+        "prompt": "Pick the meaning of travel",
+        "interaction": {
+            "options": [
+                {"id": "a", "text": "Journey"},
+                {"id": "b", "text": "House"},
+            ],
+            "multi_select": False,
+        },
+        "evaluation": {"correct_option_ids": ["a"], "points": 1},
+    }
+    monkeypatch.setattr(
+        orchestrator,
+        "build_module",
+        lambda **_: _game_outcome(invalid),
+    )
+    project = await _create_project(client, teacher_token, "Invalid game")
+
+    res = await client.post(
+        f"{API}/studio/projects/{project['id']}/stream",
+        headers=_headers(teacher_token),
+        json={"text": M2_PROMPT},
+    )
+    assert res.status_code == 200, res.text
+    events = _events(res.text)
+    names = [name for name, _ in events]
+    assert "error" in names
+    assert "artifact" not in names
+    error = [payload for name, payload in events if name == "error"][-1]
+    assert error["code"] == "artifact_validation_failed"
+
+    with SessionLocal() as db:
+        row = db.get(StudioProject, project["id"])
+        assert row.content_module_id is None
+        job = (
+            db.query(StudioJob)
+            .filter(StudioJob.project_id == project["id"])
+            .order_by(StudioJob.created_at.desc())
+            .first()
+        )
+        assert job is not None
+        assert job.status == "failed"
+        assert job.error_code == "artifact_validation_failed"
+        assert job.result_module_id is None

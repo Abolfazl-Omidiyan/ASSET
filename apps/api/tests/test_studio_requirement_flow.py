@@ -346,6 +346,23 @@ def test_linked_project_without_a_baseline_revises_unless_type_changes():
 # --- 3. Playable game selection and honest platform notes -------------------
 
 
+def test_m2_exact_prompt_selects_five_round_word_matching_game():
+    prompt = (
+        "Create a simple B1 travel vocabulary matching game for my students. "
+        "Include useful travel words and phrases, clear matching instructions, "
+        "and 3 to 5 rounds with appropriate difficulty."
+    )
+    state = RequirementState().merge(prompt)
+    assert state.effective_type() == "game"
+    assert state.effective_level() == "Intermediate"
+    assert state.level_evidence == "B1"
+    assert state.topic == "travel vocabulary"
+    assert state.item_count == 5
+    assert "matching" in state.mechanics
+    assert state.is_ready() is True
+    assert select_game_type(state) == "vocab.word_matching"
+
+
 def test_select_game_type_maps_vocabulary_games_to_word_matching():
     state = RequirementState()
     for message in EXACT_JOURNEY:
