@@ -415,6 +415,101 @@ def test_json_fallback_legacy_messages_remain_name_based():
     assert [m["name"] for m in tool_msgs] == ["write_file", "run_build"]
 
 
+def test_mocked_complete_tool_call_round_trip_through_default_transport(monkeypatch):
+    """Full direct-transport round trip: fake OpenAI client -> _default_complete."""
+    calls_seen: list[dict] = []
+    responses = [
+        {
+            "content": None,
+            "tool_calls": [
+                SimpleNamespace(
+                    id="call_roundtrip_1",
+                    function=SimpleNamespace(name="list_files", arguments="{}"),
+                )
+            ],
+            "usage": SimpleNamespace(prompt_tokens=2, completion_tokens=1),
+        },
+        {
+            "content": None,
+            "tool_calls": [
+                SimpleNamespace(
+                    id="call_roundtrip_2",
+                    function=SimpleNamespace(name="run_build", arguments="{}"),
+                )
+            ],
+            "usage": SimpleNamespace(prompt_tokens=2, completion_tokens=1),
+        },
+        {
+            "content": None,
+            "tool_calls": [
+                SimpleNamespace(
+                    id="call_roundtrip_3",
+                    function=SimpleNamespace(
+                        name="finish", arguments='{"summary":"ok"}'
+                    ),
+                )
+            ],
+            "usage": SimpleNamespace(prompt_tokens=2, completion_tokens=1),
+        },
+    ]
+    state = {"i": 0}
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            calls_seen.append(copy.deepcopy(kwargs))
+            item = responses[min(state["i"], len(responses) - 1)]
+            state["i"] += 1
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=item["content"], tool_calls=item["tool_calls"]
+                        )
+                    )
+                ],
+                usage=item["usage"],
+            )
+
+    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
+    monkeypatch.setattr(providers, "get_client", lambda surface: fake_client)
+    agent = BuilderAgent(executor=MockExecutor(), transport="openai")
+    result = agent.run(
+        base_files=_minimal_files(),
+        user_text="Build a quiz",
+        job_id="job-roundtrip",
+        project_id=1,
+        owner_id=1,
+    )
+    assert result.final_build is not None and result.final_build.ok
+    assert len(calls_seen) == 3
+    assert calls_seen[0]["tools"]
+    assert calls_seen[0]["tool_choice"] == "auto"
+
+    second = calls_seen[1]["messages"]
+    assistant = next(
+        m for m in second if m.get("role") == "assistant" and m.get("tool_calls")
+    )
+    assert assistant["tool_calls"][0]["id"] == "call_roundtrip_1"
+    assert assistant["tool_calls"][0]["function"] == {
+        "name": "list_files",
+        "arguments": "{}",
+    }
+    tool = next(m for m in second if m.get("role") == "tool")
+    assert tool["tool_call_id"] == "call_roundtrip_1"
+    assert json.loads(tool["content"])["files"]
+
+    third = calls_seen[2]["messages"]
+    assistant_ids = [
+        c["id"]
+        for m in third
+        if m.get("role") == "assistant" and m.get("tool_calls")
+        for c in m["tool_calls"]
+    ]
+    tool_ids = [m["tool_call_id"] for m in third if m.get("role") == "tool"]
+    assert assistant_ids == ["call_roundtrip_1", "call_roundtrip_2"]
+    assert tool_ids == ["call_roundtrip_1", "call_roundtrip_2"]
+
+
 class _ProviderFailure(Exception):
     def __init__(self, message, *, status_code=None, request_id=None):
         super().__init__(message)
