@@ -81,6 +81,7 @@ def generate(
         opening = f"Produce {task} with exactly {item_count} {unit}.\n"
     else:
         opening = f"Produce {task} with exactly {plan.question_count} questions.\n"
+    typed_game = module_type == "game" and bool(game_type)
     user_prompt = (
         opening
         + f"Target benchmark: {cefr_hint(level)}\n"
@@ -89,10 +90,24 @@ def generate(
     )
     if module_type == "game" and game_type:
         user_prompt += generation_guidance(game_type, item_count)
+        # Typed games live in artifact.rounds. Quiz-style questions only burn
+        # completion budget and risk truncating the round list (especially a
+        # 5-round matching game).
+        user_prompt += (
+            "\nFor this typed game, return questions as an empty list ([]); "
+            "do not write quiz questions. Keep text_response to one short "
+            "learner-facing sentence. Put every round inside artifact.rounds.\n"
+        )
     if extra_guidance:
         user_prompt += f"\nA previous attempt was rejected. Fix these issues: {extra_guidance}\n"
 
-    result = complete_json(_SYSTEM, user_prompt, surface="studio", temperature=0.6, max_tokens=2000)
+    result = complete_json(
+        _SYSTEM,
+        user_prompt,
+        surface="studio",
+        temperature=0.6,
+        max_tokens=4000 if typed_game else 2000,
+    )
     payload = normalize_agent_payload(result.data)
 
     # Backfill a title/skill if the model omitted them.

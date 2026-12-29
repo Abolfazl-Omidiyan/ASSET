@@ -239,10 +239,11 @@ def test_missing_evaluation_is_rejected():
 
 
 def test_generator_prompt_includes_selected_game_contract(monkeypatch):
-    captured: dict[str, str] = {}
+    captured: dict = {}
 
     def fake_complete_json(system, user, **kwargs):
         captured["user"] = user
+        captured["max_tokens"] = kwargs.get("max_tokens")
         return LLMResult(
             data={
                 "title": "Typed game",
@@ -264,6 +265,8 @@ def test_generator_prompt_includes_selected_game_contract(monkeypatch):
     assert "vocab.word_matching" in captured["user"]
     assert "must be matching" in captured["user"]
     assert "exactly 3 questions" not in captured["user"]
+    assert "empty list ([])" in captured["user"]
+    assert captured["max_tokens"] == 4000
 
 
 def test_generation_guidance_is_game_specific():
