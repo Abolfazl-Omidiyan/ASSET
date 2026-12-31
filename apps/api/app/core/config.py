@@ -208,6 +208,9 @@ class Settings(BaseSettings):
     # --- Agent platform (Phase 4) ---
     agent_max_retries: int = 2
     agent_retry_backoff_s: float = 1.5
+    # Wall-clock ceiling for one builder/provider retry loop (in addition to
+    # the count limit above and the hard Retry-After cap).
+    agent_retry_budget_s: float = 30.0
     # Per-user, per-UTC-day ceiling on LLM calls (cost protection).
     max_daily_agent_calls: int = 300
     # Per-surface ceilings (dual-credential architecture). 0 = inherit the
