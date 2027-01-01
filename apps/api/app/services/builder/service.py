@@ -852,6 +852,17 @@ def execute_app_job(
             message = {
                 "build_failed": "The application could not be built successfully. Please rephrase the request.",
                 "provider_invalid_response": "The AI provider returned an invalid response. Please try again.",
+                "provider_invalid_tool_call": "The AI provider returned an invalid tool call. Please try again.",
+                "provider_request_rejected": "The AI provider rejected this request. Please rephrase the request.",
+                "provider_auth_rejected": "The application builder is unavailable right now. Please try again later.",
+                "provider_not_found": "The application builder is unavailable right now. Please try again later.",
+                "provider_timeout": "The AI provider timed out. Please try again.",
+                "provider_rate_limited": "The AI provider is busy right now. Please try again shortly.",
+                "provider_unavailable": "The AI provider is unavailable right now. Please try again later.",
+                "provider_capacity": "The AI provider is at capacity right now. Please try again shortly.",
+                "provider_transport_error": "Could not reach the AI provider. Please try again.",
+                "provider_http_error": "The AI provider returned an error. Please try again.",
+                "budget_exhausted": "The build ran out of its agent budget. Please rephrase the request.",
                 "builder_unavailable": "The application builder is unavailable right now. Please try again later.",
             }.get(exc.code, "The application could not be built. Please try again.")
             from app.services.builder.agent import provider_failure_diagnostics
@@ -879,6 +890,7 @@ def execute_app_job(
             failed_outcome.build = {
                 "status": "failed",
                 "error_code": exc.code,
+                "failure_category": diagnostics.get("failure_category", ""),
                 "smoke_checks": dict(getattr(exc, "smoke_checks", None) or {}),
             }
             if getattr(exc, "runtime_diagnostic", ""):

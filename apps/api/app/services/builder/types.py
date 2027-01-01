@@ -26,10 +26,13 @@ ERR_INVALID_FILES = "invalid_files"
 class BuilderError(Exception):
     """Builder-layer failure carrying a stable, user-safe error code."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(
+        self, code: str, message: str, *, failure_category: str | None = None
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.failure_category = failure_category
 
 
 @dataclass

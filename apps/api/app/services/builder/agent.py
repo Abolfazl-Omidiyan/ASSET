@@ -14,7 +14,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
+import socket
 import threading
+import time
 from dataclasses import dataclass, field
 
 from pydantic_ai import RunContext, Tool
@@ -36,6 +39,43 @@ from app.services.builder.types import (
 logger = logging.getLogger("asset.studio.builder.agent")
 
 ERR_PROVIDER_INVALID_RESPONSE = "provider_invalid_response"
+ERR_PROVIDER_INVALID_TOOL_CALL = "provider_invalid_tool_call"
+ERR_PROVIDER_REQUEST_REJECTED = "provider_request_rejected"
+ERR_PROVIDER_AUTH_REJECTED = "provider_auth_rejected"
+ERR_PROVIDER_NOT_FOUND = "provider_not_found"
+ERR_PROVIDER_TIMEOUT = "provider_timeout"
+ERR_PROVIDER_RATE_LIMITED = "provider_rate_limited"
+ERR_PROVIDER_UNAVAILABLE = "provider_unavailable"
+ERR_PROVIDER_CAPACITY = "provider_capacity"
+ERR_PROVIDER_TRANSPORT_ERROR = "provider_transport_error"
+ERR_PROVIDER_HTTP_ERROR = "provider_http_error"
+ERR_BUDGET_EXHAUSTED = "budget_exhausted"
+ERR_INTERNAL_FAILURE = "internal_error"
+
+_PROVIDER_ERROR_CODES = frozenset(
+    {
+        ERR_PROVIDER_REQUEST_REJECTED,
+        ERR_PROVIDER_AUTH_REJECTED,
+        ERR_PROVIDER_NOT_FOUND,
+        ERR_PROVIDER_TIMEOUT,
+        ERR_PROVIDER_RATE_LIMITED,
+        ERR_PROVIDER_UNAVAILABLE,
+        ERR_PROVIDER_CAPACITY,
+        ERR_PROVIDER_TRANSPORT_ERROR,
+        ERR_PROVIDER_HTTP_ERROR,
+        ERR_PROVIDER_INVALID_RESPONSE,
+        ERR_PROVIDER_INVALID_TOOL_CALL,
+    }
+)
+
+
+@dataclass(frozen=True)
+class ProviderFailure:
+    """Stable, user-safe classification of one provider/agent failure."""
+
+    category: str
+    code: str
+    retryable: bool = False
 
 
 def _exception_chain(exc: BaseException):
@@ -87,42 +127,225 @@ def _provider_request_id(exc: BaseException) -> str | None:
     return None
 
 
-def _failure_category(exc: BaseException, status: int | None) -> str:
-    if status in (400, 422):
-        return "provider_request_rejected"
-    if status in (401, 403):
-        return "provider_auth_rejected"
-    if status == 404:
-        return "provider_not_found"
-    if status == 408:
-        return "provider_timeout"
-    if status == 429:
-        return "provider_rate_limited"
-    if status is not None and status >= 500:
-        return "provider_unavailable"
-    if status is not None and status >= 400:
-        return "provider_http_error"
-    if any(isinstance(item, AgentNotConfigured) for item in _exception_chain(exc)):
-        return "provider_not_configured"
+def _failure_text(exc: BaseException) -> str:
+    return " ".join(str(item) for item in _exception_chain(exc)).lower()
+
+
+_RETRYABLE_CATEGORIES = frozenset(
+    {
+        ERR_PROVIDER_TIMEOUT,
+        ERR_PROVIDER_RATE_LIMITED,
+        ERR_PROVIDER_UNAVAILABLE,
+        ERR_PROVIDER_CAPACITY,
+        ERR_PROVIDER_TRANSPORT_ERROR,
+    }
+)
+
+
+def _builder_failure(exc: BuilderError) -> ProviderFailure:
+    code = str(getattr(exc, "code", "") or "builder_error")
+    category = getattr(exc, "failure_category", None)
+    if code == "build_failed":
+        message = str(getattr(exc, "message", "") or str(exc)).lower()
+        default_category = (
+            ERR_BUDGET_EXHAUSTED
+            if any(
+                marker in message
+                for marker in ("budget", "maximum number", "exhausted", "token")
+            )
+            else "build_failed"
+        )
+        resolved = category or default_category
+        return ProviderFailure(resolved, code, resolved in _RETRYABLE_CATEGORIES)
+    if code in _PROVIDER_ERROR_CODES:
+        resolved = category or code
+        return ProviderFailure(resolved, code, resolved in _RETRYABLE_CATEGORIES)
+    resolved = category or code
+    return ProviderFailure(resolved, code, resolved in _RETRYABLE_CATEGORIES)
+
+
+def classify_provider_failure(exc: BaseException) -> ProviderFailure:
+    """Classify a provider/agent failure without exposing raw details.
+
+    HTTP status is authoritative and beats exception text. Permanent failures
+    (auth, model not found, bad request/validation) are never retryable; only
+    transient transport, timeout, rate-limit, and 5xx failures are.
+    """
+    status = _http_status(exc)
+    if status is not None:
+        if status in (400, 422):
+            return ProviderFailure(ERR_PROVIDER_REQUEST_REJECTED, ERR_PROVIDER_REQUEST_REJECTED)
+        if status in (401, 403):
+            return ProviderFailure(ERR_PROVIDER_AUTH_REJECTED, ERR_PROVIDER_AUTH_REJECTED)
+        if status == 404:
+            return ProviderFailure(ERR_PROVIDER_NOT_FOUND, ERR_PROVIDER_NOT_FOUND)
+        if status == 408:
+            return ProviderFailure(ERR_PROVIDER_TIMEOUT, ERR_PROVIDER_TIMEOUT, True)
+        if status == 429:
+            return ProviderFailure(
+                ERR_PROVIDER_RATE_LIMITED, ERR_PROVIDER_RATE_LIMITED, True
+            )
+        if status == 503:
+            return ProviderFailure(ERR_PROVIDER_CAPACITY, ERR_PROVIDER_CAPACITY, True)
+        if status >= 500:
+            return ProviderFailure(
+                ERR_PROVIDER_UNAVAILABLE, ERR_PROVIDER_UNAVAILABLE, True
+            )
+        if status >= 400:
+            return ProviderFailure(ERR_PROVIDER_HTTP_ERROR, ERR_PROVIDER_HTTP_ERROR)
+
+    chain = list(_exception_chain(exc))
+    if any(isinstance(item, AgentNotConfigured) for item in chain):
+        return ProviderFailure("provider_not_configured", ERR_BUILDER_UNAVAILABLE)
+
+    first_builder = next(
+        (item for item in chain if isinstance(item, BuilderError)), None
+    )
+    if first_builder is not None:
+        explicit = getattr(first_builder, "failure_category", None)
+        if explicit or not (first_builder.__cause__ or first_builder.__context__):
+            return _builder_failure(first_builder)
+
     code = provider_error_code(exc)
-    if code in (
-        "provider_timeout",
-        "provider_capacity",
-        "provider_rate_limited",
-        "provider_unavailable",
+    if code == ERR_PROVIDER_TIMEOUT:
+        return ProviderFailure(ERR_PROVIDER_TIMEOUT, ERR_PROVIDER_TIMEOUT, True)
+    if code == ERR_PROVIDER_CAPACITY:
+        return ProviderFailure(ERR_PROVIDER_CAPACITY, ERR_PROVIDER_CAPACITY, True)
+    if code == ERR_PROVIDER_RATE_LIMITED:
+        return ProviderFailure(
+            ERR_PROVIDER_RATE_LIMITED, ERR_PROVIDER_RATE_LIMITED, True
+        )
+    if code == ERR_PROVIDER_UNAVAILABLE:
+        return ProviderFailure(ERR_PROVIDER_UNAVAILABLE, ERR_PROVIDER_UNAVAILABLE, True)
+
+    names = {type(item).__name__ for item in chain}
+    text = _failure_text(exc)
+    timeout_names = {
+        "TimeoutException",
+        "APITimeoutError",
+        "ConnectTimeout",
+        "ReadTimeout",
+        "WriteTimeout",
+        "PoolTimeout",
+        "TimeoutError",
+    }
+    if names & timeout_names:
+        return ProviderFailure(ERR_PROVIDER_TIMEOUT, ERR_PROVIDER_TIMEOUT, True)
+    if "UnexpectedModelBehavior" in names:
+        category = (
+            ERR_PROVIDER_INVALID_TOOL_CALL
+            if any(
+                marker in text
+                for marker in ("validation", "tool", "argument", "signature")
+            )
+            else ERR_PROVIDER_INVALID_RESPONSE
+        )
+        return ProviderFailure(category, ERR_PROVIDER_INVALID_RESPONSE)
+    transport_names = {
+        "ConnectError",
+        "ConnectionError",
+        "APIConnectionError",
+        "TransportError",
+        "NetworkError",
+        "ReadError",
+        "WriteError",
+        "CloseError",
+        "RemoteProtocolError",
+        "LocalProtocolError",
+        "ProxyError",
+        "gaierror",
+        "herror",
+    }
+    if names & transport_names or any(
+        isinstance(item, (ConnectionError, socket.gaierror, socket.herror))
+        for item in chain
     ):
-        return code
-    names = {type(item).__name__ for item in _exception_chain(exc)}
-    if names & {"TimeoutException", "APITimeoutError", "TimeoutError"}:
-        return "provider_timeout"
-    if names & {"ConnectError", "ConnectionError", "APIConnectionError", "TransportError"}:
-        return "provider_transport_error"
-    root: BaseException = exc
-    for item in _exception_chain(exc):
-        root = item
-    if root is exc and isinstance(exc, BuilderError):
-        return getattr(exc, "code", None) or "builder_error"
-    return "provider_error"
+        return ProviderFailure(
+            ERR_PROVIDER_TRANSPORT_ERROR, ERR_PROVIDER_TRANSPORT_ERROR, True
+        )
+
+    if any(marker in text for marker in ("queue max_wait", "at capacity", "overloaded")):
+        return ProviderFailure(ERR_PROVIDER_CAPACITY, ERR_PROVIDER_CAPACITY, True)
+    if any(
+        marker in text
+        for marker in ("rate limit", "rate_limited", "too many requests")
+    ):
+        return ProviderFailure(
+            ERR_PROVIDER_RATE_LIMITED, ERR_PROVIDER_RATE_LIMITED, True
+        )
+    if any(marker in text for marker in ("timed out", "timeout")):
+        return ProviderFailure(ERR_PROVIDER_TIMEOUT, ERR_PROVIDER_TIMEOUT, True)
+    if any(marker in text for marker in ("temporarily unavailable", "service unavailable")):
+        return ProviderFailure(
+            ERR_PROVIDER_UNAVAILABLE, ERR_PROVIDER_UNAVAILABLE, True
+        )
+    if any(
+        marker in text
+        for marker in (
+            "connection",
+            "connect",
+            "network",
+            "dns",
+            "name resolution",
+            "getaddrinfo",
+            "econnrefused",
+            "econnreset",
+        )
+    ):
+        return ProviderFailure(
+            ERR_PROVIDER_TRANSPORT_ERROR, ERR_PROVIDER_TRANSPORT_ERROR, True
+        )
+    if any(
+        marker in text
+        for marker in (
+            "invalid api key",
+            "incorrect api key",
+            "authentication failed",
+            "unauthorized",
+            "permission denied",
+        )
+    ):
+        return ProviderFailure(ERR_PROVIDER_AUTH_REJECTED, ERR_PROVIDER_AUTH_REJECTED)
+    if any(marker in text for marker in ("model not found", "model_not_found", "unknown model")):
+        return ProviderFailure(ERR_PROVIDER_NOT_FOUND, ERR_PROVIDER_NOT_FOUND)
+    if any(
+        marker in text
+        for marker in (
+            "invalid tool",
+            "malformed tool",
+            "unknown tool",
+            "tool arguments",
+            "invalid arguments",
+            "tool_choice",
+            "tool call validation",
+        )
+    ):
+        return ProviderFailure(ERR_PROVIDER_INVALID_TOOL_CALL, ERR_PROVIDER_INVALID_TOOL_CALL)
+    if any(
+        marker in text
+        for marker in (
+            "malformed response",
+            "invalid response",
+            "unparseable",
+            "invalid json",
+            "empty response",
+            "returned no choices",
+            "no choices",
+        )
+    ):
+        return ProviderFailure(ERR_PROVIDER_INVALID_RESPONSE, ERR_PROVIDER_INVALID_RESPONSE)
+    if any(marker in text for marker in ("bad request", "invalid request")):
+        return ProviderFailure(ERR_PROVIDER_REQUEST_REJECTED, ERR_PROVIDER_REQUEST_REJECTED)
+    if first_builder is not None:
+        return _builder_failure(first_builder)
+    return ProviderFailure(ERR_INTERNAL_FAILURE, ERR_BUILDER_UNAVAILABLE)
+
+
+def _failure_category(exc: BaseException, status: int | None = None) -> str:
+    # Keep the status argument for backwards compatibility with callers;
+    # classify_provider_failure re-reads the same chain.
+    del status
+    return classify_provider_failure(exc).category
 
 
 def _configured_model_id() -> str:
@@ -139,6 +362,7 @@ def provider_failure_diagnostics(
     phase: str = "agent",
     transport: str = "",
     model: str | None = None,
+    failure_category: str | None = None,
 ) -> dict:
     """Non-secret structured fields for a builder/provider failure log record."""
     status = _http_status(exc)
@@ -153,8 +377,99 @@ def provider_failure_diagnostics(
         "exception_class": type(root).__name__,
         "http_status": status,
         "provider_request_id": _provider_request_id(exc),
-        "failure_category": _failure_category(exc, status),
+        "failure_category": failure_category or _failure_category(exc, status),
     }
+
+
+def _provider_retry_delay(attempt: int, exc: BaseException, backoff_s: float) -> float:
+    """Bounded exponential backoff with jitter, honoring Retry-After."""
+    from app.agents import llm
+
+    base = max(0.0, float(backoff_s)) * (2 ** (max(1, attempt) - 1))
+    delay = min(30.0, base) * random.uniform(0.5, 1.5)
+    retry_after = llm._retry_after_seconds(exc)
+    if retry_after is not None:
+        delay = max(delay, min(retry_after, llm._RETRY_AFTER_CAP_S))
+    return max(0.0, min(delay, llm._RETRY_AFTER_CAP_S))
+
+
+def _sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+async def _async_sleep(seconds: float) -> None:
+    await asyncio.sleep(seconds)
+
+
+def _provider_failure_error(
+    exc: BaseException,
+    *,
+    job_id: str = "",
+    transport: str = "",
+    diagnostics: dict | None = None,
+) -> BuilderError:
+    info = classify_provider_failure(exc)
+    error = BuilderError(
+        info.code, "Provider call failed.", failure_category=info.category
+    )
+    error.provider_diagnostics = diagnostics or provider_failure_diagnostics(
+        exc, job_id=job_id, phase="agent", transport=transport
+    )
+    return error
+
+
+def _internal_failure_error(
+    exc: BaseException,
+    *,
+    job_id: str = "",
+    transport: str = "",
+    message: str = "Builder failed unexpectedly.",
+) -> BuilderError:
+    error = BuilderError(
+        ERR_BUILDER_UNAVAILABLE, message, failure_category=ERR_INTERNAL_FAILURE
+    )
+    error.provider_diagnostics = provider_failure_diagnostics(
+        exc,
+        job_id=job_id,
+        phase="agent",
+        transport=transport,
+        failure_category=ERR_INTERNAL_FAILURE,
+    )
+    return error
+
+
+def _should_fallback_to_json(exc: BaseException, messages: list[dict]) -> bool:
+    """Only a native-tool compatibility rejection may fall back to JSON mode.
+
+    Auth/model/rate-limit/transport/request failures, and runs that already
+    have tool history, must fail closed instead of corrupting message order.
+    """
+    info = classify_provider_failure(exc)
+    if info.retryable:
+        return False
+    if _http_status(exc) is not None:
+        return False
+    if any(
+        message.get("role") in ("tool", "assistant")
+        and (message.get("tool_calls") or message.get("role") == "tool")
+        for message in messages
+    ):
+        return False
+    text = _failure_text(exc)
+    has_tool_context = "tool" in text or "function" in text
+    has_compat_rejection = any(
+        marker in text
+        for marker in (
+            "not supported",
+            "unsupported",
+            "does not support",
+            "not available",
+            "unknown parameter",
+        )
+    )
+    return has_tool_context and has_compat_rejection
+
+
 MAX_STEPS = 8
 MAX_BUILDS = 3
 MAX_MALFORMED = 2
@@ -208,7 +523,11 @@ class AgentResult:
 
 def _step_limit_error(state: dict) -> BuilderError:
     """Step/build exhaustion error carrying the latest failure diagnostic."""
-    exc = BuilderError("build_failed", "Agent exceeded the maximum number of steps.")
+    exc = BuilderError(
+        "build_failed",
+        "Agent exceeded the maximum number of steps.",
+        failure_category=ERR_BUDGET_EXHAUSTED,
+    )
     exc.runtime_diagnostic = state.get("last_runtime_diagnostic", "") or ""
     exc.smoke_checks = dict(state.get("last_smoke_checks") or {})
     return exc
@@ -249,6 +568,10 @@ def _assistant_tool_calls(calls: list[dict]) -> list[dict]:
         }
         entries.append(entry)
     return entries
+
+
+class _BuilderFinished(Exception):
+    """Internal control-flow signal: finish tool ended the run successfully."""
 
 
 @dataclass
@@ -314,10 +637,24 @@ class _BudgetModel(WrapperModel):
     (verified against pydantic-ai 2.84.0).
     """
 
-    def __init__(self, wrapped, *, max_requests: int, max_total_tokens: int) -> None:
+    def __init__(
+        self,
+        wrapped,
+        *,
+        max_requests: int,
+        max_total_tokens: int,
+        max_retries: int = 0,
+        retry_backoff_s: float = 0.0,
+        retry_budget_s: float = 0.0,
+        job_id: str = "",
+    ) -> None:
         super().__init__(wrapped)
         self.max_requests = max_requests
         self.max_total_tokens = max_total_tokens
+        self.max_retries = max(0, int(max_retries))
+        self.retry_backoff_s = max(0.0, float(retry_backoff_s))
+        self.retry_budget_s = max(0.0, float(retry_budget_s))
+        self.job_id = job_id
         self.requests = 0
         self.prompt_tokens = 0
         self.completion_tokens = 0
@@ -327,34 +664,113 @@ class _BudgetModel(WrapperModel):
     def total_tokens(self) -> int:
         return self.prompt_tokens + self.completion_tokens
 
-    async def request(self, messages, model_settings, model_request_parameters):
+    def _consume_request_budget(self) -> None:
         if self.max_requests > 0 and self.requests + 1 > self.max_requests:
             raise BuilderError(
-                "build_failed", "Agent exceeded the maximum number of steps."
+                "build_failed",
+                "Agent exceeded the maximum number of steps.",
+                failure_category=ERR_BUDGET_EXHAUSTED,
             )
         self.requests += 1
-        response = await super().request(
-            messages, model_settings, model_request_parameters
-        )
+
+    async def request(self, messages, model_settings, model_request_parameters):
+        # One logical request is one step; transient retries are separately
+        # bounded by max_retries and retry_budget_s.
+        self._consume_request_budget()
+        attempts = self.max_retries + 1
+        deadline = time.monotonic() + self.retry_budget_s
+        for attempt in range(1, attempts + 1):
+            try:
+                response = await super().request(
+                    messages, model_settings, model_request_parameters
+                )
+                break
+            except BuilderError:
+                raise
+            except Exception as exc:
+                info = classify_provider_failure(exc)
+                diagnostics = provider_failure_diagnostics(
+                    exc,
+                    job_id=self.job_id,
+                    phase="agent",
+                    transport=TRANSPORT_PYDANTIC_AI,
+                )
+                delay = None
+                if info.retryable and attempt < attempts:
+                    candidate = _provider_retry_delay(
+                        attempt, exc, self.retry_backoff_s
+                    )
+                    remaining = deadline - time.monotonic()
+                    if remaining > 0 and candidate <= remaining:
+                        delay = candidate
+                if delay is None:
+                    logger.warning(
+                        "builder agent provider call failed "
+                        "(attempt %s/%s): %s",
+                        attempt,
+                        attempts,
+                        exc,
+                        exc_info=True,
+                        extra=diagnostics,
+                    )
+                    raise
+                logger.warning(
+                    "builder agent provider call failed; retrying in %.3fs "
+                    "(attempt %s/%s): %s",
+                    delay,
+                    attempt,
+                    attempts,
+                    exc,
+                    exc_info=True,
+                    extra=diagnostics,
+                )
+                await _async_sleep(delay)
         usage = response.usage
         self.prompt_tokens += int(getattr(usage, "input_tokens", 0) or 0)
         self.completion_tokens += int(getattr(usage, "output_tokens", 0) or 0)
         if not any(isinstance(part, ToolCallPart) for part in response.parts):
             self.text_only_responses += 1
         if self.max_total_tokens > 0 and self.total_tokens > self.max_total_tokens:
-            raise BuilderError("build_failed", "Agent token budget exceeded.")
+            raise BuilderError(
+                "build_failed",
+                "Agent token budget exceeded.",
+                failure_category=ERR_BUDGET_EXHAUSTED,
+            )
         return response
 
 
 class BuilderAgent:
     def __init__(self, complete_fn=None, executor=None, *, max_steps=MAX_STEPS,
                  max_builds=MAX_BUILDS, max_total_tokens=MAX_TOTAL_TOKENS,
-                 transport: str | None = None, pydantic_model=None) -> None:
+                 transport: str | None = None, pydantic_model=None,
+                 max_retries: int | None = None,
+                 retry_backoff_s: float | None = None,
+                 retry_budget_s: float | None = None) -> None:
         self._complete_fn = complete_fn
         self._executor = executor
         self.max_steps = max_steps
         self.max_builds = max_builds
         self.max_total_tokens = max_total_tokens
+        self.max_retries = max(
+            0,
+            int(settings.agent_max_retries if max_retries is None else max_retries),
+        )
+        self.retry_backoff_s = max(
+            0.0,
+            float(
+                settings.agent_retry_backoff_s
+                if retry_backoff_s is None
+                else retry_backoff_s
+            ),
+        )
+        self.retry_budget_s = max(
+            0.0,
+            float(
+                settings.agent_retry_budget_s
+                if retry_budget_s is None
+                else retry_budget_s
+            ),
+        )
         # Transport is chosen once at construction (per run) and never
         # switched mid-run. An injected complete_fn (tests/explicit callers)
         # always selects the direct loop, preserving legacy behaviour.
@@ -382,7 +798,14 @@ class BuilderAgent:
             ]
             kwargs["tool_choice"] = "auto"
         completion = llm._chat_completions(client, surface="studio", **kwargs)
-        message = completion.choices[0].message
+        choices = getattr(completion, "choices", None) or []
+        if not choices:
+            raise BuilderError(
+                ERR_PROVIDER_INVALID_RESPONSE,
+                "Provider returned an invalid response.",
+                failure_category=ERR_PROVIDER_INVALID_RESPONSE,
+            )
+        message = choices[0].message
         calls = []
         for tc in getattr(message, "tool_calls", None) or []:
             fn = getattr(tc, "function", None)
@@ -413,6 +836,59 @@ class BuilderAgent:
     def _complete(self, messages, tools):
         fn = self._complete_fn or self._default_complete
         return fn(messages, tools)
+
+    def _complete_with_retries(self, messages, tools, *, job_id: str):
+        """Retry only safe transient provider failures on the same request.
+
+        Messages and tools are passed through unchanged; no tool executes and
+        no history mutates until a response succeeds. Retries are bounded by
+        both attempt count and a wall-clock budget.
+        """
+        attempts = self.max_retries + 1
+        deadline = time.monotonic() + self.retry_budget_s
+        for attempt in range(1, attempts + 1):
+            try:
+                return self._complete(messages, tools)
+            except BuilderError:
+                raise
+            except Exception as exc:
+                info = classify_provider_failure(exc)
+                diagnostics = provider_failure_diagnostics(
+                    exc,
+                    job_id=job_id,
+                    phase="agent",
+                    transport=self.transport,
+                )
+                delay = None
+                if info.retryable and attempt < attempts:
+                    candidate = _provider_retry_delay(
+                        attempt, exc, self.retry_backoff_s
+                    )
+                    remaining = deadline - time.monotonic()
+                    if remaining > 0 and candidate <= remaining:
+                        delay = candidate
+                if delay is None:
+                    logger.warning(
+                        "builder agent provider call failed "
+                        "(attempt %s/%s): %s",
+                        attempt,
+                        attempts,
+                        exc,
+                        exc_info=True,
+                        extra=diagnostics,
+                    )
+                    raise
+                logger.warning(
+                    "builder agent provider call failed; retrying in %.3fs "
+                    "(attempt %s/%s): %s",
+                    delay,
+                    attempt,
+                    attempts,
+                    exc,
+                    exc_info=True,
+                    extra=diagnostics,
+                )
+                _sleep(delay)
 
     # -- tool execution ---------------------------------------------------------
     def _apply_tool(self, name, args, files, state) -> tuple[str, bool]:
@@ -457,7 +933,11 @@ class BuilderAgent:
     def _run_build_tool(self, files, state) -> str:
         state["builds"] = state.get("builds", 0) + 1
         if state["builds"] > self.max_builds:
-            raise BuilderError("build_failed", "Build attempts exhausted.")
+            raise BuilderError(
+                "build_failed",
+                "Build attempts exhausted.",
+                failure_category=ERR_BUDGET_EXHAUSTED,
+            )
         executor = self._executor
         if executor is None:
             from app.services.builder.executor import get_executor
@@ -520,6 +1000,10 @@ class BuilderAgent:
         # PydanticAI's sequential execution mode): counter, files, and
         # state mutations can never race across tool threads.
         with deps.lock:
+            if deps.finished:
+                # Terminal success ends immediately: any tool calls trailing
+                # a finish in the same response run no side effects.
+                return json.dumps({"ok": True, "ignored": True})
             deps.steps += 1
             if deps.steps > self.max_steps:
                 raise _step_limit_error(deps.state)
@@ -527,6 +1011,9 @@ class BuilderAgent:
             if finished:
                 deps.finished = True
                 deps.summary = str(args.get("summary", ""))
+                # End the PydanticAI turn immediately: no trailing tool may
+                # run and no extra model round-trip is made after success.
+                raise _BuilderFinished()
             return result_text
 
     def _pydantic_tools(self) -> list[Tool]:
@@ -600,6 +1087,10 @@ class BuilderAgent:
                 base_model,
                 max_requests=self.max_steps,
                 max_total_tokens=self.max_total_tokens,
+                max_retries=self.max_retries,
+                retry_backoff_s=self.retry_backoff_s,
+                retry_budget_s=self.retry_budget_s,
+                job_id=str(deps.state.get("job_id", "") or ""),
             )
             agent = build_tool_agent(
                 surface="studio",
@@ -616,7 +1107,10 @@ class BuilderAgent:
             with agent.parallel_tool_call_execution_mode("sequential"):
                 while True:
                     steps_before = deps.steps
-                    await agent.run(next_prompt, deps=deps)
+                    try:
+                        await agent.run(next_prompt, deps=deps)
+                    except _BuilderFinished:
+                        break
                     if deps.finished:
                         break
                     if deps.steps == steps_before:
@@ -628,6 +1122,7 @@ class BuilderAgent:
                             raise BuilderError(
                                 ERR_PROVIDER_INVALID_RESPONSE,
                                 "Provider returned responses without tool calls.",
+                                failure_category=ERR_PROVIDER_INVALID_RESPONSE,
                             )
                         next_prompt = f"{prompt}\nRespond with a tool call."
                     else:
@@ -667,12 +1162,17 @@ class BuilderAgent:
 
         # Fail closed before constructing any coroutine when called from a
         # running event loop (asyncio.run would raise and strand it).
+        job_id = str(state.get("job_id", "") or "")
         try:
             asyncio.get_running_loop()
         except RuntimeError:
             pass
         else:
-            raise BuilderError(ERR_BUILDER_UNAVAILABLE, "Provider call failed.")
+            raise BuilderError(
+                ERR_BUILDER_UNAVAILABLE,
+                "Provider call failed.",
+                failure_category=ERR_INTERNAL_FAILURE,
+            )
 
         deps = _PydanticDeps(files=files, state=state)
         try:
@@ -686,18 +1186,32 @@ class BuilderAgent:
         except AgentNotConfigured as exc:
             # Keyless/misconfigured studio surface: fail closed, and never
             # fall back to borrowing another credential or transport.
-            raise BuilderError(
-                ERR_BUILDER_UNAVAILABLE, "Provider call failed."
-            ) from exc
+            error = _provider_failure_error(
+                exc, job_id=job_id, transport=self.transport
+            )
+            raise error from exc
         except BuilderError:
             raise
         except UnexpectedModelBehavior as exc:
-            raise BuilderError(
+            info = classify_provider_failure(exc)
+            error = BuilderError(
                 ERR_PROVIDER_INVALID_RESPONSE,
                 "Provider returned responses without tool calls.",
-            ) from exc
+                failure_category=info.category,
+            )
+            error.provider_diagnostics = provider_failure_diagnostics(
+                exc,
+                job_id=job_id,
+                phase="agent",
+                transport=self.transport,
+                failure_category=info.category,
+            )
+            raise error from exc
         except Exception as exc:
-            raise BuilderError(ERR_BUILDER_UNAVAILABLE, "Provider call failed.") from exc
+            error = _provider_failure_error(
+                exc, job_id=job_id, transport=self.transport
+            )
+            raise error from exc
 
     # -- main loop ----------------------------------------------------------------
     def run(self, *, base_files: dict[str, str], user_text: str, job_id: str = "agent",
@@ -742,25 +1256,34 @@ class BuilderAgent:
                 conversation_context=conversation_context,
             )
         if self._complete_fn is None and self.transport not in BUILDER_TRANSPORTS:
-            raise BuilderError(ERR_BUILDER_UNAVAILABLE, "Provider call failed.")
+            raise BuilderError(
+                ERR_BUILDER_UNAVAILABLE,
+                "Provider call failed.",
+                failure_category=ERR_INTERNAL_FAILURE,
+            )
         total_tokens = 0
         prompt_total = 0
         completion_total = 0
         malformed = 0
         native_tools = True
+        known_tools = {tool["name"] for tool in _TOOL_DEFS}
         for step in range(1, self.max_steps + 1):
             try:
-                resp = self._complete(messages, _TOOL_DEFS if native_tools else None)
+                resp = self._complete_with_retries(
+                    messages,
+                    _TOOL_DEFS if native_tools else None,
+                    job_id=job_id,
+                )
             except BuilderError:
                 raise
-            except Exception as exc:  # provider boundary: any transport/tool error falls back or fails closed
+            except Exception as exc:
                 diagnostics = provider_failure_diagnostics(
                     exc,
                     job_id=job_id,
                     phase="agent",
                     transport=self.transport,
                 )
-                if native_tools:
+                if native_tools and _should_fallback_to_json(exc, messages):
                     native_tools = False
                     logger.warning(
                         "builder agent native tools unavailable, falling back to JSON mode: %s",
@@ -775,67 +1298,168 @@ class BuilderAgent:
                     exc_info=True,
                     extra=diagnostics,
                 )
-                error = BuilderError(ERR_BUILDER_UNAVAILABLE, "Provider call failed.")
-                error.provider_diagnostics = diagnostics
+                error = _provider_failure_error(
+                    exc,
+                    job_id=job_id,
+                    transport=self.transport,
+                    diagnostics=diagnostics,
+                )
                 raise error from exc
-            usage = (resp or {}).get("usage") or {}
-            prompt_total += int(usage.get("prompt_tokens", 0) or 0)
-            completion_total += int(usage.get("completion_tokens", 0) or 0)
-            total_tokens = prompt_total + completion_total
-            if total_tokens > self.max_total_tokens and self.max_total_tokens > 0:
-                raise BuilderError("build_failed", "Agent token budget exceeded.")
-            calls = (resp or {}).get("tool_calls") or []
-            if not calls and not native_tools:
-                parsed = extract_json((resp or {}).get("content") or "")
-                if isinstance(parsed, dict) and parsed.get("tool"):
-                    calls = [{"name": parsed["tool"], "args": parsed.get("args") or {}}]
-            if not calls:
-                malformed += 1
-                if malformed > MAX_MALFORMED:
+            try:
+                if not isinstance(resp, dict):
                     raise BuilderError(
                         ERR_PROVIDER_INVALID_RESPONSE,
-                        "Provider returned responses without tool calls.",
+                        "Provider returned an invalid response.",
+                        failure_category=ERR_PROVIDER_INVALID_RESPONSE,
                     )
-                messages.append({"role": "user", "content": "Respond with a tool call."})
-                continue
-            malformed = 0
-            finished = False
-            summary = ""
-            if native_tools:
-                assistant_calls = _assistant_tool_calls(calls)
-                if any("id" in entry for entry in assistant_calls):
-                    messages.append(
-                        {
-                            "role": "assistant",
-                            "content": (resp or {}).get("content"),
-                            "tool_calls": assistant_calls,
-                        }
+                usage = resp.get("usage") or {}
+                if not isinstance(usage, dict):
+                    raise BuilderError(
+                        ERR_PROVIDER_INVALID_RESPONSE,
+                        "Provider returned an invalid response.",
+                        failure_category=ERR_PROVIDER_INVALID_RESPONSE,
                     )
-            for call in calls:
-                name = call.get("name", "")
-                args = call.get("args") or {}
-                if isinstance(args, dict) and "_malformed_arguments" in args:
+                prompt_total += int(usage.get("prompt_tokens", 0) or 0)
+                completion_total += int(usage.get("completion_tokens", 0) or 0)
+                total_tokens = prompt_total + completion_total
+                if total_tokens > self.max_total_tokens and self.max_total_tokens > 0:
+                    raise BuilderError(
+                        "build_failed",
+                        "Agent token budget exceeded.",
+                        failure_category=ERR_BUDGET_EXHAUSTED,
+                    )
+                calls = resp.get("tool_calls") or []
+                if not isinstance(calls, list):
+                    raise BuilderError(
+                        ERR_PROVIDER_INVALID_RESPONSE,
+                        "Provider returned an invalid response.",
+                        failure_category=ERR_PROVIDER_INVALID_RESPONSE,
+                    )
+                if not calls and not native_tools:
+                    parsed = extract_json(str(resp.get("content") or ""))
+                    if isinstance(parsed, dict) and parsed.get("tool"):
+                        calls = [{"name": parsed["tool"], "args": parsed.get("args") or {}}]
+                if not calls:
                     malformed += 1
-                    result_text = json.dumps({"error": "malformed tool arguments"})
-                else:
-                    result_text, finished = self._apply_tool(name, args, files, state)
-                    if finished:
-                        summary = str(args.get("summary", ""))
-                tool_call_id = call.get("tool_call_id")
-                if _valid_tool_call_id(tool_call_id):
-                    messages.append(
-                        {"role": "tool", "tool_call_id": tool_call_id, "content": result_text}
+                    if malformed > MAX_MALFORMED:
+                        raise BuilderError(
+                            ERR_PROVIDER_INVALID_RESPONSE,
+                            "Provider returned responses without tool calls.",
+                            failure_category=ERR_PROVIDER_INVALID_RESPONSE,
+                        )
+                    messages.append({"role": "user", "content": "Respond with a tool call."})
+                    continue
+                finished = False
+                summary = ""
+                response_had_malformed = False
+                if native_tools:
+                    assistant_calls = _assistant_tool_calls(calls)
+                    if any("id" in entry for entry in assistant_calls):
+                        messages.append(
+                            {
+                                "role": "assistant",
+                                "content": resp.get("content"),
+                                "tool_calls": assistant_calls,
+                            }
+                        )
+                for call in calls:
+                    if not isinstance(call, dict):
+                        malformed += 1
+                        response_had_malformed = True
+                        if malformed > MAX_MALFORMED:
+                            raise BuilderError(
+                                ERR_PROVIDER_INVALID_TOOL_CALL,
+                                "Provider returned invalid tool calls or arguments.",
+                                failure_category=ERR_PROVIDER_INVALID_TOOL_CALL,
+                            )
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "name": "",
+                                "content": json.dumps({"error": "malformed tool call"}),
+                            }
+                        )
+                        continue
+                    raw_name = call.get("name", "")
+                    name = raw_name if isinstance(raw_name, str) else ""
+                    args = call.get("args")
+                    if args is None:
+                        args = {}
+                    invalid_call = (
+                        not name.strip()
+                        or name not in known_tools
+                        or not isinstance(args, dict)
+                        or "_malformed_arguments" in args
                     )
-                else:
-                    messages.append({"role": "tool", "name": name, "content": result_text})
-            if finished:
-                return AgentResult(
-                    files=files, summary=summary or "Built.",
-                    steps=step, builds=state.get("builds", 0),
-                    prompt_tokens=prompt_total, completion_tokens=completion_total,
-                    final_build=state.get("final_build"),
-                    build_manifest_hash=state.get("final_build_hash"),
-                    last_runtime_diagnostic=state.get("last_runtime_diagnostic", "") or "",
-                    last_smoke_checks=dict(state.get("last_smoke_checks") or {}),
+                    if invalid_call:
+                        malformed += 1
+                        response_had_malformed = True
+                        if malformed > MAX_MALFORMED:
+                            raise BuilderError(
+                                ERR_PROVIDER_INVALID_TOOL_CALL,
+                                "Provider returned invalid tool calls or arguments.",
+                                failure_category=ERR_PROVIDER_INVALID_TOOL_CALL,
+                            )
+                        result_text = json.dumps(
+                            {
+                                "error": (
+                                    "malformed tool arguments"
+                                    if isinstance(args, dict)
+                                    and "_malformed_arguments" in args
+                                    else "invalid tool call"
+                                )
+                            }
+                        )
+                    else:
+                        result_text, finished = self._apply_tool(
+                            name, args, files, state
+                        )
+                        if finished:
+                            summary = str(args.get("summary", ""))
+                    tool_call_id = call.get("tool_call_id")
+                    if _valid_tool_call_id(tool_call_id):
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": tool_call_id,
+                                "content": result_text,
+                            }
+                        )
+                    else:
+                        messages.append(
+                            {"role": "tool", "name": name, "content": result_text}
+                        )
+                    if finished:
+                        break
+                if not response_had_malformed:
+                    malformed = 0
+                if finished:
+                    return AgentResult(
+                        files=files, summary=summary or "Built.",
+                        steps=step, builds=state.get("builds", 0),
+                        prompt_tokens=prompt_total, completion_tokens=completion_total,
+                        final_build=state.get("final_build"),
+                        build_manifest_hash=state.get("final_build_hash"),
+                        last_runtime_diagnostic=state.get("last_runtime_diagnostic", "") or "",
+                        last_smoke_checks=dict(state.get("last_smoke_checks") or {}),
+                    )
+            except BuilderError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "builder agent internal failure: %s",
+                    exc,
+                    exc_info=True,
+                    extra=provider_failure_diagnostics(
+                        exc,
+                        job_id=job_id,
+                        phase="agent",
+                        transport=self.transport,
+                        failure_category=ERR_INTERNAL_FAILURE,
+                    ),
                 )
+                error = _internal_failure_error(
+                    exc, job_id=job_id, transport=self.transport
+                )
+                raise error from exc
         raise _step_limit_error(state)
