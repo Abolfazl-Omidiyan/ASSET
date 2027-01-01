@@ -1165,11 +1165,26 @@ _PREVIEW_MEDIA_TYPES = {
 }
 
 
-def _preview_token(project_id: int, version_id: int, exp: int) -> str:
+def _preview_token(
+    project_id: int,
+    version_id: int,
+    owner_id: int,
+    exp: int,
+    scope: str = "entry",
+) -> str:
+    """Domain-separated HMAC capability for one preview entry/asset scope.
+
+    The token is bound to the project, version, owner and expiry. Entry and
+    asset scopes use distinct HMAC inputs so a leaked entry URL does not grant
+    direct asset access without the owner session; the HTML response only
+    embeds the asset-scoped token after the entry check succeeds.
+    """
     import hashlib
     import hmac
 
-    msg = f"studio-preview-v1|{project_id}|{version_id}|{exp}".encode()
+    msg = (
+        f"studio-preview-v2|{scope}|{owner_id}|{project_id}|{version_id}|{exp}"
+    ).encode()
     return hmac.new(settings.secret_key.encode(), msg, hashlib.sha256).hexdigest()
 
 
@@ -1181,7 +1196,7 @@ def mint_app_preview_url(db: Session, project: StudioProject, version_id: int) -
     if not version.artifact_key:
         raise HTTPException(status_code=409, detail="This version has no built preview yet")
     exp = int(time.time()) + PREVIEW_TOKEN_TTL_SECONDS
-    token = _preview_token(project.id, version.id, exp)
+    token = _preview_token(project.id, version.id, project.owner_id, exp, "entry")
     url = (
         f"/api/v1/studio/projects/{project.id}/app/versions/{version.id}/preview"
         f"?exp={exp}&t={token}"
@@ -1214,21 +1229,87 @@ def _preview_archive_members(raw: bytes) -> dict[str, bytes]:
     return members
 
 
+_UNSET_PREVIEW_OWNER = object()
+
+
+def _normalized_preview_path(path: str) -> str:
+    import posixpath
+
+    normalized = posixpath.normpath((path or "").replace("\\", "/").lstrip("/"))
+    if normalized in ("", "."):
+        return "index.html"
+    return normalized
+
+
 def read_app_preview_file(
-    db: Session, project_id: int, version_id: int, path: str, exp: int, token: str
+    db: Session,
+    project_id: int,
+    version_id: int,
+    path: str,
+    exp: int,
+    token: str,
+    owner_id: int | None | object = _UNSET_PREVIEW_OWNER,
 ) -> tuple[bytes, str]:
-    """Verify the signed URL, then serve one dist file from the stored artifact."""
+    """Verify preview authorization, then serve one dist file from the artifact.
+
+    The entry document (index) requires the signed entry capability AND a
+    matching owner identity supplied by the HTTP layer from the owner's
+    authenticated session. Asset requests are made by the opaque-origin
+    sandboxed iframe without cookies, so while rendering the entry document we
+    mint an asset-scoped capability embedded in the rewritten asset URLs.
+    Direct callers that pass ``owner_id`` get the same owner check; the
+    sentinel default keeps internal service-level helpers usable in tests but
+    the router always passes an explicit identity (or ``None`` when absent).
+    """
     import hmac
     import time
 
-    expected = _preview_token(project_id, version_id, exp)
-    if int(exp) < int(time.time()) or not hmac.compare_digest(expected, token or ""):
+    project = db.get(StudioProject, int(project_id))
+    if project is None:
+        raise HTTPException(status_code=404, detail="App version not found")
+    try:
+        exp_int = int(exp)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=403, detail="Preview link expired or invalid") from None
+    if exp_int < int(time.time()):
         raise HTTPException(status_code=403, detail="Preview link expired or invalid")
-    version = db.get(StudioAppVersion, version_id)
-    if version is None or version.project_id != int(project_id):
+    if db.get(User, project.owner_id) is None:
+        raise HTTPException(status_code=403, detail="Preview link expired or invalid")
+
+    normalized = _normalized_preview_path(path)
+    is_entry = normalized == "index.html"
+    expected_entry = _preview_token(
+        project.id, int(version_id), project.owner_id, exp_int, "entry"
+    )
+    expected_asset = _preview_token(
+        project.id, int(version_id), project.owner_id, exp_int, "asset"
+    )
+    entry_token_ok = hmac.compare_digest(expected_entry, token or "")
+    asset_token_ok = hmac.compare_digest(expected_asset, token or "")
+    owner_unchecked = owner_id is _UNSET_PREVIEW_OWNER
+    owner_ok = owner_unchecked or owner_id == project.owner_id
+
+    if is_entry:
+        authorized = entry_token_ok and owner_ok
+    else:
+        # A cross-user session presented alongside an asset request still fails
+        # closed; cookie-less opaque-origin asset fetches rely on the scoped
+        # asset token emitted only by the authorized entry response.
+        wrong_owner = (
+            not owner_unchecked
+            and owner_id is not None
+            and owner_id != project.owner_id
+        )
+        authorized = (asset_token_ok or (entry_token_ok and owner_ok)) and not wrong_owner
+    if not authorized:
+        raise HTTPException(status_code=403, detail="Preview link expired or invalid")
+
+    version = db.get(StudioAppVersion, int(version_id))
+    if version is None or version.project_id != project.id:
         raise HTTPException(status_code=404, detail="App version not found")
     prefix = f"/api/v1/studio/projects/{project_id}/app/versions/{version_id}/preview"
-    return _serve_version_file(db, version, path, prefix, f"exp={exp}&t={token}")
+    asset_query = f"exp={exp_int}&t={expected_asset}"
+    return _serve_version_file(db, version, path, prefix, asset_query)
 
 
 def _serve_version_file(
@@ -1270,10 +1351,22 @@ def _serve_version_file(
                     rf'\1{prefix}/',
                     text,
                 )
-                # Append token query to rewritten asset URLs.
+                # Append token query to rewritten asset URLs. Preserve any
+                # query string already present in the generated HTML (e.g.
+                # cache-busting `?v=...`) by using `&` in that case.
+                def _append_asset_query(match: re.Match[str]) -> str:
+                    url, quote = match.group(1), match.group(2)
+                    if url.endswith(("?", "&")):
+                        separator = ""
+                    elif "?" in url:
+                        separator = "&"
+                    else:
+                        separator = "?"
+                    return f"{url}{separator}{asset_query}{quote}"
+
                 text = re.sub(
                     rf'({re.escape(prefix)}[^"\'\s<>]*?)(")',
-                    rf'\1?{asset_query}\2',
+                    _append_asset_query,
                     text,
                 )
                 data = text.encode("utf-8")

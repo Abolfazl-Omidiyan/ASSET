@@ -77,14 +77,21 @@ def test_preview_rewrites_zip_asset_urls_under_signed_prefix():
 
         minted = builder_service.mint_app_preview_url(db, project, vid)
         exp, token = _parse_preview_url(minted["url"])
-        data, _ = builder_service.read_app_preview_file(db, project.id, vid, "", exp, token)
+        data, _ = builder_service.read_app_preview_file(
+            db, project.id, vid, "", exp, token, owner_id=owner.id
+        )
         html = data.decode()
         prefix = f"/api/v1/studio/projects/{project.id}/app/versions/{vid}/preview"
-        assert f'{prefix}/assets/index-XyZ789.js?exp={exp}&t={token}' in html
-        assert f'{prefix}/assets/index-AbC123.css?exp={exp}&t={token}' in html
+        # Asset URLs carry a separate asset-scoped token (never the entry token).
+        assert f"{prefix}/assets/index-XyZ789.js?exp={exp}&t=" in html
+        assert f"{prefix}/assets/index-AbC123.css?exp={exp}&t=" in html
+        js_token = html.split("index-XyZ789.js?exp=", 1)[1].split('"', 1)[0]
+        js_exp, js_t = js_token.split("&t=", 1)
+        assert int(js_exp) == exp
+        assert js_t != token
 
         js, _ = builder_service.read_app_preview_file(
-            db, project.id, vid, "assets/index-XyZ789.js", exp, token
+            db, project.id, vid, "assets/index-XyZ789.js", int(js_exp), js_t
         )
         assert js == b"console.log('game')"
 

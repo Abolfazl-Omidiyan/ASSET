@@ -112,6 +112,8 @@ describe("built-app preview (VPS-3)", () => {
     const frame = screen.getByTitle("Generated application preview");
     expect(frame).toHaveAttribute("sandbox", "allow-scripts");
     expect(frame.getAttribute("sandbox") ?? "").not.toContain("allow-same-origin");
+    expect(frame.getAttribute("allow") ?? "").toContain("camera 'none'");
+    expect(frame.getAttribute("allow") ?? "").toContain("microphone 'none'");
     expect(frame).toHaveAttribute(
       "src",
       "/api/v1/studio/projects/3/app/versions/2/preview?exp=1&t=x",

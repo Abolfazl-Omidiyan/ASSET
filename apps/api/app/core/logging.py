@@ -99,3 +99,10 @@ def configure_logging() -> None:
     # We emit a richer structured access line in RequestContextMiddleware. Uvicorn's
     # default access logger would duplicate it.
     logging.getLogger("uvicorn.access").disabled = True
+
+    # Third-party HTTP clients log full request URLs at INFO, which can include
+    # signed query capabilities (preview tokens, bundle URLs). Keep those
+    # loggers at WARNING; our own access log records paths without query
+    # strings (M3 token-leakage hardening).
+    for noisy_http_logger in ("httpx", "httpcore", "urllib3"):
+        logging.getLogger(noisy_http_logger).setLevel(logging.WARNING)
