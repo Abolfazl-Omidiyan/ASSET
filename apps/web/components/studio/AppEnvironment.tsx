@@ -479,6 +479,7 @@ export function AppEnvironment({
               title="Generated application preview"
               src={appPreviewUrl}
               sandbox="allow-scripts"
+              allow="camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'; usb 'none'; serial 'none'; bluetooth 'none'; display-capture 'none'"
               referrerPolicy="no-referrer"
               className="h-[560px] w-full rounded-xl border border-border bg-white"
             />

@@ -28,6 +28,8 @@ describe("public learner runtime (T2-C)", () => {
     const frame = screen.getByTitle("Generated application preview");
     expect(frame).toHaveAttribute("sandbox", "allow-scripts");
     expect(frame.getAttribute("sandbox") ?? "").not.toContain("allow-same-origin");
+    expect(frame.getAttribute("allow") ?? "").toContain("camera 'none'");
+    expect(frame.getAttribute("allow") ?? "").toContain("microphone 'none'");
     expect(frame).toHaveAttribute("src", "/api/v1/studio/public/apps/tok123");
   });
 

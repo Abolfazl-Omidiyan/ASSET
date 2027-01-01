@@ -7,11 +7,13 @@ import logging
 import queue
 import threading
 
-from fastapi import APIRouter, Body, Depends, Header, Query, status
+from fastapi import APIRouter, Body, Depends, Header, Query, Request, status
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.deps import get_current_user, get_db
+from app.core.security import TokenError, decode_token
 from app.db.session import SessionLocal
 from app.models.studio_job import StudioJob
 from app.models.user import User
@@ -359,54 +361,106 @@ def mint_project_app_preview_url(
 def _preview_csp() -> str:
     import re
 
-    from app.core.config import settings
-
     parent = (settings.studio_preview_parent_origin or "").strip().rstrip("/")
     if not re.fullmatch(r"https?://[A-Za-z0-9.\-]+(:\d+)?", parent):
         parent = "'self'"
+    # `sandbox allow-scripts` enforces the opaque-origin sandbox on the
+    # preview document even if the URL is opened directly (top-level): it
+    # cannot read Studio localStorage/cookies, navigate the top window, open
+    # popups, submit forms, download files, or run plugins. The iframe in the
+    # web app also carries sandbox="allow-scripts" as defense in depth.
     return (
-        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; "
-        f"object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors {parent}"
+        "sandbox allow-scripts; default-src 'none'; script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+        "font-src 'self' data:; connect-src 'none'; object-src 'none'; "
+        f"base-uri 'none'; form-action 'none'; frame-ancestors {parent}"
     )
 
 
-def _preview_bytes_response(content: bytes, media_type: str) -> Response:
-    return Response(
-        content=content,
-        media_type=media_type,
-        headers={
-            "Content-Security-Policy": _preview_csp(),
-            "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "private, no-store",
-            "Referrer-Policy": "no-referrer",
-            # The sandboxed iframe runs with an opaque origin ('null'), so
-            # its module scripts/stylesheets are CORS-mode requests that
-            # require ACAO. The signed token in the URL is the capability —
-            # ACAO * grants nothing without it, and CSP connect-src 'none'
-            # still blocks generated-code network access (found in VPS-5A
-            # browser playtest: without this, assets fail to load).
-            "Access-Control-Allow-Origin": "*",
-        },
-    )
+def _preview_bytes_response(
+    content: bytes, media_type: str, request: Request | None = None
+) -> Response:
+    headers = {
+        "Content-Security-Policy": _preview_csp(),
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
+        "Referrer-Policy": "no-referrer",
+        "Permissions-Policy": (
+            "camera=(), microphone=(), geolocation=(), payment=(), usb=(), "
+            "serial=(), bluetooth=(), display-capture=()"
+        ),
+    }
+    # Sandboxed documents have the opaque origin serialized as "null". Module
+    # scripts and other CORS-mode subresources request CORS-mode fetches from
+    # that origin, so only reflect the literal opaque origin; never emit a
+    # wildcard ACAO. The returned capability token is still required and CSP
+    # connect-src 'none' blocks generated-code network access. (VPS-5A browser
+    # playtest found assets fail without this CORS allowance.)
+    origin = request.headers.get("origin") if request is not None else None
+    if origin == "null":
+        headers["Access-Control-Allow-Origin"] = "null"
+        # CORSMiddleware appends `Vary: Origin` on any request carrying an
+        # Origin header, so do not duplicate it here.
+    return Response(content=content, media_type=media_type, headers=headers)
 
 
-def _preview_response(db: Session, project_id: int, version_id: int, path: str, t: str, exp: int) -> Response:
+def _preview_owner_id(request: Request, db: Session) -> int | None:
+    """Resolve the signed-in user for a preview request without exposing data.
+
+    Browser iframe navigation sends the HttpOnly refresh cookie; API clients
+    may send a Bearer access token. Missing/invalid credentials return None so
+    entry requests fail closed with a generic 403.
+    """
+    candidates: list[int] = []
+    cookie = request.cookies.get(settings.refresh_cookie_name, "")
+    if cookie:
+        try:
+            payload = decode_token(cookie, expected_type="refresh")
+            candidates.append(int(payload["sub"]))
+        except (TokenError, KeyError, TypeError, ValueError):
+            pass
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        try:
+            payload = decode_token(auth[7:].strip(), expected_type="access")
+            candidates.append(int(payload["sub"]))
+        except (TokenError, KeyError, TypeError, ValueError):
+            pass
+    if not candidates:
+        return None
+    if len(set(candidates)) > 1:
+        return None
+    user = db.get(User, candidates[0])
+    return user.id if user is not None else None
+
+
+def _preview_response(
+    db: Session,
+    project_id: int,
+    version_id: int,
+    path: str,
+    t: str,
+    exp: int,
+    owner_id: int | None,
+    request: Request,
+) -> Response:
     content, media_type = studio_builder_service.read_app_preview_file(
-        db, project_id, version_id, path, exp, t
+        db, project_id, version_id, path, exp, t, owner_id=owner_id
     )
-    return _preview_bytes_response(content, media_type)
+    return _preview_bytes_response(content, media_type, request)
 
 
 @router.get("/projects/{project_id}/app/versions/{version_id}/preview")
 def get_project_app_preview_index(
     project_id: int,
     version_id: int,
+    request: Request,
     t: str = Query(default=""),
     exp: int = Query(default=0),
     db: Session = Depends(get_db),
 ):
-    return _preview_response(db, project_id, version_id, "", t, exp)
+    owner_id = _preview_owner_id(request, db)
+    return _preview_response(db, project_id, version_id, "", t, exp, owner_id, request)
 
 
 @router.get("/projects/{project_id}/app/versions/{version_id}/preview/{path:path}")
@@ -414,11 +468,13 @@ def get_project_app_preview_file(
     project_id: int,
     version_id: int,
     path: str,
+    request: Request,
     t: str = Query(default=""),
     exp: int = Query(default=0),
     db: Session = Depends(get_db),
 ):
-    return _preview_response(db, project_id, version_id, path, t, exp)
+    owner_id = _preview_owner_id(request, db)
+    return _preview_response(db, project_id, version_id, path, t, exp, owner_id, request)
 
 
 # --- Built-app publication (T2-A): owner management + public read-only play ---
@@ -567,24 +623,26 @@ def get_public_app_info(
 @router.get("/public/apps/{share_token}")
 def get_public_app_index(
     share_token: str,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     content, media_type = studio_builder_service.read_published_preview_file(
         db, share_token, ""
     )
-    return _preview_bytes_response(content, media_type)
+    return _preview_bytes_response(content, media_type, request)
 
 
 @router.get("/public/apps/{share_token}/{path:path}")
 def get_public_app_file(
     share_token: str,
     path: str,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     content, media_type = studio_builder_service.read_published_preview_file(
         db, share_token, path
     )
-    return _preview_bytes_response(content, media_type)
+    return _preview_bytes_response(content, media_type, request)
 
 
 @router.get("/builder/bundles/{job_id}")

@@ -81,7 +81,7 @@ export default function PublicAppPage() {
         <p className="rounded-xl border border-border bg-surface-2 p-3 text-xs" role="status">
           You are browsing as a guest. Practice freely —{' '}
           <Link
-            href={`/login?next=/public/apps/${token}`}
+            href={`/login?next=/public/apps/${encodeURIComponent(token)}`}
             className="font-bold text-brand underline"
           >
             sign in
@@ -95,6 +95,7 @@ export default function PublicAppPage() {
         title="Generated application preview"
         src={`/api/v1/studio/public/apps/${encodeURIComponent(token)}`}
         sandbox="allow-scripts"
+        allow="camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'; usb 'none'; serial 'none'; bluetooth 'none'; display-capture 'none'"
         referrerPolicy="no-referrer"
         className="h-[640px] w-full rounded-xl border border-border bg-white"
       />
