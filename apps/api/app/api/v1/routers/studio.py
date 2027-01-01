@@ -399,8 +399,10 @@ def _preview_bytes_response(
     origin = request.headers.get("origin") if request is not None else None
     if origin == "null":
         headers["Access-Control-Allow-Origin"] = "null"
-        # CORSMiddleware appends `Vary: Origin` on any request carrying an
-        # Origin header, so do not duplicate it here.
+        # Starlette versions differ on whether they add `Vary: Origin` for a
+        # reflected opaque origin, so set it explicitly. Duplicate values from
+        # CORSMiddleware are semantically harmless and prevent cache confusion.
+        headers["Vary"] = "Origin"
     return Response(content=content, media_type=media_type, headers=headers)
 
 
